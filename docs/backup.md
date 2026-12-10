@@ -14,9 +14,12 @@ holds the data encrypted with AES-256-GCM. The key comes from a password
 
 On import, secrets are re-encrypted with the destination vault, objects get new
 IDs, existing keys are reused, and hosts with the same name are skipped.
-Importing the same archive twice is safe. Import does not change the destination
-instance's `HOMELAB_PASSPHRASE` or `HOMELAB_TOKEN`; the exported `settings` are
-for restoring the same deployment manually.
+Host-keyed module config (`kernel.hosts`, WireGuard hooks/interfaces) is remapped
+to the destination host IDs; entries for hosts that were not imported are
+dropped, and peer links to those hosts are cleared. Importing the same archive
+twice is safe. Import does not change the destination instance's
+`HOMELAB_PASSPHRASE` or `HOMELAB_TOKEN`; the exported `settings` are for restoring
+the same deployment manually.
 
 Because exports include private keys, only export from a real instance when you
 mean to download those credentials.
