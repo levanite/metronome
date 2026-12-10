@@ -32,8 +32,9 @@ fine for local use; set a passphrase and token for anything real.
 A module declares the tools it needs, so unavailable ones are hidden. Built in:
 
 - **probe** checks whether hosts are up over TCP.
-- **wireguard** discovers interfaces and peers and draws the topology. It never
-  reads private or preshared keys (see `docs/wireguard.md`).
+- **wireguard** discovers interfaces and peers, draws the topology, and provisions
+  a new interface linked to existing hosts. It never reads private or preshared
+  keys (see `docs/wireguard.md`).
 - **disks** reports storage, filesystems, and SMART health, read-only (see
   `docs/disks.md`).
 - **kernel** manages sysctl parameters per group and host (see
