@@ -348,9 +348,33 @@ PostUp = peer-level-hook
 		PostUp:   []string{"nft -f /etc/nftables.d/90-homelab-wg0.nft"},
 		PostDown: []string{"nft delete table inet homelab_wg0 2>/dev/null || true"},
 	})
-	out, err := exec.Command("sh", "-c", script).CombinedOutput()
+	// Stand in for wg-quick, which derives the interface name from the config
+	// file name. A temp file that is not <iface>.conf must be rejected.
+	binDir := t.TempDir()
+	stub := "#!/bin/sh\n" +
+		"case \"$2\" in\n" +
+		"  */wg0.conf) echo \"$2\" > \"$WG_STRIP_LOG\"; exit 0 ;;\n" +
+		"  *) echo \"bad interface name: $2\" >&2; exit 1 ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(filepath.Join(binDir, "wg-quick"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stripLog := filepath.Join(t.TempDir(), "strip.log")
+	cmd := exec.Command("sh", "-c", script)
+	cmd.Env = append(os.Environ(),
+		"PATH="+binDir+":"+os.Getenv("PATH"),
+		"WG_STRIP_LOG="+stripLog,
+	)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("script failed: %v\n%s", err, out)
+	}
+	stripArg, err := os.ReadFile(stripLog)
+	if err != nil || strings.TrimSpace(string(stripArg)) == "" {
+		t.Fatalf("wg-quick was not called on the temp config: %v", err)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(dir, "wg0.conf.d.*")); len(leftovers) != 0 {
+		t.Fatalf("temp validation dir was not cleaned up: %v", leftovers)
 	}
 	if strings.Contains(string(out), "SUPERSECRETKEY") {
 		t.Fatal("private key leaked to stdout")
