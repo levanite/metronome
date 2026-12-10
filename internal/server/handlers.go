@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -671,6 +672,19 @@ func (s *Server) deleteKey(r *http.Request) (int, any, error) {
 	key, ok := s.opts.Store.GetKey(r.PathValue("id"))
 	if !ok {
 		return 0, nil, apperr.New(404, "key not found")
+	}
+	// A host has one key at a time, so deleting an assigned key leaves it with
+	// no key. If it also has no SSH password, the host becomes unreachable.
+	blocked := []string{}
+	for _, host := range s.opts.Store.ListHosts() {
+		if host.KeyID == key.ID && !host.HasSSHPassword {
+			blocked = append(blocked, host.Name)
+		}
+	}
+	if len(blocked) > 0 {
+		sort.Strings(blocked)
+		_ = s.opts.Store.Audit("key.delete_blocked", key.Name, strings.Join(blocked, ","), "system")
+		return 0, nil, apperr.New(409, "cannot delete key %q: it is the only credential for %s; set an SSH password or assign a different key first", key.Name, strings.Join(blocked, ", "))
 	}
 	if _, err := s.opts.Store.DeleteKey(key.ID); err != nil {
 		return 0, nil, err

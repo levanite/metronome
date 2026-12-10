@@ -5,6 +5,7 @@ import { esc } from "./util.js";
 // owns the shell, backdrop, Escape handling, and route-change cleanup.
 let current = null;
 let closeTimer = null;
+let confirmState = null;
 
 function render(animate = false) {
   const root = el("modal-root");
@@ -33,6 +34,11 @@ function render(animate = false) {
 }
 
 function openModal(next) {
+  if (confirmState && next.owner !== "confirm") {
+    const pending = confirmState;
+    confirmState = null;
+    pending.resolve(false);
+  }
   if (
     current &&
     current.owner === next.owner &&
@@ -77,12 +83,89 @@ function modalOpen(owner) {
   return Boolean(current) && (!owner || current.owner === owner);
 }
 
+// A promise-based destructive confirmation. Callers await true/false, so route
+// changes and Escape cancel the action instead of leaving it half-applied.
+function confirmModal(opts = {}) {
+  const {
+    title = "Confirm",
+    subtitle = "",
+    message = "",
+    detail = "",
+    confirmLabel = "Delete",
+    requireText = "",
+  } = opts;
+  return new Promise((resolve) => {
+    if (confirmState) {
+      const previous = confirmState;
+      confirmState = null;
+      previous.resolve(false);
+    }
+    const expected = String(requireText || "");
+    const body = `
+      <div class="warnbox">${message}</div>
+      ${detail ? `<p class="muted small">${detail}</p>` : ""}
+      ${expected ? `<label>Type <span class="mono strong">${esc(expected)}</span> to confirm<input data-confirm-text autocomplete="off" spellcheck="false"></label>` : ""}
+      <div class="modal-actions">
+        <button class="btn ghost" type="button" data-confirm-cancel>Cancel</button>
+        <button class="btn danger" type="button" data-confirm-ok ${expected ? "disabled" : ""}>${esc(confirmLabel)}</button>
+      </div>`;
+    confirmState = { resolve, expected };
+    openModal({
+      owner: "confirm",
+      title,
+      subtitle,
+      body,
+      size: "",
+      onClose: () => {
+        if (confirmState && confirmState.resolve === resolve) {
+          confirmState = null;
+          resolve(false);
+        }
+      },
+    });
+    setTimeout(() => {
+      const root = el("modal-root");
+      const input = root && root.querySelector("[data-confirm-text]");
+      if (input) {
+        input.focus();
+        return;
+      }
+      const ok = root && root.querySelector("[data-confirm-ok]");
+      if (ok && !ok.disabled) ok.focus();
+    }, 0);
+  });
+}
+
+function finishConfirm(value) {
+  if (!confirmState) return;
+  const pending = confirmState;
+  confirmState = null;
+  closeModal();
+  pending.resolve(value);
+}
+
 document.addEventListener("click", (event) => {
-  if (event.target.closest("[data-modal-close]")) closeModal();
+  if (event.target.closest("[data-modal-close]")) {
+    closeModal();
+    return;
+  }
+  if (!confirmState) return;
+  if (event.target.closest("[data-confirm-cancel]")) {
+    finishConfirm(false);
+    return;
+  }
+  const ok = event.target.closest("[data-confirm-ok]");
+  if (ok && !ok.disabled) finishConfirm(true);
+});
+document.addEventListener("input", (event) => {
+  if (!confirmState || !event.target.matches("[data-confirm-text]")) return;
+  const root = el("modal-root");
+  const ok = root && root.querySelector("[data-confirm-ok]");
+  if (ok) ok.disabled = event.target.value !== confirmState.expected;
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && current) closeModal();
 });
 window.addEventListener("hashchange", () => closeModal());
 
-export { openModal, closeModal, modalOpen };
+export { openModal, closeModal, modalOpen, confirmModal };

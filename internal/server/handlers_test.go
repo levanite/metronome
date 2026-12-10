@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"homelab/internal/apperr"
 	"homelab/internal/modules"
 	"homelab/internal/store"
 )
@@ -83,6 +84,73 @@ func TestPutConfigValidatesHostReferences(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(body(hosts, cfg)))
 	if _, _, err := s.putConfig(req); err != nil {
 		t.Fatalf("host included in document should be accepted: %v", err)
+	}
+}
+
+func TestDeleteKeyBlocksOnlyCredential(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := st.CreateKey(store.KeyRecord{Name: "only-key", Type: "ed25519", PublicKey: "ssh-ed25519 AAAA", PrivateKeyEnc: "enc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateHost(store.Host{Name: "edge", Address: "192.0.2.10", Username: "root", AuthMethod: "key", KeyID: key.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{opts: Options{Store: st}}
+	req := httptest.NewRequest(http.MethodDelete, "/api/keys/"+key.ID, nil)
+	req.SetPathValue("id", key.ID)
+	_, _, err = s.deleteKey(req)
+	if err == nil {
+		t.Fatal("expected delete to be blocked")
+	}
+	apiErr, ok := err.(*apperr.Error)
+	if !ok || apiErr.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %#v", err)
+	}
+	if _, ok := st.GetKey(key.ID); !ok {
+		t.Fatal("key was deleted despite the guard")
+	}
+	got, ok := st.GetHost(host.ID)
+	if !ok || got.KeyID != key.ID {
+		t.Fatal("host key reference changed despite the guard")
+	}
+}
+
+func TestDeleteKeyAllowedWhenPasswordFallbackExists(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := st.CreateKey(store.KeyRecord{Name: "rotate-me", Type: "ed25519", PublicKey: "ssh-ed25519 AAAA", PrivateKeyEnc: "enc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateHost(store.Host{Name: "edge", Address: "192.0.2.11", Username: "root", AuthMethod: "key", KeyID: key.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	password := "ssh-password-ciphertext"
+	if found, err := st.SetCredentials(host.ID, &password, nil); err != nil || !found {
+		t.Fatalf("set credentials: found=%v err=%v", found, err)
+	}
+
+	s := &Server{opts: Options{Store: st}}
+	req := httptest.NewRequest(http.MethodDelete, "/api/keys/"+key.ID, nil)
+	req.SetPathValue("id", key.ID)
+	if _, _, err := s.deleteKey(req); err != nil {
+		t.Fatalf("delete should be allowed with a password fallback: %v", err)
+	}
+	if _, ok := st.GetKey(key.ID); ok {
+		t.Fatal("key was not deleted")
+	}
+	got, ok := st.GetHost(host.ID)
+	if !ok || got.KeyID != "" {
+		t.Fatal("host key reference was not cleared")
 	}
 }
 
