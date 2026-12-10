@@ -905,9 +905,9 @@ func (s *Server) runAction(r *http.Request) (int, any, error) {
 	if s.opts.Collector != nil {
 		if s.opts.Collector.IsBackgroundAction(moduleID, actionID) {
 			s.opts.Collector.Record(moduleID, result)
-		} else if s.opts.Collector.Has(moduleID) {
+		} else if s.opts.Collector.Has(moduleID) && !s.opts.Registry.IsReadOnlyAction(moduleID, actionID) {
 			// A mutating action (e.g. apply) invalidates cached discovery; refresh
-			// it in the background.
+			// it in the background. Read-only checks do not.
 			s.opts.Collector.Refresh(moduleID)
 		}
 	}
