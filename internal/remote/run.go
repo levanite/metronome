@@ -1,8 +1,10 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +12,10 @@ import (
 	"strings"
 	"time"
 )
+
+// maxRemoteOutput caps what a host can make the controller buffer. Command
+// output is also the only channel markers are read from.
+const maxRemoteOutput = 1 << 20
 
 // Target describes how to reach a host. Private material is used locally and
 // never logged.
@@ -54,9 +60,14 @@ func runWithTimeout(t Target, script string, useSudo bool, timeout time.Duration
 	defer cancel()
 
 	base := []string{
+		"-F", "/dev/null",
 		"-p", strconv.Itoa(t.Port),
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "ConnectTimeout=5",
+		"-o", "IdentitiesOnly=yes",
+		"-o", "IdentityAgent=none",
+		"-o", "ForwardAgent=no",
+		"-o", "LogLevel=ERROR",
 	}
 
 	var cmd *exec.Cmd
@@ -77,6 +88,7 @@ func runWithTimeout(t Target, script string, useSudo bool, timeout time.Duration
 		args := append([]string{"-i", keyPath, "-o", "BatchMode=yes"}, base...)
 		args = append(args, "--", t.Username+"@"+t.Address, remoteCmd)
 		cmd = exec.CommandContext(ctx, "ssh", args...)
+		cmd.Env = childEnv()
 	} else {
 		// Password auth via sshpass; the password travels in SSHPASS, not argv.
 		args := append([]string{
@@ -85,7 +97,7 @@ func runWithTimeout(t Target, script string, useSudo bool, timeout time.Duration
 		}, base...)
 		args = append(args, "--", t.Username+"@"+t.Address, remoteCmd)
 		cmd = exec.CommandContext(ctx, "sshpass", append([]string{"-e", "ssh"}, args...)...)
-		cmd.Env = append(os.Environ(), "SSHPASS="+t.Password)
+		cmd.Env = childEnv("SSHPASS=" + t.Password)
 	}
 
 	if useSudo && t.Username != "root" && t.SudoPassword != "" {
@@ -95,12 +107,77 @@ func runWithTimeout(t Target, script string, useSudo bool, timeout time.Duration
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 
-	out, err := cmd.CombinedOutput()
-	text := string(out)
+	var stdout, stderr cappedBuffer
+	stdout.limit = maxRemoteOutput
+	stderr.limit = maxRemoteOutput
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	out := redact(stdout.String(), t)
 	if err != nil {
-		return text, errors.New(strings.TrimSpace(text) + " " + err.Error())
+		msg := strings.TrimSpace(redact(stderr.String(), t))
+		if msg == "" {
+			msg = strings.TrimSpace(out)
+		}
+		if msg == "" {
+			return out, err
+		}
+		return out, fmt.Errorf("%s: %w", msg, err)
 	}
-	return text, nil
+	return out, nil
+}
+
+// cappedBuffer keeps at most limit bytes but reports the full write so the
+// child sees a successful write. Markers are parsed from stdout only.
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	remaining := b.limit - b.buf.Len()
+	if remaining > 0 {
+		if len(p) > remaining {
+			_, _ = b.buf.Write(p[:remaining])
+			b.truncated = true
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	} else {
+		b.truncated = true
+	}
+	return n, nil
+}
+
+func (b *cappedBuffer) String() string {
+	if !b.truncated {
+		return b.buf.String()
+	}
+	return b.buf.String() + "\n[output truncated]"
+}
+
+// childEnv keeps the controller's token, passphrase, and agent socket out of
+// the ssh process while preserving what ssh needs to work.
+func childEnv(extra ...string) []string {
+	env := []string{"LC_ALL=C", "TERM=dumb"}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		env = append(env, "HOME="+home)
+	}
+	if path := os.Getenv("PATH"); path != "" {
+		env = append(env, "PATH="+path)
+	}
+	return append(env, extra...)
+}
+
+func redact(text string, t Target) string {
+	for _, secret := range []string{t.SudoPassword, t.Password} {
+		if secret != "" {
+			text = strings.ReplaceAll(text, secret, "[redacted]")
+		}
+	}
+	return text
 }
 
 func buildRemoteCommand(t Target, script string, useSudo bool) string {

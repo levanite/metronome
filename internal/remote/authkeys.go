@@ -11,15 +11,27 @@ import (
 //
 // Only the public key is sent; the private key never leaves the controller.
 func AuthKeyAdd(t Target, publicKey string) error {
-	_, err := RunUser(t, authKeyAddScript(publicKey))
-	return err
+	out, err := RunUser(t, authKeyAddScript(publicKey))
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(out, "@@OK") {
+		return fmt.Errorf("remote host did not confirm the authorized_keys update")
+	}
+	return nil
 }
 
 // AuthKeyRemove deletes authorized_keys lines whose identity matches the given
 // public key (comment-insensitive).
 func AuthKeyRemove(t Target, publicKey string) error {
-	_, err := RunUser(t, authKeyRemoveScript(publicKey))
-	return err
+	out, err := RunUser(t, authKeyRemoveScript(publicKey))
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(out, "@@OK") {
+		return fmt.Errorf("remote host did not confirm the authorized_keys update")
+	}
+	return nil
 }
 
 // keyIdentity is the "type base64blob" pair, without the trailing comment.
@@ -51,6 +63,7 @@ chmod 600 "$AK"
 if ! awk -v id="$ID" '($1" "$2)==id{f=1} END{exit f?0:1}' "$AK"; then
   printf '%%s\n' "$KEY" >> "$AK"
 fi
+echo @@OK
 `, keyB64(publicKey), keyIDB64(publicKey))
 }
 
@@ -59,9 +72,11 @@ func authKeyRemoveScript(publicKey string) string {
 KEY=$(printf '%%s' '%s' | base64 -d)
 ID=$(printf '%%s' '%s' | base64 -d)
 AK="$HOME/.ssh/authorized_keys"
-[ -f "$AK" ] || exit 0
-awk -v id="$ID" '($1" "$2)!=id' "$AK" > "$AK.homelab-tmp"
-mv "$AK.homelab-tmp" "$AK"
-chmod 600 "$AK"
+if [ -f "$AK" ]; then
+  awk -v id="$ID" '($1" "$2)!=id' "$AK" > "$AK.homelab-tmp"
+  mv "$AK.homelab-tmp" "$AK"
+  chmod 600 "$AK"
+fi
+echo @@OK
 `, keyB64(publicKey), keyIDB64(publicKey))
 }
