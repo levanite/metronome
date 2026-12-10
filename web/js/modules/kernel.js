@@ -102,7 +102,7 @@ function kernelEditor(host, catalog) {
   return panel(`${head}
     <form class="kernel-form" data-host="${esc(host.hostId)}">
       <div class="kernel-entries" id="kernel-entries">${rows}</div>
-      ${kernelAddControls(host.values || {}, catalog, true)}
+      ${kernelAddControls(host.values || {}, catalog)}
       <div class="form-actions action-row"><button class="btn primary" type="submit">Save</button></div>
     </form>`);
 }
@@ -128,26 +128,27 @@ function kernelGroupEditor(group, catalog) {
     ${kernelGroupResult(modUi("kernel").groupResult, group.name)}
     <form class="kernel-group-form" data-group="${esc(group.name)}">
       <div class="kernel-entries">${rows}</div>
-      ${kernelAddControls(values, catalog, false)}
+      ${kernelAddControls(values, catalog)}
       <div class="form-actions action-row"><button class="btn primary" type="submit">Save group</button></div>
     </form>`);
 }
 
-function kernelAddControls(values, catalog, withIds) {
-  const ids = withIds
-    ? { select: ' id="kernel-add-select"', custom: ' id="kernel-custom-add"', key: ' id="kernel-custom-key"', value: ' id="kernel-custom-value"' }
-    : { select: "", custom: "", key: "", value: "" };
+function kernelAddControls(values, catalog) {
   return `<div class="kernel-add">
-      <select class="kernel-add-select"${ids.select}>
-        <option value="">Add a parameter…</option>
-        ${kernelOptions(values, catalog)}
-        <option value="__custom__">Custom parameter…</option>
-      </select>
-      <div class="kernel-custom-add"${ids.custom} hidden>
-        <input class="kernel-custom-key"${ids.key} placeholder="parameter name" spellcheck="false">
-        <input class="kernel-custom-value"${ids.value} placeholder="value" spellcheck="false">
+      <div class="kernel-add-row">
+        <select class="kernel-add-select" aria-label="Add a parameter">
+          <option value="">Add a parameter…</option>
+          ${kernelOptions(values, catalog)}
+          <option value="__custom__">Custom parameter…</option>
+        </select>
+        <button class="btn kernel-add-btn" type="button" data-action="kernel-add" disabled>Add</button>
       </div>
-      <button class="btn" type="button" data-action="kernel-add">Add</button>
+      <div class="kernel-add-preview muted small" hidden></div>
+      <div class="kernel-custom-add" hidden>
+        <input class="kernel-custom-key" placeholder="net.core.example" spellcheck="false" aria-label="Parameter name">
+        <input class="kernel-custom-value" placeholder="value" spellcheck="false" aria-label="Parameter value">
+        <p class="hint kernel-add-hint">Custom keys are written as-is. Use dotted sysctl names.</p>
+      </div>
     </div>`;
 }
 
