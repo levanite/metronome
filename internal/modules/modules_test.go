@@ -50,3 +50,23 @@ func TestReadOnlyActions(t *testing.T) {
 		t.Fatal("provision must not be read-only")
 	}
 }
+
+// The UI refreshes the definitive config after actions that are not read-only,
+// so the flag must be part of the module list response.
+func TestListExposesReadOnly(t *testing.T) {
+	reg := modules.Build(map[string]bool{})
+	seen := map[string]bool{}
+	for _, m := range reg.List() {
+		for _, a := range m.Actions {
+			if m.ID == "wireguard" {
+				seen[a.ID] = a.ReadOnly
+			}
+		}
+	}
+	if ro, ok := seen["provision-target"]; !ok || !ro {
+		t.Fatalf("provision-target readOnly = %v (present=%v)", ro, ok)
+	}
+	if ro, ok := seen["provision"]; !ok || ro {
+		t.Fatalf("provision readOnly = %v (present=%v)", ro, ok)
+	}
+}

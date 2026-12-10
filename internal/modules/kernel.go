@@ -269,6 +269,10 @@ func applyKernel(ctx *Context, input map[string]any) (any, error) {
 		return nil, err
 	}
 
+	if err := saveKernelHostValues(ctx.Store, host.ID, values); err != nil {
+		return nil, apperr.New(500, "save config: %v", err)
+	}
+
 	target, err := sshTarget(host, ctx.Store, ctx.Vault)
 	if err != nil {
 		return nil, apperr.New(400, "%v", err)
@@ -368,31 +372,64 @@ func applyKernelGroupHost(host store.Host, values map[string]string, st *store.S
 	return res
 }
 
+// kernelConfig stores desired state: group defaults and per-host values keyed by
+// host id, mirroring WireGuard's per-host hooks.
 type kernelConfig struct {
 	Groups map[string]map[string]string `json:"groups,omitempty"`
+	Hosts  map[string]map[string]string `json:"hosts,omitempty"`
 }
 
-func loadKernelGroups(st *store.Store) map[string]map[string]string {
-	cfg := st.ModuleConfig()
-	raw, ok := cfg["kernel"]
-	if !ok || len(raw) == 0 {
-		return map[string]map[string]string{}
+func loadKernelConfig(st *store.Store) kernelConfig {
+	kc := kernelConfig{
+		Groups: map[string]map[string]string{},
+		Hosts:  map[string]map[string]string{},
 	}
-	var kc kernelConfig
-	if err := json.Unmarshal(raw, &kc); err != nil || kc.Groups == nil {
-		return map[string]map[string]string{}
+	raw := st.ModuleConfig()["kernel"]
+	if len(raw) == 0 {
+		return kc
 	}
-	return kc.Groups
+	if err := json.Unmarshal(raw, &kc); err != nil {
+		return kernelConfig{Groups: map[string]map[string]string{}, Hosts: map[string]map[string]string{}}
+	}
+	if kc.Groups == nil {
+		kc.Groups = map[string]map[string]string{}
+	}
+	if kc.Hosts == nil {
+		kc.Hosts = map[string]map[string]string{}
+	}
+	return kc
 }
 
-func saveKernelGroups(st *store.Store, groups map[string]map[string]string) error {
-	raw, err := json.Marshal(kernelConfig{Groups: groups})
+func saveKernelConfig(st *store.Store, kc kernelConfig) error {
+	raw, err := json.Marshal(kc)
 	if err != nil {
 		return err
 	}
 	cfg := st.ModuleConfig()
 	cfg["kernel"] = raw
 	return st.SetModuleConfig(cfg)
+}
+
+func loadKernelGroups(st *store.Store) map[string]map[string]string {
+	return loadKernelConfig(st).Groups
+}
+
+func saveKernelGroups(st *store.Store, groups map[string]map[string]string) error {
+	kc := loadKernelConfig(st)
+	kc.Groups = groups
+	return saveKernelConfig(st, kc)
+}
+
+// saveKernelHostValues records a host's parameters as desired state so they
+// appear in the definitive config. Empty values remove the entry.
+func saveKernelHostValues(st *store.Store, hostID string, values map[string]string) error {
+	kc := loadKernelConfig(st)
+	if len(values) == 0 {
+		delete(kc.Hosts, hostID)
+	} else {
+		kc.Hosts[hostID] = values
+	}
+	return saveKernelConfig(st, kc)
 }
 
 func buildKernelGroups(st *store.Store) []KernelGroup {

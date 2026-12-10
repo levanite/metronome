@@ -13,7 +13,9 @@ The UI lists groups and hosts; select one to edit its parameters, using presets
 grouped by network, VM, filesystem, and kernel, or custom `key = value` rows.
 Saving a group writes every host in it and reports each result.
 
-Group values live in the instance config (`kernel.groups.<group>`). Saving a host
-writes its file over SSH under sudo, backs up the old file, and runs `sysctl -p`.
-On failure it restores the backup. A removed parameter stops being managed and
-returns to the system default on the next reload or reboot.
+Group values live in the instance config (`kernel.groups.<group>`) and per-host
+values under `kernel.hosts.<hostId>`, so both appear in the definitive config and
+exports. Saving a host writes its file over SSH under sudo, backs up the old
+file, and runs `sysctl -p`. On failure it restores the backup. A removed
+parameter stops being managed and returns to the system default on the next
+reload or reboot.

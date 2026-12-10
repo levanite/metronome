@@ -35,6 +35,11 @@ async function loadAll() {
   renderPage();
 }
 
+async function loadConfig() {
+  const cfg = await api("/api/config");
+  state.config = cfg.config || {};
+}
+
 async function handleError(err) {
   if (err.code === "unauthorized") {
     state.unauthorized = true;
@@ -53,13 +58,20 @@ async function runModuleAction(moduleId, actionId, input = {}, opts = {}) {
   ms.error = null;
   // Forms that submit in place pass startRender:false so their fields are not
   // rebuilt from stale state while the request is in flight.
-  if (opts.startRender !== false) renderPage();
+  	if (opts.startRender !== false) renderPage();
   try {
     const res = await api(`/api/modules/${moduleId}/actions/${actionId}`, { method: "POST", body: input });
     ms.data = ui && ui.onResult ? ui.onResult(ms.data, res.result, actionId) : res.result;
     ms.polls = 0;
     if (ui && ui.autoAction === actionId) ms.updatedAt = new Date().toISOString();
     if (ui && ui.refresh === "hosts") await loadAll();
+    else {
+      // Mutating actions can write module config (e.g. kernel apply, WG hooks),
+      // so keep the definitive config view in sync without a reload.
+      const mod = state.modules.find((m) => m.id === moduleId);
+      const action = mod && (mod.actions || []).find((a) => a.id === actionId);
+      if (!action || !action.readOnly) await loadConfig();
+    }
     if (ui && ui.autoAction && actionId !== ui.autoAction) {
       // Mutating actions invalidate the cached snapshot; the server refreshes it
       // in the background, so re-read shortly after to pick up the new state.
