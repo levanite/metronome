@@ -14,11 +14,12 @@ async function api(path, { method = "GET", body } = {}) {
   });
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
-  if (!res.ok) {
-    const err = new Error(data?.error ?? `HTTP ${res.status}`);
-    err.code = res.status === 401 ? "unauthorized" : "api";
-    throw err;
-  }
+	  if (!res.ok) {
+	    const err = new Error(data?.error ?? `HTTP ${res.status}`);
+	    err.code = res.status === 401 ? "unauthorized" : "api";
+	    err.status = res.status;
+	    throw err;
+	  }
   return data;
 }
 
@@ -29,6 +30,7 @@ function apiError(status, text) {
   } catch { /* not JSON */ }
   const err = new Error(message);
   err.code = status === 401 ? "unauthorized" : "api";
+  err.status = status;
   return err;
 }
 

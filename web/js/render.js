@@ -97,6 +97,17 @@ function paintDynamic(root) {
   });
 }
 
+function renderMaintenanceBanner() {
+  const node = el("maintenance-banner");
+  if (!state.maintenance) {
+    node.hidden = true;
+    node.innerHTML = "";
+    return;
+  }
+  node.hidden = false;
+  node.innerHTML = `<div><strong>Maintenance mode</strong><div class="muted small">Probes, discovery, and module actions are paused. Only the definitive config editor can write.</div></div><button class="btn xs" data-action="open-config">Open config</button>`;
+}
+
 function renderPage() {
   if (state.unauthorized) {
     renderLogin(state.authError);
@@ -166,6 +177,15 @@ function renderPage() {
 
   viewNode.innerHTML = html;
   paintDynamic(viewNode);
+  if (state.maintenance && ["module", "hosts", "secrets"].includes(route.name)) {
+    const blocked = "form input, form select, form textarea, form button:not([type='button']), "
+      + "[data-action='module-run'], [data-action='check'], [data-action='test-login'], "
+      + "[data-action='delete-host'], [data-action='rotate-key'], [data-action='rename-key'], "
+      + "[data-action='wg-provision-open'], [data-action='wg-edit-hooks']";
+    viewNode.querySelectorAll(blocked).forEach((node) => {
+      node.disabled = true;
+    });
+  }
   const nextSide = viewNode.querySelector(".split-aside > .card");
   const nextTitle = nextSide ? (nextSide.querySelector(".panel-title")?.textContent || "") : "";
   if (nextSide && sideScroll && !routeChanged && nextTitle === prevTitle) {
@@ -178,6 +198,7 @@ function renderPage() {
   lastSettingsTab = state.settingsTab;
   el("version").textContent = state.health.version ? `v${state.health.version}` : "";
   renderNav();
+  renderMaintenanceBanner();
 
   if (route.name === "module") {
     const ui = MODULE_UI[route.id];

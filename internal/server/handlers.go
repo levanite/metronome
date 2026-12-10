@@ -2,7 +2,9 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -43,7 +45,12 @@ func validKeyName(name string) bool {
 }
 
 func (s *Server) health(*http.Request) (int, any, error) {
-	return http.StatusOK, map[string]any{"status": "ok", "name": "homelab", "version": s.opts.Version}, nil
+	return http.StatusOK, map[string]any{
+		"status":      "ok",
+		"name":        "homelab",
+		"version":     s.opts.Version,
+		"maintenance": s.MaintenanceActive(),
+	}, nil
 }
 
 func (s *Server) capabilities(*http.Request) (int, any, error) {
@@ -649,225 +656,117 @@ func (s *Server) listModules(*http.Request) (int, any, error) {
 	return http.StatusOK, map[string]any{"modules": s.opts.Registry.List()}, nil
 }
 
-// getConfig returns the definitive state: hosts, key metadata, and per-module
-// desired-state config. Secrets (private keys, passwords) are never included.
+// getConfig returns state.json verbatim: hosts, public key metadata, module
+// config, schemaVersion, and revision. Secrets and runtime state live elsewhere.
 func (s *Server) getConfig(*http.Request) (int, any, error) {
-	return http.StatusOK, map[string]any{
-		"hosts":  s.opts.Store.ListHosts(),
-		"keys":   s.opts.Store.ListKeys(),
-		"config": s.opts.Store.ModuleConfig(),
-	}, nil
+	return http.StatusOK, s.opts.Store.Document(), nil
 }
 
-// configHostPatch is the mutable subset of a host accepted in the definitive
-// config document. Fields absent from the document are left unchanged.
-type configHostPatch struct {
-	ID         string    `json:"id"`
-	Name       *string   `json:"name"`
-	Address    *string   `json:"address"`
-	Port       *int      `json:"port"`
-	Username   *string   `json:"username"`
-	AuthMethod *string   `json:"authMethod"`
-	KeyID      *string   `json:"keyId"`
-	GroupName  *string   `json:"groupName"`
-	Tags       *[]string `json:"tags"`
+type configHostInput struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Address    string `json:"address"`
+	Port       int    `json:"port"`
+	Username   string `json:"username"`
+	AuthMethod string `json:"authMethod"`
+	KeyID      string `json:"keyId"`
 }
 
-type configKeyPatch struct {
-	ID        string  `json:"id"`
-	Name      *string `json:"name"`
-	Comment   *string `json:"comment"`
-	PublicKey *string `json:"publicKey"`
+type configKeyInput struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	PublicKey string `json:"publicKey"`
 }
 
-// putConfig writes the definitive config document: per-module desired state plus
-// the editable fields of hosts and key metadata. Private material never appears
-// in the document, so it cannot be created or changed here; public keys may only
-// be changed by rotating them from the Secrets page.
+// putConfig replaces state.json. It is only accepted in maintenance mode and
+// validates hosts, keys, and known module config before writing anything.
 func (s *Server) putConfig(r *http.Request) (int, any, error) {
-	var in struct {
-		Config map[string]json.RawMessage `json:"config"`
-		Hosts  []configHostPatch          `json:"hosts"`
-		Keys   []configKeyPatch           `json:"keys"`
-	}
-	if err := decodeJSON(r, &in); err != nil {
-		return 0, nil, err
+	if !s.MaintenanceActive() {
+		return 0, nil, apperr.New(423, "enter maintenance mode to edit the config")
 	}
 
-	// Validate the entire document before writing anything so a bad field cannot
-	// leave a partially applied change behind.
-	if in.Config != nil {
-		total := 0
-		for name, raw := range in.Config {
-			if !json.Valid(raw) {
-				return 0, nil, apperr.New(400, "config %q is not valid JSON", name)
-			}
-			if m, ok := s.opts.Registry.Get(name); ok && m.ValidateConfig != nil {
-				if err := m.ValidateConfig(s.opts.Store, raw); err != nil {
-					return 0, nil, err
-				}
-			}
-			total += len(name) + len(raw)
-		}
-		if total > 256*1024 {
-			return 0, nil, apperr.New(400, "config too large")
-		}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return 0, nil, apperr.New(400, "cannot read config body")
+	}
+	if len(body) == 0 {
+		return 0, nil, apperr.New(400, "config body is required")
 	}
 
-	patched := make(map[string]bool, len(in.Hosts))
-	for _, p := range in.Hosts {
-		if p.ID == "" {
-			return 0, nil, apperr.New(400, "host entry is missing id")
+	var doc struct {
+		SchemaVersion int                        `json:"schemaVersion"`
+		Hosts         []configHostInput          `json:"hosts"`
+		Keys          []configKeyInput           `json:"keys"`
+		Config        map[string]json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return 0, nil, apperr.New(400, "invalid JSON body")
+	}
+	if doc.SchemaVersion != store.StateVersion {
+		return 0, nil, apperr.New(400, "schemaVersion must be %d", store.StateVersion)
+	}
+
+	for _, h := range doc.Hosts {
+		name := strings.TrimSpace(h.Name)
+		if !hostNameRe.MatchString(name) {
+			return 0, nil, apperr.New(400, "host %q: invalid name", name)
 		}
-		if _, ok := s.opts.Store.GetHost(p.ID); !ok {
-			return 0, nil, apperr.New(400, "host %q does not exist", p.ID)
+		address := strings.TrimSpace(h.Address)
+		if !validHostAddress(address) {
+			return 0, nil, apperr.New(400, "host %q: invalid address", name)
 		}
-		patched[p.ID] = true
-		if p.Name != nil {
-			name := strings.TrimSpace(*p.Name)
-			if !hostNameRe.MatchString(name) {
-				return 0, nil, apperr.New(400, "host %q: invalid name", p.ID)
-			}
+		username := strings.TrimSpace(h.Username)
+		if !validSSHUser(username) {
+			return 0, nil, apperr.New(400, "host %q: invalid username", name)
 		}
-		if p.Address != nil {
-			address := strings.TrimSpace(*p.Address)
-			if address == "" {
-				return 0, nil, apperr.New(400, "host %q: address is required", p.ID)
-			}
-			if !validHostAddress(address) {
-				return 0, nil, apperr.New(400, "host %q: address is invalid", p.ID)
-			}
+		if h.Port < 0 || h.Port > 65535 {
+			return 0, nil, apperr.New(400, "host %q: port must be 0-65535", name)
 		}
-		if p.Username != nil {
-			username := strings.TrimSpace(*p.Username)
-			if username == "" {
-				return 0, nil, apperr.New(400, "host %q: username is required", p.ID)
-			}
-			if !validSSHUser(username) {
-				return 0, nil, apperr.New(400, "host %q: username is invalid", p.ID)
-			}
-		}
-		if p.Port != nil && (*p.Port < 1 || *p.Port > 65535) {
-			return 0, nil, apperr.New(400, "host %q: port must be 1-65535", p.ID)
-		}
-		if p.AuthMethod != nil && *p.AuthMethod != "key" && *p.AuthMethod != "password" {
-			return 0, nil, apperr.New(400, "host %q: authMethod must be 'key' or 'password'", p.ID)
-		}
-		if p.KeyID != nil && *p.KeyID != "" {
-			if _, ok := s.opts.Store.GetKey(*p.KeyID); !ok {
-				return 0, nil, apperr.New(400, "host %q: keyId does not reference a key", p.ID)
-			}
+		if h.AuthMethod != "" && h.AuthMethod != "key" && h.AuthMethod != "password" {
+			return 0, nil, apperr.New(400, "host %q: authMethod must be 'key' or 'password'", name)
 		}
 	}
 
-	// Reject a rename that collides with a host outside the edited set.
-	hosts := s.opts.Store.ListHosts()
-	for _, p := range in.Hosts {
-		if p.Name == nil {
-			continue
+	for _, k := range doc.Keys {
+		name := strings.TrimSpace(k.Name)
+		if !validKeyName(name) {
+			return 0, nil, apperr.New(400, "key %q: name must be 1-100 printable characters", name)
 		}
-		proposed := strings.TrimSpace(*p.Name)
-		for _, h := range hosts {
-			if patched[h.ID] {
-				continue
-			}
-			if strings.EqualFold(h.Name, proposed) {
-				return 0, nil, apperr.New(400, "duplicate host name %q", proposed)
-			}
+		if strings.TrimSpace(k.Type) == "" || strings.TrimSpace(k.PublicKey) == "" {
+			return 0, nil, apperr.New(400, "key %q: type and publicKey are required", name)
+		}
+		if existing, ok := s.opts.Store.GetKey(k.ID); ok && k.PublicKey != existing.PublicKey {
+			return 0, nil, apperr.New(400, "key %q: publicKey is managed by rotation", name)
 		}
 	}
 
-	for _, p := range in.Keys {
-		if p.ID == "" {
-			return 0, nil, apperr.New(400, "key entry is missing id")
+	total := 0
+	for name, raw := range doc.Config {
+		if !json.Valid(raw) {
+			return 0, nil, apperr.New(400, "config %q is not valid JSON", name)
 		}
-		key, ok := s.opts.Store.GetKey(p.ID)
-		if !ok {
-			return 0, nil, apperr.New(400, "key %q does not exist", p.ID)
-		}
-		if p.PublicKey != nil && *p.PublicKey != key.PublicKey {
-			return 0, nil, apperr.New(400, "key %q: publicKey is managed by rotation and cannot be edited", p.ID)
-		}
-		if p.Name != nil {
-			name := strings.TrimSpace(*p.Name)
-			if name == "" {
-				return 0, nil, apperr.New(400, "key %q: name is required", p.ID)
-			}
-			if !validKeyName(name) {
-				return 0, nil, apperr.New(400, "key %q: name must be 1-100 printable characters", p.ID)
-			}
-		}
-	}
-
-	for _, p := range in.Hosts {
-		patch := store.HostPatch{
-			Address:    p.Address,
-			Port:       p.Port,
-			AuthMethod: p.AuthMethod,
-			KeyID:      p.KeyID,
-			GroupName:  p.GroupName,
-			Tags:       p.Tags,
-		}
-		if p.Name != nil {
-			v := strings.TrimSpace(*p.Name)
-			patch.Name = &v
-		}
-		if p.Address != nil {
-			v := strings.TrimSpace(*p.Address)
-			patch.Address = &v
-		}
-		if p.Username != nil {
-			v := strings.TrimSpace(*p.Username)
-			patch.Username = &v
-		}
-		if _, _, err := s.opts.Store.UpdateHost(p.ID, patch); err != nil {
-			return 0, nil, err
-		}
-	}
-
-	for _, p := range in.Keys {
-		var name, comment *string
-		if p.Name != nil {
-			v := strings.TrimSpace(*p.Name)
-			name = &v
-		}
-		if p.Comment != nil {
-			v := *p.Comment
-			comment = &v
-		}
-		if name != nil || comment != nil {
-			if _, err := s.opts.Store.UpdateKeyMeta(p.ID, name, comment); err != nil {
+		if m, ok := s.opts.Registry.Get(name); ok && m.ValidateConfig != nil {
+			if err := m.ValidateConfig(s.opts.Store, raw); err != nil {
 				return 0, nil, err
 			}
 		}
+		total += len(name) + len(raw)
+	}
+	if total > 256*1024 {
+		return 0, nil, apperr.New(400, "config too large")
 	}
 
-	if in.Config != nil {
-		if err := s.opts.Store.SetModuleConfig(in.Config); err != nil {
-			return 0, nil, err
+	updated, err := s.opts.Store.ApplyDocument(body)
+	if err != nil {
+		if errors.Is(err, store.ErrRevision) {
+			return 0, nil, apperr.New(409, "config changed since it was loaded; reload and retry")
 		}
+		return 0, nil, apperr.New(400, "%v", err)
 	}
 
-	// The config is the source of truth for some discovery snapshots (e.g. kernel
-	// group defaults) and hosts feed group membership, so refresh affected
-	// modules in the background rather than waiting for the next cycle.
-	if s.opts.Collector != nil {
-		for id := range in.Config {
-			if s.opts.Collector.Has(id) {
-				s.opts.Collector.Refresh(id)
-			}
-		}
-		if len(in.Hosts) > 0 && s.opts.Collector.Has("kernel") {
-			s.opts.Collector.Refresh("kernel")
-		}
-	}
-
-	_ = s.opts.Store.Audit("config.update", "definitive-config", "", "system")
-	return http.StatusOK, map[string]any{
-		"config": s.opts.Store.ModuleConfig(),
-		"hosts":  s.opts.Store.ListHosts(),
-		"keys":   s.opts.Store.ListKeys(),
-	}, nil
+	_ = s.opts.Store.Audit("config.update", "maintenance", "", "system")
+	return http.StatusOK, updated, nil
 }
 
 // moduleState returns the background collector's cached snapshot for a module.

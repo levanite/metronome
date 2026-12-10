@@ -3,6 +3,7 @@ package monitor_test
 import (
 	"context"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func TestRunChecksImmediatelyAndPeriodically(t *testing.T) {
 		checks <- hostID
 		return nil
 	}
-	go monitor.Run(ctx, st, probe, 20*time.Millisecond)
+	go monitor.Run(ctx, st, probe, 20*time.Millisecond, nil)
 
 	select {
 	case got := <-checks:
@@ -46,4 +47,43 @@ func TestRunChecksImmediatelyAndPeriodically(t *testing.T) {
 	}
 
 	cancel()
+}
+
+func TestPausedSkipsChecks(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateHost(store.Host{Name: "a", Address: "127.0.0.1", Username: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var paused atomic.Bool
+	paused.Store(true)
+	checks := make(chan string, 16)
+	probe := func(_ context.Context, hostID string) error {
+		checks <- hostID
+		return nil
+	}
+	go monitor.Run(ctx, st, probe, 10*time.Millisecond, paused.Load)
+
+	select {
+	case <-checks:
+		t.Fatal("checked while paused")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	paused.Store(false)
+	select {
+	case got := <-checks:
+		if got != host.ID {
+			t.Fatalf("checked %q, want %q", got, host.ID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("did not resume after pause")
+	}
 }

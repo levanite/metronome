@@ -13,13 +13,20 @@ type ProbeFunc func(ctx context.Context, hostID string) error
 
 // Run checks every host immediately, then once per interval until ctx is
 // canceled. Checks are sequential, so a slow host cannot overlap the next cycle.
-func Run(ctx context.Context, st *store.Store, probe ProbeFunc, interval time.Duration) {
+// paused is checked before each host; leaving maintenance resumes on the next tick.
+func Run(ctx context.Context, st *store.Store, probe ProbeFunc, interval time.Duration, paused func() bool) {
 	if interval <= 0 {
 		interval = 3 * time.Minute
 	}
 
 	checkAll := func() {
+		if paused != nil && paused() {
+			return
+		}
 		for _, host := range st.ListHosts() {
+			if paused != nil && paused() {
+				return
+			}
 			if err := probe(ctx, host.ID); err != nil {
 				log.Printf("monitor: check %q: %v", host.Name, err)
 			}

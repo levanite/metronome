@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"homelab/internal/modules"
 )
@@ -48,6 +49,24 @@ func TestReadOnlyActions(t *testing.T) {
 	}
 	if reg.IsReadOnlyAction("wireguard", "provision") {
 		t.Fatal("provision must not be read-only")
+	}
+}
+
+func TestMaintenanceGate(t *testing.T) {
+	reg := modules.Build(map[string]bool{})
+	reg.SetMaintenance(true)
+	if !reg.Maintenance() {
+		t.Fatal("maintenance flag not set")
+	}
+	if _, err := reg.Run("probe", "check", &modules.Context{}, nil); err == nil {
+		t.Fatal("expected module run to be blocked in maintenance")
+	}
+	if err := reg.WaitIdle(time.Second); err != nil {
+		t.Fatalf("idle wait: %v", err)
+	}
+	reg.SetMaintenance(false)
+	if reg.Maintenance() {
+		t.Fatal("maintenance flag not cleared")
 	}
 }
 

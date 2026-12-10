@@ -6,7 +6,7 @@ import { renderPage } from "./render.js";
 
 async function loadAll() {
   try {
-    const [health, caps, hosts, keys, modules, audit, cfg] = await Promise.all([
+    const [health, caps, hosts, keys, modules, audit, cfg, maint] = await Promise.all([
       api("/api/health"),
       api("/api/capabilities"),
       api("/api/hosts"),
@@ -14,6 +14,7 @@ async function loadAll() {
       api("/api/modules"),
       api("/api/audit?limit=100"),
       api("/api/config"),
+      api("/api/maintenance"),
     ]);
     state.health = health;
     state.caps = caps.tools || {};
@@ -21,7 +22,8 @@ async function loadAll() {
     state.keys = keys.keys || [];
     state.modules = modules.modules || [];
     state.audit = audit.entries || [];
-    state.config = cfg.config || {};
+    state.configDoc = cfg && typeof cfg === "object" ? cfg : null;
+    state.maintenance = Boolean(maint && maint.active);
     state.unauthorized = false;
   } catch (err) {
     if (err.code === "unauthorized") {
@@ -36,8 +38,8 @@ async function loadAll() {
 }
 
 async function loadConfig() {
-  const cfg = await api("/api/config");
-  state.config = cfg.config || {};
+  const doc = await api("/api/config");
+  state.configDoc = doc && typeof doc === "object" ? doc : null;
 }
 
 async function handleError(err) {
@@ -51,6 +53,10 @@ async function handleError(err) {
 }
 
 async function runModuleAction(moduleId, actionId, input = {}, opts = {}) {
+  if (state.maintenance) {
+    toast("Maintenance mode is active; module actions are paused", "error");
+    return;
+  }
   const ui = MODULE_UI[moduleId];
   if (ui && ui.onStart) ui.onStart(actionId);
   const ms = modState(moduleId);

@@ -20,8 +20,16 @@ The store validates on startup: unique host names and IDs, valid ports,
 `host.keyId` references, a vault secret for every key, and a valid salt. An
 unsupported `schemaVersion` stops the server with a migration error.
 
-Editing `state.json` by hand is possible while the server is stopped; the server
-validates it on the next start. The web config editor currently shows a
-projection of this file, not the raw document.
+The Definitive config editor reads `state.json` verbatim. It is read-only until
+maintenance mode is on. Maintenance pauses probes, collectors, and module
+actions, blocks other mutations, and accepts only validated config writes. A
+write must carry the current `revision`; a stale document is rejected with `409`.
+Every state write advances the revision. The mode is recorded in
+`maintenance.flag` next to these files so a restart stays paused.
+
+Adding or rotating key material is not possible from the config editor; it still
+happens on the Secrets page. Removing a host or key from `state.json` leaves its
+encrypted material in `vault.json`, which is harmless and allows the record to be
+re-added by ID.
 
 Exports read `state.json` and `vault.json`; runtime state is excluded.

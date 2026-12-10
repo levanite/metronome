@@ -50,6 +50,16 @@ All modules render through one pipeline (`js/registry.js`), with custom views
 only where needed (WireGuard topology, storage tables, probe). Action inputs come
 from the module schema, so adding a module with actions needs no frontend change.
 
+## Maintenance mode
+
+Maintenance mode pauses probes, collectors, and module actions at the server and
+blocks mutations other than the config editor. A banner across the top says so
+on every page; module, host, and secret controls are disabled.
+
+The Definitive config editor shows `state.json` verbatim. It is read-only until
+maintenance is on, then saves go through validation and a revision check. Leaving
+maintenance resumes collectors immediately and probes on the next check cycle.
+
 ## Implementation notes
 
 - The CSP blocks inline `style`, so dynamic styles use `data-bg` / `data-w` and
