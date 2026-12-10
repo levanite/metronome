@@ -46,8 +46,7 @@ function wireGuardBody(data) {
     ? `<div class="card wg-map"><h2>Topology map</h2>${wgGraph(detected, effective)}</div>`
     : `<div class="card wg-map"><p class="empty">No nodes discovered.</p></div>`;
 
-  return `<div class="card wg-topo-card">${topoBar}</div>
-    ${wgDrift(data)}
+  return `<div class="wg-top"><div class="card wg-topo-card">${topoBar}</div>${wgDrift(data)}</div>
     ${splitSide(map, wgPanel(detected, asArray(data.hosts)))}`;
 }
 
@@ -198,9 +197,9 @@ function wgDrift(data) {
   }
 
   if (!rows.length) {
-    return section("Drift", `<p class="hint">Saved WireGuard config matches discovery.</p>`);
+    return section("Drift", `<p class="hint">Saved WireGuard config matches discovery.</p>`, { cls: "wg-drift" });
   }
-  return section("Drift", `<p class="hint">${rows.length} interface${rows.length === 1 ? "" : "s"} differ from discovery. Missing peers can be added to config; other differences need the config editor.</p><div class="drift-list">${rows.join("")}</div>`);
+  return section("Drift", `<p class="hint">${rows.length} interface${rows.length === 1 ? "" : "s"} differ from discovery. Missing peers can be added to config; other differences need the config editor.</p><div class="drift-list">${rows.join("")}</div>`, { cls: "wg-drift" });
 }
 
 function wgDriftRow(label, detail, canAdd, hostId, iface, needsConfig = false) {

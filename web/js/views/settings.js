@@ -95,19 +95,20 @@ function settingsBackup() {
   const importNote = state.maintenance
     ? `<p class="hint">Import is disabled while maintenance mode is active.</p>`
     : "";
-  return section("Export", `<p class="hint">Download an encrypted archive of this instance. It contains <strong>private keys and SSH/sudo passwords</strong>, sealed with the password you choose here (PBKDF2-SHA256 + AES-256-GCM inside a ZIP). Anyone without that password cannot read it.</p>
+  const exportCard = section("Export", `<p class="hint">Encrypted archive of this instance, including <strong>private keys and SSH/sudo passwords</strong>. Sealed with the password you enter.</p>
     <form id="export-form" class="formgrid">
       <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
       <label>Confirm<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
-      <div class="form-actions"><button class="btn primary" type="submit">Download export</button></div>
-    </form>`)
-    + section("Import", `<p class="hint">Restore or migrate from a Homelab export. Imported keys are re-encrypted with this instance's vault. Keys with an identical public key are reused, and hosts whose name already exists are skipped.</p>${importNote}
+      <div class="form-actions"><button class="btn primary" type="submit">Download</button></div>
+    </form>`);
+  const importCard = section("Import", `<p class="hint">Restore an export. Keys are re-encrypted with this vault; identical public keys are reused; existing host names are skipped.</p>${importNote}
     <form id="import-form" class="formgrid">
       <label>Archive<input name="file" type="file" accept=".zip,application/zip" required ${disabled}></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required ${disabled}></label>
       <label class="checkline"><input type="checkbox" name="overwriteConfig" checked ${disabled}> Replace module config</label>
-      <div class="form-actions"><button class="btn primary" type="submit" ${disabled}>Import archive</button></div>
+      <div class="form-actions"><button class="btn primary" type="submit" ${disabled}>Import</button></div>
     </form>`);
+  return `<div class="backup-grid">${exportCard}${importCard}</div>`;
 }
 
 function settingsAudit() {
