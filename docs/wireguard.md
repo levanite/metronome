@@ -58,6 +58,57 @@ Each linked host gets a peer block appended to its config and applied with
 `wg set`; its interface is not restarted. If creating the new interface fails,
 the new config and key are removed.
 
+## Desired state
+
+Provisioning and adoption write interfaces into the definitive config under
+`wireguard.interfaces.<hostId>.<iface>`:
+
+```json
+{
+  "addresses": ["10.10.0.1/24"],
+  "listenPort": 51820,
+  "privateKeyFile": "/etc/wireguard/wg0.key",
+  "preservePrivateKey": false,
+  "postUp": ["nft -f /etc/nftables.d/90-homelab-wg0.nft"],
+  "postDown": ["nft delete table inet homelab_wg0 2>/dev/null || true"],
+  "peers": [
+    {
+      "hostId": "<peerHostId>",
+      "interface": "wg0",
+      "publicKey": "<peerPublicKey=>",
+      "allowedIPs": ["10.10.0.2/32"],
+      "endpoint": "192.168.1.20:51820",
+      "persistentKeepalive": 25
+    }
+  ]
+}
+```
+
+Private key material is never stored. `privateKeyFile` is a path only.
+`preservePrivateKey` means the key is inline or otherwise unmanaged; a renderer
+must keep the existing key line. Peers with a `hostId` are managed interfaces;
+external peers have only a public key and allowed IPs.
+
+## Adding an existing network
+
+**Add existing network** discovers the connected component containing the
+selected interface (linked by public keys), previews what will happen, and then
+copies it into the config.
+
+- Missing interfaces are created from discovery.
+- Existing interfaces are kept; only missing peers are added.
+- Peer conflicts (same public key, different allowed IPs) are reported and the
+existing entry wins.
+- Unreachable hosts are skipped.
+
+If an interface keeps its private key inline (`PrivateKey =` in the config), the
+preview offers to move it to `/etc/wireguard/<iface>.key` (mode 0600) and add the
+`PostUp` key hook. That script runs on the host; the key is never sent to the
+controller. Declining stores `preservePrivateKey: true` instead.
+
+Provisioning writes the same desired state after the interface and links are
+created.
+
 ## Hooks
 
 Hooks are shown per interface and edited inline. Saving stores them in the config

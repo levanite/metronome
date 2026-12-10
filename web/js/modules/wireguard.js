@@ -5,11 +5,12 @@ import { openModal, closeModal, modalOpen } from "../modal.js";
 
 function viewWireGuard(mod) {
   syncProvisionModal(modUi("wireguard").provision, state.hosts);
+  syncAdoptModal(modUi("wireguard").adopt, modState("wireguard").data);
   const ms = modState("wireguard");
   const updated = ms.updatedAt ? ` · updated ${timeAgo(ms.updatedAt)}` : "";
   let body = section(mod.name, "", {
     note: `Read-only. Private and preshared keys are never read or transferred. Discovery uses <span class="mono">wg show</span> and network/unit state only.${esc(updated)}`,
-    action: `<button class="btn primary" data-action="module-run" data-module="wireguard" data-module-action="discover" ${ms.loading ? "disabled" : ""}>${ms.loading ? "Discovering..." : "Re-discover"}</button>`,
+    action: `<div class="action-row"><button class="btn" data-action="wg-adopt-open">Add existing network</button><button class="btn primary" data-action="module-run" data-module="wireguard" data-module-action="discover" ${ms.loading ? "disabled" : ""}>${ms.loading ? "Discovering..." : "Re-discover"}</button></div>`,
   });
 
   if (ms.loading && !ms.data) {
@@ -344,7 +345,7 @@ function wgKeySource(ifc) {
 
 function syncProvisionModal(p, hosts) {
   if (!p || !p.open) {
-    if (modalOpen("wireguard")) closeModal();
+    if (modalOpen("wireguard-provision")) closeModal();
     return;
   }
   const options = (hosts || []).map((h) => `<option value="${esc(h.id)}" ${p.hostId === h.id ? "selected" : ""}>${esc(h.name)}</option>`).join("");
@@ -355,7 +356,7 @@ function syncProvisionModal(p, hosts) {
     body = wgProvisionForm(p, p.target);
   }
   openModal({
-    owner: "wireguard",
+    owner: "wireguard-provision",
     size: "lg",
     title: "Provision WireGuard host",
     subtitle: "Create a new interface and link it to selected hosts.",
@@ -442,6 +443,62 @@ function wgProvisionForm(p, target) {
       <button class="btn ghost" type="button" data-modal-close>Cancel</button>
     </div>
   </form>`;
+}
+
+function syncAdoptModal(p, data) {
+  if (!p || !p.open) {
+    if (modalOpen("wireguard-adopt")) closeModal();
+    return;
+  }
+  const options = [];
+  for (const h of (data && data.hosts) || []) {
+    if (!h.ok) continue;
+    for (const i of h.interfaces || []) {
+      options.push({ hostId: h.hostId, hostName: h.hostName, iface: i.name, addrs: (i.addresses || []).join(", ") });
+    }
+  }
+  const selected = p.hostId && p.interface ? `${p.hostId}|${p.interface}` : "";
+  const opts = options.map((o) => {
+    const value = `${o.hostId}|${o.iface}`;
+    return `<option value="${esc(value)}" ${selected === value ? "selected" : ""}>${esc(o.hostName)} / ${esc(o.iface)}${o.addrs ? ` (${esc(o.addrs)})` : ""}</option>`;
+  }).join("");
+  const target = options.length
+    ? `<label class="provision-host"><span class="provision-label">Interface</span><select id="wg-adopt-target"><option value="">Select a discovered interface…</option>${opts}</select></label>`
+    : `<p class="muted">No WireGuard interfaces discovered. Run discovery first.</p>`;
+  const preview = p.preview ? wgAdoptPreview(p.preview, p.externalize !== false) : "";
+  const body = `${p.error ? `<div class="warnbox">${esc(p.error)}</div>` : ""}
+    <p class="hint">Copies the selected network into the definitive config. Existing entries are kept; only missing interfaces and peers are added.</p>
+    ${target}
+    ${p.loading ? `<p class="muted">Scanning the network...</p>` : preview}
+    <div class="modal-actions">
+      <button class="btn" type="submit" value="preview" ${p.loading || !p.hostId || !p.interface ? "disabled" : ""}>${p.preview ? "Refresh preview" : "Preview"}</button>
+      <button class="btn primary" type="submit" value="adopt" ${p.loading || !p.preview ? "disabled" : ""}>Add to config</button>
+      <button class="btn ghost" type="button" data-modal-close>Cancel</button>
+    </div>`;
+  openModal({
+    owner: "wireguard-adopt",
+    size: "lg",
+    title: "Add existing network",
+    subtitle: "Copy discovered interfaces into the definitive config without overwriting existing entries.",
+    body: `<form id="wg-adopt-form">${body}</form>`,
+    onClose: () => { modUi("wireguard").adopt = null; },
+  });
+}
+
+function wgAdoptPreview(p, externalize) {
+  const members = (p.members || []).map((m) => `
+    <div class="wg-adopt-row">
+      <div class="wg-adopt-head"><span class="strong">${esc(m.hostName)} / ${esc(m.interface)}</span><span class="tag">${m.exists ? "merge" : "new"}</span></div>
+      <div class="wg-adopt-sub mono">${esc((m.addresses || []).join(", ") || "-")} · port ${esc(String(m.listenPort || "-"))}</div>
+      <div class="wg-adopt-sub">${m.peers} peers · ${m.newPeers} new${m.conflicts && m.conflicts.length ? ` · ${m.conflicts.length} conflict(s)` : ""}</div>
+      <div class="wg-adopt-sub">key: ${esc(m.keyMode)}${m.keyFile ? ` · ${esc(m.keyFile)}` : ""}${m.keyWarning ? ` · ${esc(m.keyWarning)}` : ""}</div>
+    </div>`).join("");
+  const inline = p.inlineKeys || 0;
+  const keyBox = inline > 0
+    ? `<div class="warnbox">${inline} interface${inline === 1 ? "" : "s"} keep the private key inline. Adopting can move each key to <span class="mono">/etc/wireguard/&lt;iface&gt;.key</span> (0600) and add the PostUp key hook. The key stays on the host and is never sent to the controller.
+        <label class="checkline"><input type="checkbox" name="externalizeKey" ${externalize ? "checked" : ""}> Move inline keys to key files</label></div>`
+    : "";
+  return `<div class="wg-adopt-members">${members || `<p class="empty small">No interfaces found.</p>`}</div>${keyBox}`;
 }
 
 export { viewWireGuard };

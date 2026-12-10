@@ -197,6 +197,28 @@ func WireGuard() *Module {
 				Run: saveWGHooks,
 			},
 			{
+				ID:          "adopt-preview",
+				Name:        "Preview existing network",
+				Description: "Find every registered interface in the selected network without changing anything (read-only).",
+				ReadOnly:    true,
+				InputSchema: []Field{
+					{Name: "hostId", Type: "string", Label: "Host", Required: true},
+					{Name: "interface", Type: "string", Label: "Interface", Required: true},
+				},
+				Run: adoptWGPreview,
+			},
+			{
+				ID:          "adopt",
+				Name:        "Add existing network",
+				Description: "Copy discovered interfaces into the definitive config without overwriting existing entries.",
+				InputSchema: []Field{
+					{Name: "hostId", Type: "string", Label: "Host", Required: true},
+					{Name: "interface", Type: "string", Label: "Interface", Required: true},
+					{Name: "externalizeKey", Type: "string", Label: "Move inline private keys to key files"},
+				},
+				Run: adoptWG,
+			},
+			{
 				ID:          "provision-target",
 				Name:        "Check provisioning target",
 				Description: "Inspect a host and test reachability to other hosts (read-only).",
@@ -432,27 +454,48 @@ func validateWireGuardConfig(_ *store.Store, raw json.RawMessage) error {
 	return nil
 }
 
-func loadWGHooksConfig(st *store.Store) map[string]map[string]WGHooks {
-	cfg := st.ModuleConfig()
-	raw, ok := cfg["wireguard"]
-	if !ok || len(raw) == 0 {
-		return map[string]map[string]WGHooks{}
+func loadWireGuardConfig(st *store.Store) wireguardConfig {
+	cfg := wireguardConfig{
+		Hooks:      map[string]map[string]WGHooks{},
+		Interfaces: map[string]map[string]wgDesiredInterface{},
 	}
-	var wc wireguardConfig
-	if err := json.Unmarshal(raw, &wc); err != nil || wc.Hooks == nil {
-		return map[string]map[string]WGHooks{}
+	raw := st.ModuleConfig()["wireguard"]
+	if len(raw) == 0 {
+		return cfg
 	}
-	return wc.Hooks
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return wireguardConfig{Hooks: map[string]map[string]WGHooks{}, Interfaces: map[string]map[string]wgDesiredInterface{}}
+	}
+	if cfg.Hooks == nil {
+		cfg.Hooks = map[string]map[string]WGHooks{}
+	}
+	if cfg.Interfaces == nil {
+		cfg.Interfaces = map[string]map[string]wgDesiredInterface{}
+	}
+	return cfg
 }
 
-func saveWGHooksConfig(st *store.Store, hooks map[string]map[string]WGHooks) error {
-	raw, err := json.Marshal(wireguardConfig{Hooks: hooks})
+func saveWireGuardConfig(st *store.Store, cfg wireguardConfig) error {
+	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err
 	}
-	cfg := st.ModuleConfig()
-	cfg["wireguard"] = raw
-	return st.SetModuleConfig(cfg)
+	if err := validateWireGuardConfig(st, raw); err != nil {
+		return err
+	}
+	all := st.ModuleConfig()
+	all["wireguard"] = raw
+	return st.SetModuleConfig(all)
+}
+
+func loadWGHooksConfig(st *store.Store) map[string]map[string]WGHooks {
+	return loadWireGuardConfig(st).Hooks
+}
+
+func saveWGHooksConfig(st *store.Store, hooks map[string]map[string]WGHooks) error {
+	cfg := loadWireGuardConfig(st)
+	cfg.Hooks = hooks
+	return saveWireGuardConfig(st, cfg)
 }
 
 func saveWGHooks(ctx *Context, input map[string]any) (any, error) {
@@ -479,12 +522,19 @@ func saveWGHooks(ctx *Context, input map[string]any) (any, error) {
 	}
 
 	// Config is the source of truth; persist before touching the host.
-	all := loadWGHooksConfig(ctx.Store)
-	if all[hostID] == nil {
-		all[hostID] = map[string]WGHooks{}
+	cfg := loadWireGuardConfig(ctx.Store)
+	if cfg.Hooks[hostID] == nil {
+		cfg.Hooks[hostID] = map[string]WGHooks{}
 	}
-	all[hostID][iface] = hooks
-	if err := saveWGHooksConfig(ctx.Store, all); err != nil {
+	cfg.Hooks[hostID][iface] = hooks
+	if cfg.Interfaces[hostID] != nil {
+		if desired, ok := cfg.Interfaces[hostID][iface]; ok {
+			desired.PostUp = hooks.PostUp
+			desired.PostDown = hooks.PostDown
+			cfg.Interfaces[hostID][iface] = desired
+		}
+	}
+	if err := saveWireGuardConfig(ctx.Store, cfg); err != nil {
 		return nil, err
 	}
 

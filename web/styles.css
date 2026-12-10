@@ -740,6 +740,11 @@ table.peers th, table.peers td { font-size: 11px; padding: 5px 8px; }
 .wg-nodes-panel .pick { flex: 1; }
 .wg-nodes-panel .panel-empty { flex: 1; }
 .wg-node-list-foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
+.wg-adopt-members { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.wg-adopt-row { border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; }
+.wg-adopt-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.wg-adopt-sub { color: var(--ink-2); font-size: 11px; margin-top: 3px; overflow-wrap: anywhere; }
+.wg-adopt-sub.mono { font-family: var(--mono); font-size: 10.5px; }
 .wg-provision-btn { width: 100%; }
 
 /* WireGuard provisioning --------------------------------------------------- */
