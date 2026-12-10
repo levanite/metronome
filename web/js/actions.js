@@ -7,7 +7,7 @@ import { renderPage } from "./render.js";
 
 async function loadAll() {
   try {
-    const [health, caps, hosts, keys, modules, audit, cfg, maint] = await Promise.all([
+    const [health, caps, hosts, keys, modules, audit, cfg, cfgFiles, maint] = await Promise.all([
       api("/api/health"),
       api("/api/capabilities"),
       api("/api/hosts"),
@@ -15,6 +15,7 @@ async function loadAll() {
       api("/api/modules"),
       api("/api/audit?limit=100"),
       api("/api/config"),
+      api("/api/config/files"),
       api("/api/maintenance"),
     ]);
 	    state.health = health && typeof health === "object" ? health : { version: "" };
@@ -24,6 +25,7 @@ async function loadAll() {
 	    state.modules = asArray(modules.modules).filter((m) => m && typeof m.id === "string" && typeof m.name === "string");
 	    state.audit = asArray(audit.entries).filter((e) => e && typeof e === "object");
 	    state.configDoc = cfg && typeof cfg === "object" ? cfg : null;
+	    applyConfigFiles(cfgFiles);
 	    state.maintenance = Boolean(maint && maint.active);
     state.unauthorized = false;
   } catch (err) {
@@ -38,9 +40,24 @@ async function loadAll() {
   renderPage();
 }
 
+function applyConfigFiles(doc) {
+  state.configRevision = doc && typeof doc.revision === "number" ? doc.revision : 0;
+  state.configFiles = asArray(doc && doc.files)
+    .filter((f) => f && typeof f.path === "string" && typeof f.content === "string")
+    .map((f) => ({ path: f.path, content: f.content }));
+  if (!state.configFiles.some((f) => f.path === state.configFile)) {
+    state.configFile = state.configFiles.length ? state.configFiles[0].path : null;
+  }
+}
+
 async function loadConfig() {
-  const doc = await api("/api/config");
-  state.configDoc = doc && typeof doc === "object" ? doc : null;
+  try {
+    const [doc, files] = await Promise.all([api("/api/config"), api("/api/config/files")]);
+    state.configDoc = doc && typeof doc === "object" ? doc : null;
+    applyConfigFiles(files);
+  } catch (err) {
+    await handleError(err);
+  }
 }
 
 async function handleError(err) {
@@ -96,7 +113,7 @@ async function runModuleAction(moduleId, actionId, input = {}, opts = {}) {
   }
 }
 
-export { loadAll, handleError, runModuleAction, loadModuleSnapshot };
+export { loadAll, handleError, runModuleAction, loadModuleSnapshot, applyConfigFiles };
 
 // Load the collector's cached snapshot for a module. If the cache is still
 // empty (server just started), poll briefly until the first collection lands.

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -44,7 +45,7 @@ func TestPutConfigValidatesModuleSettings(t *testing.T) {
 			s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
 			s.maintenance.Store(true)
 
-			body := fmt.Sprintf(`{"schemaVersion":2,"revision":%d,"hosts":[],"keys":[],"config":%s}`, doc.Revision, tc.config)
+			body := fmt.Sprintf(`{"schemaVersion":%d,"revision":%d,"hosts":[],"keys":[],"config":%s}`, store.StateVersion, doc.Revision, tc.config)
 			req := httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(body))
 			_, _, err = s.putConfig(req)
 			if tc.wantErr && err == nil {
@@ -72,7 +73,7 @@ func TestPutConfigValidatesHostReferences(t *testing.T) {
 	s.maintenance.Store(true)
 
 	body := func(hosts, cfg string) string {
-		return fmt.Sprintf(`{"schemaVersion":2,"revision":%d,"hosts":%s,"keys":[],"config":%s}`, doc.Revision, hosts, cfg)
+		return fmt.Sprintf(`{"schemaVersion":%d,"revision":%d,"hosts":%s,"keys":[],"config":%s}`, store.StateVersion, doc.Revision, hosts, cfg)
 	}
 	cfg := `{"kernel":{"hosts":{"h1":{"vm.swappiness":"10"}}}}`
 
@@ -113,7 +114,7 @@ func TestPutConfigRejectsUnsafeIDsAndDuplicateKeys(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			body := fmt.Sprintf(`{"schemaVersion":2,"revision":%d,"hosts":%s,"keys":%s,"config":{}}`, doc.Revision, tc.hosts, tc.keys)
+			body := fmt.Sprintf(`{"schemaVersion":%d,"revision":%d,"hosts":%s,"keys":%s,"config":{}}`, store.StateVersion, doc.Revision, tc.hosts, tc.keys)
 			req := httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(body))
 			if _, _, err := s.putConfig(req); err == nil {
 				t.Fatal("expected validation error")
@@ -163,15 +164,84 @@ func TestPutConfigRequiresFullDocument(t *testing.T) {
 	s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
 	s.maintenance.Store(true)
 	for _, body := range []string{
-		`{"schemaVersion":2,"hosts":[],"keys":[]}`,
-		`{"schemaVersion":2,"hosts":null,"keys":[],"config":{}}`,
-		`{"schemaVersion":2,"hosts":[],"keys":null,"config":{}}`,
-		`{"schemaVersion":2,"hosts":[],"keys":[],"config":null}`,
+		fmt.Sprintf(`{"schemaVersion":%d,"hosts":[],"keys":[]}`, store.StateVersion),
+		fmt.Sprintf(`{"schemaVersion":%d,"hosts":null,"keys":[],"config":{}}`, store.StateVersion),
+		fmt.Sprintf(`{"schemaVersion":%d,"hosts":[],"keys":null,"config":{}}`, store.StateVersion),
+		fmt.Sprintf(`{"schemaVersion":%d,"hosts":[],"keys":[],"config":null}`, store.StateVersion),
 	} {
 		req := httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(body))
 		if _, _, err := s.putConfig(req); err == nil {
 			t.Fatalf("expected %s to be rejected", body)
 		}
+	}
+}
+
+func TestConfigFilesRoundTrip(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.CreateHost(store.Host{Name: "edge", Address: "192.0.2.5", Username: "root"}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
+	s.maintenance.Store(true)
+
+	_, body, err := s.getConfigFiles(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := body.(map[string]any)
+	revision := resp["revision"].(int)
+	files := resp["files"].([]configFileInput)
+	var hosts []map[string]any
+	for _, f := range files {
+		if f.Path == "hosts.json" {
+			if err := json.Unmarshal([]byte(f.Content), &hosts); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(hosts) != 1 {
+		t.Fatalf("hosts = %d", len(hosts))
+	}
+	hosts = append(hosts, map[string]any{
+		"id": "h2", "name": "second", "address": "192.0.2.6", "port": 22,
+		"username": "root", "authMethod": "key", "tags": []string{},
+	})
+	hostsJSON, err := json.Marshal(hosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"revision": revision,
+		"files": []map[string]string{
+			{"path": "hosts.json", "content": string(hostsJSON)},
+			{"path": "keys.json", "content": "[]"},
+		},
+	})
+	req := httptest.NewRequest(http.MethodPut, "/api/config/files", bytes.NewReader(payload))
+	if _, _, err := s.putConfigFiles(req); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(st.ListHosts()); got != 2 {
+		t.Fatalf("hosts after save = %d", got)
+	}
+}
+
+func TestPutConfigFilesRejectsUnsafePath(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
+	s.maintenance.Store(true)
+	body := `{"revision":1,"files":[{"path":"hosts.json","content":"[]"},{"path":"keys.json","content":"[]"},{"path":"../evil.json","content":"{}"}]}`
+	req := httptest.NewRequest(http.MethodPut, "/api/config/files", strings.NewReader(body))
+	if _, _, err := s.putConfigFiles(req); err == nil {
+		t.Fatal("expected unsafe path to be rejected")
 	}
 }
 

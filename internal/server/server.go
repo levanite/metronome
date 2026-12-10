@@ -100,6 +100,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/modules", s.handle(s.listModules))
 	s.mux.HandleFunc("GET /api/config", s.handle(s.getConfig))
 	s.mux.HandleFunc("PUT /api/config", s.handle(s.putConfig))
+	s.mux.HandleFunc("GET /api/config/files", s.handle(s.getConfigFiles))
+	s.mux.HandleFunc("PUT /api/config/files", s.handle(s.putConfigFiles))
 	s.mux.HandleFunc("GET /api/maintenance", s.handle(s.getMaintenance))
 	s.mux.HandleFunc("PUT /api/maintenance", s.handle(s.setMaintenance))
 	s.mux.HandleFunc("POST /api/export", s.handleRaw(s.exportArchive))

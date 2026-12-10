@@ -71,9 +71,11 @@ Maintenance mode pauses probes, collectors, and module actions at the server and
 blocks mutations other than the config editor. A banner across the top says so
 on every page; module, host, and secret controls are disabled.
 
-The Definitive config editor shows `state.json` verbatim. It is read-only until
-maintenance is on, then saves go through validation and a revision check. Leaving
-maintenance resumes collectors immediately and probes on the next check cycle.
+The Definitive config editor lists the split config files (`hosts.json`,
+`keys.json`, and `modules/*.json`) and saves them together. `state.json` is not
+editable. The editor is read-only until maintenance is on, then saves go through
+validation and a revision check. Leaving maintenance resumes collectors
+immediately and probes on the next check cycle.
 
 ## Drift
 

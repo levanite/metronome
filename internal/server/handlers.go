@@ -827,8 +827,9 @@ func (s *Server) listModules(*http.Request) (int, any, error) {
 	return http.StatusOK, map[string]any{"modules": s.opts.Registry.List()}, nil
 }
 
-// getConfig returns state.json verbatim: hosts, public key metadata, module
-// config, schemaVersion, and revision. Secrets and runtime state live elsewhere.
+// getConfig returns the composed declarative config: hosts, public key metadata,
+// module config, schemaVersion, and revision. Secrets and runtime state live
+// elsewhere.
 func (s *Server) getConfig(*http.Request) (int, any, error) {
 	return http.StatusOK, s.opts.Store.Document(), nil
 }
@@ -843,6 +844,8 @@ type configHostInput struct {
 	KeyID      string   `json:"keyId"`
 	GroupName  string   `json:"groupName"`
 	Tags       []string `json:"tags"`
+	CreatedAt  string   `json:"createdAt"`
+	UpdatedAt  string   `json:"updatedAt"`
 }
 
 type configKeyInput struct {
@@ -851,25 +854,153 @@ type configKeyInput struct {
 	Type      string `json:"type"`
 	PublicKey string `json:"publicKey"`
 	Comment   string `json:"comment"`
+	CreatedAt string `json:"createdAt"`
 }
 
-// putConfig replaces state.json. It is only accepted in maintenance mode and
-// validates hosts, keys, and known module config before writing anything.
+type configFileInput struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+type configFilesInput struct {
+	Revision int               `json:"revision"`
+	Files    []configFileInput `json:"files"`
+}
+
+// putConfig replaces the declarative config. It is only accepted in maintenance
+// mode; the body is the composed document (see Store.Document), not the split
+// files.
 func (s *Server) putConfig(r *http.Request) (int, any, error) {
 	if !s.MaintenanceActive() {
 		return 0, nil, apperr.New(423, "enter maintenance mode to edit the config")
 	}
+	body, err := readConfigBody(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	return s.applyConfig(body)
+}
 
+func readConfigBody(r *http.Request) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
 	if err != nil {
-		return 0, nil, apperr.New(400, "cannot read config body")
+		return nil, apperr.New(400, "cannot read config body")
 	}
 	if len(body) == 0 {
-		return 0, nil, apperr.New(400, "config body is required")
+		return nil, apperr.New(400, "config body is required")
 	}
 	if len(body) > 1<<20 {
-		return 0, nil, apperr.New(413, "config body is too large (max 1 MiB)")
+		return nil, apperr.New(413, "config body is too large (max 1 MiB)")
 	}
+	return body, nil
+}
+
+// getConfigFiles returns the editable declarative files (hosts.json, keys.json,
+// modules/*.json) and the current revision.
+func (s *Server) getConfigFiles(*http.Request) (int, any, error) {
+	revision, files := s.opts.Store.ConfigFiles()
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	out := make([]configFileInput, 0, len(paths))
+	for _, p := range paths {
+		out = append(out, configFileInput{Path: p, Content: string(files[p])})
+	}
+	return http.StatusOK, map[string]any{
+		"schemaVersion": store.StateVersion,
+		"revision":      revision,
+		"files":         out,
+	}, nil
+}
+
+// putConfigFiles replaces the editable files. It composes them into one document
+// and applies it atomically, so per-file editing cannot half-save the config.
+func (s *Server) putConfigFiles(r *http.Request) (int, any, error) {
+	if !s.MaintenanceActive() {
+		return 0, nil, apperr.New(423, "enter maintenance mode to edit the config")
+	}
+	body, err := readConfigBody(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	var in configFilesInput
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		return 0, nil, apperr.New(400, "invalid JSON body: %v", err)
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return 0, nil, apperr.New(400, "invalid JSON body: trailing data")
+	}
+	if in.Files == nil {
+		return 0, nil, apperr.New(400, `"files" is required`)
+	}
+
+	var hosts []configHostInput
+	var keys []configKeyInput
+	config := map[string]json.RawMessage{}
+	seen := map[string]bool{}
+	sawHosts, sawKeys := false, false
+	for _, f := range in.Files {
+		rel := strings.TrimSpace(f.Path)
+		if rel == "" {
+			return 0, nil, apperr.New(400, "file path is required")
+		}
+		if seen[rel] {
+			return 0, nil, apperr.New(400, "duplicate file %q", rel)
+		}
+		seen[rel] = true
+		content := []byte(f.Content)
+		if !json.Valid(content) {
+			return 0, nil, apperr.New(400, "file %q is not valid JSON", rel)
+		}
+		switch {
+		case rel == "hosts.json":
+			if err := json.Unmarshal(content, &hosts); err != nil {
+				return 0, nil, apperr.New(400, "hosts.json must be a JSON array of hosts")
+			}
+			sawHosts = true
+		case rel == "keys.json":
+			if err := json.Unmarshal(content, &keys); err != nil {
+				return 0, nil, apperr.New(400, "keys.json must be a JSON array of keys")
+			}
+			sawKeys = true
+		case strings.HasPrefix(rel, "modules/") && strings.HasSuffix(rel, ".json"):
+			name := strings.TrimSuffix(strings.TrimPrefix(rel, "modules/"), ".json")
+			if !store.ValidModuleName(name) {
+				return 0, nil, apperr.New(400, "module file %q has an invalid name", rel)
+			}
+			config[name] = json.RawMessage(content)
+		default:
+			return 0, nil, apperr.New(400, "unknown config file %q", rel)
+		}
+	}
+	if !sawHosts || !sawKeys {
+		return 0, nil, apperr.New(400, "files must include hosts.json and keys.json")
+	}
+
+	doc := struct {
+		SchemaVersion int                        `json:"schemaVersion"`
+		Revision      int                        `json:"revision"`
+		Hosts         []configHostInput          `json:"hosts"`
+		Keys          []configKeyInput           `json:"keys"`
+		Config        map[string]json.RawMessage `json:"config"`
+	}{store.StateVersion, in.Revision, hosts, keys, config}
+	composed, err := json.Marshal(doc)
+	if err != nil {
+		return 0, nil, apperr.New(400, "cannot build config: %v", err)
+	}
+	if _, _, err := s.applyConfig(composed); err != nil {
+		return 0, nil, err
+	}
+	return s.getConfigFiles(r)
+}
+
+// applyConfig validates a composed document and replaces the declarative state.
+func (s *Server) applyConfig(body []byte) (int, any, error) {
 	var rawDoc map[string]json.RawMessage
 	if err := json.Unmarshal(body, &rawDoc); err != nil {
 		return 0, nil, apperr.New(400, "invalid JSON body")
