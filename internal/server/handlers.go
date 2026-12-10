@@ -429,6 +429,26 @@ func (s *Server) checkHost(r *http.Request) (int, any, error) {
 	return http.StatusOK, result, nil
 }
 
+// assignedKey returns the host's key record. A stale reference is a client
+// error, so every caller reports it the same way.
+func (s *Server) assignedKey(host store.Host) (store.KeyRecord, error) {
+	key, ok := s.opts.Store.GetKey(host.KeyID)
+	if !ok {
+		return store.KeyRecord{}, apperr.New(400, "assigned key no longer exists")
+	}
+	return key, nil
+}
+
+// decryptPrivate returns the key's private material, decrypted in memory only.
+// The format completes "cannot decrypt ..." so each caller keeps its wording.
+func (s *Server) decryptPrivate(key store.KeyRecord, format string, args ...any) (string, error) {
+	priv, err := s.opts.Vault.Decrypt(key.PrivateKeyEnc)
+	if err != nil {
+		return "", apperr.New(500, "cannot decrypt "+format, args...)
+	}
+	return priv, nil
+}
+
 func (s *Server) testLogin(r *http.Request) (int, any, error) {
 	host, ok := s.opts.Store.GetHost(r.PathValue("id"))
 	if !ok {
@@ -446,13 +466,13 @@ func (s *Server) testLogin(r *http.Request) (int, any, error) {
 		_ = s.opts.Store.Audit("host.password_accessed", host.Name, "test-login", "system")
 		return http.StatusOK, remote.TestLoginPassword(host.Address, host.Port, host.Username, password), nil
 	}
-	key, ok := s.opts.Store.GetKey(host.KeyID)
-	if !ok {
-		return 0, nil, apperr.New(400, "assigned key no longer exists")
-	}
-	privateKey, err := s.opts.Vault.Decrypt(key.PrivateKeyEnc)
+	key, err := s.assignedKey(host)
 	if err != nil {
-		return 0, nil, apperr.New(500, "cannot decrypt key")
+		return 0, nil, err
+	}
+	privateKey, err := s.decryptPrivate(key, "key")
+	if err != nil {
+		return 0, nil, err
 	}
 	_ = s.opts.Store.Audit("key.private_accessed", key.Name, "test-login "+host.Name, "system")
 	return http.StatusOK, remote.TestLogin(host.Address, host.Port, host.Username, privateKey), nil
@@ -527,13 +547,13 @@ func (s *Server) rotateKey(r *http.Request) (int, any, error) {
 	var oldKey *store.KeyRecord
 
 	if host.KeyID != "" {
-		key, ok := s.opts.Store.GetKey(host.KeyID)
-		if !ok {
-			return 0, nil, apperr.New(400, "assigned key no longer exists")
-		}
-		privateKey, err := s.opts.Vault.Decrypt(key.PrivateKeyEnc)
+		key, err := s.assignedKey(host)
 		if err != nil {
-			return 0, nil, apperr.New(500, "cannot decrypt current key")
+			return 0, nil, err
+		}
+		privateKey, err := s.decryptPrivate(key, "current key")
+		if err != nil {
+			return 0, nil, err
 		}
 		authTarget.PrivateKey = privateKey
 		baseName = key.Name
@@ -801,9 +821,9 @@ func (s *Server) deleteKey(r *http.Request) (int, any, error) {
 			if host.KeyID != key.ID {
 				continue
 			}
-			privateKey, err := s.opts.Vault.Decrypt(key.PrivateKeyEnc)
+			privateKey, err := s.decryptPrivate(key, "key %q for revocation", key.Name)
 			if err != nil {
-				return 0, nil, apperr.New(500, "cannot decrypt key %q for revocation", key.Name)
+				return 0, nil, err
 			}
 			target := remote.Target{Address: host.Address, Port: host.Port, Username: host.Username, PrivateKey: privateKey}
 			if err := remote.AuthKeyRemove(target, key.PublicKey); err != nil {
