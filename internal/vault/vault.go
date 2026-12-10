@@ -15,8 +15,8 @@ import (
 )
 
 // Encrypt-at-rest for secrets held by the controller. Uses stdlib primitives
-// (PBKDF2-SHA256 KDF + AES-256-GCM). This is an interim container format; the
-// full build is expected to add ansible-vault / age import-export.
+// (PBKDF2-SHA256 KDF + AES-256-GCM). This is an interim container format; SOPS
+// or age import-export may be added later.
 //
 // Format: v1:<nonce-b64>:<sealed-b64>   (sealed includes the GCM tag)
 const (
