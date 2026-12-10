@@ -1,5 +1,5 @@
 import { state } from "../state.js";
-import { esc } from "../util.js";
+import { esc, copyButton } from "../util.js";
 import { section, panel, panelEmpty, splitList } from "../layout.js";
 
 function credentialEditor(host) {
@@ -68,9 +68,11 @@ function secPanel(host) {
   const keySection = key
     ? `${nameRow}
        <div class="kv"><span>Type</span><span class="mono">${esc(key.type)}</span></div>
-       <code class="sec-pubkey">${esc(key.publicKey)}</code>
+       <div class="sec-key-row">
+         <code class="sec-pubkey">${esc(key.publicKey)}</code>
+         ${copyButton(key.publicKey)}
+       </div>
        <div class="sec-actions">
-         <button class="btn xs" data-action="copy-key" data-id="${key.id}">Copy public key</button>
          <button class="btn xs ghost" data-action="rename-key" data-id="${key.id}">Rename</button>
          <button class="btn xs ghost" data-action="rotate-key" data-id="${host.id}">Rotate key</button>
        </div>

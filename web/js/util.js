@@ -30,6 +30,10 @@ function esc(value) {
   ));
 }
 
+function copyButton(value, label = "Copy") {
+  return `<button class="btn xs ghost" data-action="copy-value" data-value="${esc(value)}">${esc(label)}</button>`;
+}
+
 function short(text, n = 44) {
   const s = String(text ?? "");
   return s.length > n ? `${s.slice(0, n)}...` : s;
@@ -81,4 +85,4 @@ function fmtBytes(n) {
   return `${i === 0 || v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
-export { ICONS, icon, mark, esc, short, timeAgo, copyText, fmtBytes };
+export { ICONS, icon, mark, esc, copyButton, short, timeAgo, copyText, fmtBytes };

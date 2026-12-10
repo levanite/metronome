@@ -10,6 +10,7 @@ import { MODULE_UI, moduleView, moduleGlyph } from "./registry.js";
 
 let moduleLoader = null;
 export function setModuleLoader(fn) { moduleLoader = fn; }
+let lastRouteKey = "";
 
 function currentRoute() {
   const hash = location.hash.replace(/^#\/?/, "");
@@ -130,8 +131,21 @@ function renderPage() {
   const addHost = route.name === "overview" ? `<a class="btn primary" href="#/hosts">Add host</a>` : "";
   el("head-right").innerHTML = refresh + addHost;
 
+  // Module side panels scroll internally; keep that position across re-renders
+  // so editing a section near the bottom does not jump back to the top.
+  const prevSide = el("view").querySelector(".split-aside > .card");
+  const routeKey = route.name + (route.id ? `/${route.id}` : "");
+  const prevTitle = prevSide ? (prevSide.querySelector(".panel-title")?.textContent || "") : "";
+  const sideScroll = prevSide ? prevSide.scrollTop : 0;
+
   el("view").innerHTML = html;
   paintDynamic(el("view"));
+  const nextSide = el("view").querySelector(".split-aside > .card");
+  const nextTitle = nextSide ? (nextSide.querySelector(".panel-title")?.textContent || "") : "";
+  if (nextSide && sideScroll && routeKey === lastRouteKey && nextTitle === prevTitle) {
+    nextSide.scrollTop = sideScroll;
+  }
+  lastRouteKey = routeKey;
   el("version").textContent = state.health.version ? `v${state.health.version}` : "";
   renderNav();
 

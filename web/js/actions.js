@@ -45,13 +45,15 @@ async function handleError(err) {
   }
 }
 
-async function runModuleAction(moduleId, actionId, input = {}) {
+async function runModuleAction(moduleId, actionId, input = {}, opts = {}) {
   const ui = MODULE_UI[moduleId];
   if (ui && ui.onStart) ui.onStart(actionId);
   const ms = modState(moduleId);
   ms.loading = true;
   ms.error = null;
-  renderPage();
+  // Forms that submit in place pass startRender:false so their fields are not
+  // rebuilt from stale state while the request is in flight.
+  if (opts.startRender !== false) renderPage();
   try {
     const res = await api(`/api/modules/${moduleId}/actions/${actionId}`, { method: "POST", body: input });
     ms.data = ui && ui.onResult ? ui.onResult(ms.data, res.result, actionId) : res.result;
