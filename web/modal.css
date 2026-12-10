@@ -1,0 +1,24 @@
+/* Shared modal shell. Colour tokens come from styles.css. */
+.modal-overlay { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 24px; margin: 0; }
+.modal-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.62); }
+body.modal-open { overflow: hidden; }
+.modal-card {
+  position: relative;
+  width: min(620px, 100%);
+  max-height: min(88vh, 940px);
+  overflow: auto;
+  background: var(--card);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-card);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5), inset 0 1px 0 0 var(--card-hi);
+  padding: 18px 20px;
+}
+.modal-card.lg { width: min(780px, 100%); }
+.modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.modal-body { display: flex; flex-direction: column; gap: 12px; }
+.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+
+@media (max-width: 600px) {
+  .modal-overlay { padding: 12px; }
+  .modal-card { padding: 16px; }
+}
