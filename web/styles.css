@@ -747,12 +747,14 @@ table.peers th, table.peers td { font-size: 11px; padding: 5px 8px; }
 .provision-section-head { display: flex; align-items: center; gap: 8px; margin-top: 2px; font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-2); }
 .provision-section-head::before { content: ""; width: 12px; height: 2px; border-radius: 2px; background: var(--accent); }
 .provision-links { display: flex; flex-direction: column; gap: 4px; max-height: 280px; overflow: auto; padding-right: 4px; }
-.provision-link { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); cursor: pointer; }
+.provision-link { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; align-items: start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); cursor: pointer; }
 .provision-link.off { opacity: 0.55; cursor: default; }
-.provision-link input { margin: 0; }
+.provision-link input { margin: 3px 0 0; }
 .provision-link-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .provision-link-main .mono { overflow-wrap: anywhere; }
-.provision-reach { padding: 2px 6px; border-radius: var(--r-chip); background: var(--card-2); color: var(--ink-3); font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.04em; text-transform: uppercase; text-align: right; }
+.provision-link-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.provision-link-head .strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provision-reach { flex: 0 0 auto; padding: 2px 6px; border-radius: var(--r-chip); background: var(--card-2); color: var(--ink-3); font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.04em; text-transform: uppercase; white-space: nowrap; }
 .provision-reach.good { color: var(--state-up); background: color-mix(in srgb, var(--state-up) 13%, var(--card)); }
 .provision-reach.bad { color: var(--state-down); background: color-mix(in srgb, var(--state-down) 13%, var(--card)); }
 .provision-hooks summary { cursor: pointer; color: var(--ink-2); font-size: 12px; }

@@ -390,27 +390,32 @@ function wgProvisionForm(p, target) {
     ? target.links.map((l) => {
         const checked = (p.linkTo || []).includes(l.hostId);
         const reachable = (l.reachable || []).filter((r) => r.ok).map((r) => r.ip);
-        let status = "Unreachable";
+        let status = "unreachable";
         let tone = "bad";
         if (!l.hasWireGuard) {
-          status = l.error || "No active WireGuard";
+          status = "no wg";
           tone = "";
         } else if (target.reachabilityError) {
-          status = "Reachability unknown";
+          status = "unknown";
           tone = "";
         } else if (reachable.length) {
-          status = `Reachable via ${reachable.join(", ")}`;
+          status = "reachable";
           tone = "good";
         }
-        const ips = [l.address, ...(l.localIPs || [])].filter(Boolean).join(" · ");
+        const allIPs = [l.address, ...(l.localIPs || [])].filter(Boolean);
+        const tested = (l.reachable || []).map((r) => `${r.ip} ${r.ok ? "ok" : "no"}`).join(", ");
+        const title = [allIPs.join(", "), tested, l.error].filter(Boolean).join(" | ");
         const wg = (l.wgAddresses || []).join(", ");
-        return `<label class="provision-link ${l.hasWireGuard ? "" : "off"}">
+        const meta = [l.address, wg ? `wg ${wg}` : ""].filter(Boolean).join(" · ");
+        return `<label class="provision-link ${l.hasWireGuard ? "" : "off"}" title="${esc(title)}">
           <input type="checkbox" data-provision-link="${esc(l.hostId)}" ${checked ? "checked" : ""} ${l.hasWireGuard ? "" : "disabled"}>
           <span class="provision-link-main">
-            <span class="strong">${esc(l.hostName)}</span>
-            <span class="muted small mono">${esc([ips, wg ? `wg ${wg}` : ""].filter(Boolean).join(" · "))}</span>
+            <span class="provision-link-head">
+              <span class="strong">${esc(l.hostName)}</span>
+              <span class="provision-reach ${tone}">${esc(status)}</span>
+            </span>
+            <span class="muted small mono">${esc(meta)}</span>
           </span>
-          <span class="provision-reach ${tone}">${esc(status)}</span>
         </label>`;
       }).join("")
     : `<p class="muted small">No other hosts configured.</p>`;
