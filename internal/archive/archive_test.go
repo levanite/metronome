@@ -43,7 +43,7 @@ func TestBuildIncludesConfigFiles(t *testing.T) {
 	zipData, err := Build([]byte("payload"), "password-one", "now", []File{
 		{Name: "state.json", Data: []byte(`{"schemaVersion":3}`)},
 		{Name: "hosts.json", Data: []byte(`[]`)},
-		{Name: "modules/wireguard.json", Data: []byte(`{"interfaces":{}}`)},
+		{Name: "modules/wireguard.json", Data: []byte(`{"h1/wg0":{}}`)},
 	})
 	if err != nil {
 		t.Fatalf("build: %v", err)
@@ -68,7 +68,7 @@ func TestBuildIncludesConfigFiles(t *testing.T) {
 	for name, want := range map[string]string{
 		"state.json":             `{"schemaVersion":3}`,
 		"hosts.json":             `[]`,
-		"modules/wireguard.json": `{"interfaces":{}}`,
+		"modules/wireguard.json": `{"h1/wg0":{}}`,
 	} {
 		got, ok := entries[name]
 		if !ok {

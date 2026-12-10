@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +11,7 @@ import (
 	"homelab/internal/store"
 )
 
-func TestWireGuardConfigPreservesInterfacesWhenHooksSaved(t *testing.T) {
+func TestWireGuardConfigPreservesFieldsWhenHooksSaved(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -18,33 +19,33 @@ func TestWireGuardConfigPreservesInterfacesWhenHooksSaved(t *testing.T) {
 	seedHost(t, st, "h1")
 	pub := strings.Repeat("A", 43) + "="
 	if err := saveWireGuardConfig(st, wireguardConfig{
-		Hooks: map[string]map[string]WGHooks{
-			"h1": {"wg0": {PostUp: []string{"nft -f x"}}},
-		},
-		Interfaces: map[string]map[string]wgDesiredInterface{
-			"h1": {"wg0": {
-				Addresses:      []string{"10.0.0.1/24"},
-				PrivateKeyFile: "/etc/wireguard/wg0.key",
-				Peers:          []wgDesiredPeer{{PublicKey: pub}},
-			}},
+		"h1/wg0": {
+			Addresses:      []string{"10.0.0.1/24"},
+			PrivateKeyFile: "/etc/wireguard/wg0.key",
+			PostUp:         []string{"nft -f x"},
+			Peers:          []wgDesiredPeer{{PublicKey: pub}},
 		},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := saveWGHooksConfig(st, map[string]map[string]WGHooks{
-		"h1": {"wg0": {PostUp: []string{"nft -f y"}}},
+	// Same read-modify-write saveWGHooks uses: replace only the hooks.
+	if err := st.UpdateModuleConfig("wireguard", func(raw json.RawMessage) (json.RawMessage, error) {
+		cfg := parseWireGuardConfig(raw)
+		entry := cfg["h1/wg0"]
+		entry.PostUp = []string{"nft -f y"}
+		cfg["h1/wg0"] = entry
+		return json.Marshal(cfg)
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	cfg := loadWireGuardConfig(st)
-	got := cfg.Interfaces["h1"]["wg0"]
-	if got.Addresses[0] != "10.0.0.1/24" || got.PrivateKeyFile != "/etc/wireguard/wg0.key" || len(got.Peers) != 1 {
-		t.Fatalf("interfaces were dropped by hook save: %+v", got)
+	got := loadWireGuardConfig(st)["h1/wg0"]
+	if len(got.Addresses) != 1 || got.Addresses[0] != "10.0.0.1/24" || got.PrivateKeyFile != "/etc/wireguard/wg0.key" || len(got.Peers) != 1 {
+		t.Fatalf("fields were dropped by hook save: %+v", got)
 	}
-	if cfg.Hooks["h1"]["wg0"].PostUp[0] != "nft -f y" {
-		t.Fatalf("hooks not updated: %+v", cfg.Hooks)
+	if len(got.PostUp) != 1 || got.PostUp[0] != "nft -f y" {
+		t.Fatalf("hooks not updated: %+v", got)
 	}
 }
 

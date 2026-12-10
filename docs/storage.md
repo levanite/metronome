@@ -44,8 +44,8 @@ happens on the Secrets page. Removing a host or key from the config also prunes
 its encrypted material from `vault.json` and its entry in `runtime.json`.
 
 Module config is validated against the hosts in the config: `kernel.hosts`,
-`wireguard.hooks`, `wireguard.interfaces`, and managed peer references must point
-at host IDs that exist. Deleting a host also removes its module config entries.
+`wireguard.<hostId>/<iface>` entries, and managed peer references must point at
+host IDs that exist. Deleting a host also removes its module config entries.
 
 Only one process may open a data directory. The store takes an advisory lock on
 `state.lock` beside `state.json`, so a second instance sharing the volume fails to
