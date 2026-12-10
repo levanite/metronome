@@ -25,10 +25,12 @@ import (
 // It deliberately avoids `wg showconf`, `wg dump`, `private-key`, and
 // `preshared-keys`, and never cats config files.
 const wgScript = `if command -v wg >/dev/null 2>&1; then WG=wg; elif [ -x /usr/bin/wg ]; then WG=/usr/bin/wg; else echo @@NOWG; exit 0; fi
+if ! WG_OUT=$("$WG" show all 2>&1); then echo @@WGERR; printf '%s\n' "$WG_OUT"; exit 0; fi
 echo @@WG
-"$WG" show all 2>&1 || true
+printf '%s\n' "$WG_OUT"
+if ! IF_OUT=$("$WG" show interfaces 2>&1); then echo @@IFERR; printf '%s\n' "$IF_OUT"; exit 0; fi
 echo @@IFACES
-"$WG" show interfaces 2>&1 || true
+printf '%s\n' "$IF_OUT"
 echo @@CONF
 for i in $("$WG" show interfaces 2>/dev/null); do
   f="/etc/wireguard/$i.conf"
@@ -37,7 +39,8 @@ for i in $("$WG" show interfaces 2>/dev/null); do
   grep -E '^[[:space:]]*(PostUp|PostDown)[[:space:]]*=' "$f" 2>/dev/null || true
 done
 echo @@ADDRS
-ip -brief addr show 2>/dev/null || true
+ADDR_OUT=$(ip -brief addr show 2>&1) || ADDR_OUT=$(ip addr show 2>&1) || true
+printf '%s\n' "$ADDR_OUT"
 echo @@UNITS
 for i in $("$WG" show interfaces 2>/dev/null); do
   e=$(systemctl is-enabled "wg-quick@$i" 2>/dev/null || echo unknown)
@@ -271,6 +274,15 @@ func discoverHost(host store.Host, st *store.Store, v *vault.Vault) HostResult {
 		res.Error = "wireguard tools (wg) not found on host"
 		return res
 	}
+	res.WGAvailable = true
+	if msg := strings.TrimSpace(sections["@@WGERR"]); msg != "" {
+		res.Error = "wg show failed: " + msg
+		return res
+	}
+	if msg := strings.TrimSpace(sections["@@IFERR"]); msg != "" {
+		res.Error = "wg show interfaces failed: " + msg
+		return res
+	}
 
 	ifaces := parseWGShowAll(redactSecrets(sections["@@WG"]))
 	addresses := parseAddresses(sections["@@ADDRS"])
@@ -337,13 +349,12 @@ func discoverHost(host store.Host, st *store.Store, v *vault.Vault) HostResult {
 	}
 
 	res.Interfaces = ifaces
-	res.WGAvailable = true
 	res.OK = true
 	return res
 }
 
 // disallow any interface name that could escape /etc/wireguard.
-var wgIfaceRe = regexp.MustCompile(`^[A-Za-z0-9_=+.-]{1,15}$`)
+var wgIfaceRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_=+.-]{0,14}$`)
 
 type wireguardConfig struct {
 	Hooks      map[string]map[string]WGHooks            `json:"hooks,omitempty"`
@@ -806,9 +817,9 @@ echo @@OK
 
 func splitSections(raw string) map[string]string {
 	markers := map[string]bool{
-		"@@NOWG": true, "@@WG": true, "@@IFACES": true, "@@CONF": true,
-		"@@ADDRS": true, "@@UNITS": true, "@@QUICK": true, "@@CONFIGS": true,
-		"@@END": true,
+		"@@NOWG": true, "@@WG": true, "@@WGERR": true, "@@IFACES": true, "@@IFERR": true,
+		"@@CONF": true, "@@ADDRS": true, "@@UNITS": true, "@@QUICK": true,
+		"@@CONFIGS": true, "@@END": true,
 	}
 	out := map[string]string{}
 	var current string

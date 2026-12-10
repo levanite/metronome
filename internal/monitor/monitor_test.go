@@ -49,6 +49,44 @@ func TestRunChecksImmediatelyAndPeriodically(t *testing.T) {
 	cancel()
 }
 
+func TestSlowHostDoesNotBlockOthers(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow, err := st.CreateHost(store.Host{Name: "slow", Address: "127.0.0.1", Username: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast, err := st.CreateHost(store.Host{Name: "fast", Address: "127.0.0.2", Username: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	release := make(chan struct{})
+	checked := make(chan string, 4)
+	probe := func(_ context.Context, hostID string) error {
+		if hostID == slow.ID {
+			<-release
+		}
+		checked <- hostID
+		return nil
+	}
+	go monitor.Run(ctx, st, probe, time.Hour, nil)
+
+	select {
+	case got := <-checked:
+		if got != fast.ID {
+			t.Fatalf("first checked %q, want fast host", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("slow host blocked the healthy one")
+	}
+	close(release)
+}
+
 func TestPausedSkipsChecks(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {

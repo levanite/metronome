@@ -45,6 +45,11 @@ func RunTimeout(t Target, script string, timeout time.Duration) (string, error) 
 	return runWithTimeout(t, script, true, timeout)
 }
 
+// RunUserTimeout is RunUser with an explicit timeout.
+func RunUserTimeout(t Target, script string, timeout time.Duration) (string, error) {
+	return runWithTimeout(t, script, false, timeout)
+}
+
 func run(t Target, script string, useSudo bool) (string, error) {
 	return runWithTimeout(t, script, useSudo, 25*time.Second)
 }

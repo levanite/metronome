@@ -320,6 +320,28 @@ func TestInvalidUpdateDoesNotPersist(t *testing.T) {
 	_ = reopened.Close()
 }
 
+func TestIPv6AddressIsNormalized(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateHost(store.Host{Name: "v6", Address: "[::1]", Username: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.Address != "::1" {
+		t.Fatalf("stored address = %q, want ::1", host.Address)
+	}
+	addr := "[2001:db8::5]"
+	updated, found, err := st.UpdateHost(host.ID, store.HostPatch{Address: &addr})
+	if err != nil || !found {
+		t.Fatalf("update: found=%v err=%v", found, err)
+	}
+	if updated.Address != "2001:db8::5" {
+		t.Fatalf("updated address = %q", updated.Address)
+	}
+}
+
 func TestUpdateModuleConfigSerializesWriters(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {

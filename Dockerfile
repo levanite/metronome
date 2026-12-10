@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/homelab ./cmd/home
 
 # Runtime: small base with ssh tooling for key generation / login tests.
 FROM docker.io/library/alpine:3.20
-RUN apk add --no-cache openssh-client ca-certificates sshpass \
+RUN apk add --no-cache openssh-client ca-certificates sshpass tini \
  && adduser -D -u 10001 homelab \
  && mkdir -p /data /home/homelab/.ssh \
  && chown -R homelab:homelab /data /home/homelab
@@ -25,4 +25,4 @@ ENV HOMELAB_BIND=0.0.0.0 \
 USER homelab
 VOLUME ["/data"]
 EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/homelab"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/homelab"]

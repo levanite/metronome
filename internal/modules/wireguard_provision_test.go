@@ -37,6 +37,36 @@ func TestValidateProvisionAddress(t *testing.T) {
 	if _, err := validateProvisionAddress("192.168.10.2/24", nil); err != nil {
 		t.Fatalf("address without links rejected: %v", err)
 	}
+
+	if _, err := validateProvisionAddress("2001:db8::5/64", nil); err != nil {
+		t.Fatalf("valid IPv6 address rejected: %v", err)
+	}
+	for _, raw := range []string{"::/64", "2001:db8::/64", "2001:db8::/127"} {
+		if _, err := validateProvisionAddress(raw, nil); err == nil {
+			t.Fatalf("expected IPv6 address %q to be rejected", raw)
+		}
+	}
+}
+
+func TestWGInterfaceNameValidation(t *testing.T) {
+	for _, name := range []string{"wg0", "wg-1", "a", "_x", "wg.0"} {
+		if !wgIfaceRe.MatchString(name) {
+			t.Fatalf("interface %q should be valid", name)
+		}
+	}
+	for _, name := range []string{"", "-x", ".", "..", "a/b", "a b", "abcdefghijklmnop"} {
+		if wgIfaceRe.MatchString(name) {
+			t.Fatalf("interface %q should be rejected", name)
+		}
+	}
+}
+
+func TestWGDiscoveryScriptSurfacesErrors(t *testing.T) {
+	for _, marker := range []string{"@@WGERR", "@@IFERR", "ip addr show"} {
+		if !strings.Contains(wgScript, marker) {
+			t.Fatalf("wg script missing %q", marker)
+		}
+	}
 }
 
 func TestSuggestWGAddress(t *testing.T) {

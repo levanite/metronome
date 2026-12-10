@@ -428,8 +428,13 @@ func validateProvisionAddress(raw string, networks []*net.IPNet) (provisionAddre
 		if ip.Equal(broadcast) {
 			return provisionAddress{}, apperr.New(400, "address cannot be the broadcast address")
 		}
-	} else if ones > 126 {
-		return provisionAddress{}, apperr.New(400, "IPv6 subnet is too small")
+	} else {
+		if ones > 126 {
+			return provisionAddress{}, apperr.New(400, "IPv6 subnet is too small")
+		}
+		if ip.Equal(network) {
+			return provisionAddress{}, apperr.New(400, "address cannot be the network address")
+		}
 	}
 	addr := provisionAddress{
 		IP:   ip,
