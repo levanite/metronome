@@ -186,6 +186,7 @@ document.addEventListener("click", async (event) => {
       modUi("wireguard").hookDraft = null;
       renderPage();
     } else if (action === "wg-provision-open") {
+      modUi("wireguard").adopt = null;
       modUi("wireguard").provision = {
         open: true,
         hostId: "",
@@ -199,6 +200,18 @@ document.addEventListener("click", async (event) => {
         linkTo: [],
         postUp: "",
         postDown: "",
+      };
+      renderPage();
+    } else if (action === "wg-adopt-open") {
+      modUi("wireguard").provision = null;
+      modUi("wireguard").adopt = {
+        open: true,
+        hostId: "",
+        interface: "",
+        preview: null,
+        loading: false,
+        externalize: true,
+        error: null,
       };
       renderPage();
     } else if (action === "settings-tab") {
@@ -369,9 +382,10 @@ document.addEventListener("submit", async (event) => {
         modUi("wireguard").provision = null;
         renderPage();
       }
-      const failedNames = failed.map((l) => l.hostName || l.hostId).join(", ");
-      const warnedNames = warned.map((l) => l.hostName || l.hostId).join(", ");
-      toast(`Provisioned ${res.result.interface}${failed.length ? `; failed: ${failedNames}` : ""}${warned.length ? `; warnings: ${warnedNames}` : ""}`, failed.length ? "error" : warned.length ? "info" : "ok");
+	      const failedNames = failed.map((l) => l.hostName || l.hostId).join(", ");
+	      const warnedNames = warned.map((l) => l.hostName || l.hostId).join(", ");
+	      const desired = res.result && res.result.desiredStateError ? `; config not updated: ${res.result.desiredStateError}` : "";
+	      toast(`Provisioned ${res.result.interface}${failed.length ? `; failed: ${failedNames}` : ""}${warned.length ? `; warnings: ${warnedNames}` : ""}${desired}`, failed.length || desired ? "error" : warned.length ? "info" : "ok");
       await runModuleAction("wireguard", "discover");
     } catch (err) {
       if (err.code === "unauthorized") {
@@ -415,6 +429,48 @@ document.addEventListener("submit", async (event) => {
 	      } else {
 	        await handleError(err);
 	      }
+	    }
+	  } else if (form.id === "wg-adopt-form") {
+	    event.preventDefault();
+	    const a = modUi("wireguard").adopt;
+	    if (!a || !a.hostId || !a.interface) return;
+	    const mode = event.submitter ? event.submitter.value : "preview";
+	    a.error = null;
+	    if (mode === "preview") {
+	      a.loading = true;
+	      renderPage();
+	      try {
+	        a.preview = await api("/api/modules/wireguard/actions/adopt-preview", {
+	          method: "POST",
+	          body: { hostId: a.hostId, interface: a.interface },
+	        });
+	      } catch (err) {
+	        a.error = err.message;
+	      }
+	      a.loading = false;
+	      renderPage();
+	      return;
+	    }
+	    if (mode !== "adopt" || !a.preview) return;
+	    if ((a.preview.inlineKeys || 0) > 0 && a.externalize !== false
+	      && !confirm("Move inline private keys to /etc/wireguard/<iface>.key on each host? The key stays on the host.")) {
+	      return;
+	    }
+	    a.loading = true;
+	    renderPage();
+	    try {
+	      const res = await api("/api/modules/wireguard/actions/adopt", {
+	        method: "POST",
+	        body: { hostId: a.hostId, interface: a.interface, externalizeKey: a.externalize !== false },
+	      });
+	      toast(`Config updated: ${res.create || 0} new, ${res.merge || 0} merged${res.externalized && res.externalized.length ? `; ${res.externalized.length} key(s) moved` : ""}`);
+	      modUi("wireguard").adopt = null;
+	      await loadAll();
+	      await runModuleAction("wireguard", "discover");
+	    } catch (err) {
+	      a.loading = false;
+	      a.error = err.message;
+	      renderPage();
 	    }
 	  } else if (form.id === "export-form") {
     event.preventDefault();
@@ -525,6 +581,21 @@ document.addEventListener("change", (event) => {
   }
   if (event.target.id === "wg-provision-host") {
     checkProvisionTarget(event.target.value);
+  }
+  if (event.target.id === "wg-adopt-target") {
+    const a = modUi("wireguard").adopt;
+    if (a) {
+      const [hostId, iface] = String(event.target.value || "").split("|");
+      a.hostId = hostId || "";
+      a.interface = iface || "";
+      a.preview = null;
+      a.error = null;
+      renderPage();
+    }
+  }
+  if (event.target.name === "externalizeKey" && event.target.closest("#wg-adopt-form")) {
+    const a = modUi("wireguard").adopt;
+    if (a) a.externalize = event.target.checked;
   }
   if (event.target.matches("[data-provision-link]")) {
     const p = modUi("wireguard").provision;

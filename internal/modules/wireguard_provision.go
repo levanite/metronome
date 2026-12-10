@@ -66,8 +66,9 @@ type ProvisionLinkResult struct {
 
 // ProvisionResult reports the created interface and link outcomes.
 type ProvisionResult struct {
-	Interface string                `json:"interface"`
-	Links     []ProvisionLinkResult `json:"links"`
+	Interface         string                `json:"interface"`
+	Links             []ProvisionLinkResult `json:"links"`
+	DesiredStateError string                `json:"desiredStateError,omitempty"`
 }
 
 type provisionStatus struct {
@@ -382,9 +383,18 @@ func provisionWG(ctx *Context, input map[string]any) (any, error) {
 	}
 
 	_ = ctx.Store.Audit("wireguard.provision", host.Name+"/"+iface, addr.CIDR, "system")
+	desiredErr := ""
+	if _, err := adoptWG(ctx, map[string]any{
+		"hostId":         hostID,
+		"interface":      iface,
+		"externalizeKey": false,
+	}); err != nil {
+		desiredErr = err.Error()
+	}
 	return ProvisionResult{
-		Interface: iface,
-		Links:     linkOut,
+		Interface:         iface,
+		Links:             linkOut,
+		DesiredStateError: desiredErr,
 	}, nil
 }
 

@@ -1,0 +1,158 @@
+package modules
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"homelab/internal/store"
+)
+
+func TestWireGuardConfigPreservesInterfacesWhenHooksSaved(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := strings.Repeat("A", 43) + "="
+	if err := saveWireGuardConfig(st, wireguardConfig{
+		Hooks: map[string]map[string]WGHooks{
+			"h1": {"wg0": {PostUp: []string{"nft -f x"}}},
+		},
+		Interfaces: map[string]map[string]wgDesiredInterface{
+			"h1": {"wg0": {
+				Addresses:      []string{"10.0.0.1/24"},
+				PrivateKeyFile: "/etc/wireguard/wg0.key",
+				Peers:          []wgDesiredPeer{{PublicKey: pub}},
+			}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := saveWGHooksConfig(st, map[string]map[string]WGHooks{
+		"h1": {"wg0": {PostUp: []string{"nft -f y"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := loadWireGuardConfig(st)
+	got := cfg.Interfaces["h1"]["wg0"]
+	if got.Addresses[0] != "10.0.0.1/24" || got.PrivateKeyFile != "/etc/wireguard/wg0.key" || len(got.Peers) != 1 {
+		t.Fatalf("interfaces were dropped by hook save: %+v", got)
+	}
+	if cfg.Hooks["h1"]["wg0"].PostUp[0] != "nft -f y" {
+		t.Fatalf("hooks not updated: %+v", cfg.Hooks)
+	}
+}
+
+func TestDesiredPeersForMapsManagedPeers(t *testing.T) {
+	pub := strings.Repeat("A", 43) + "="
+	byKey := map[string]wgIfaceRef{pub: {HostID: "h2", Interface: "wg0"}}
+	iface := WGInterface{Peers: []WGPeer{{
+		PublicKey:           pub,
+		AllowedIPs:          "10.0.0.2/32, fd00::2/128",
+		Endpoint:            "192.168.1.2:51820",
+		PersistentKeepalive: "every 25 seconds",
+	}}}
+
+	peers := desiredPeersFor(iface, byKey)
+	if len(peers) != 1 {
+		t.Fatalf("peers = %+v", peers)
+	}
+	p := peers[0]
+	if p.HostID != "h2" || p.Interface != "wg0" {
+		t.Fatalf("managed reference missing: %+v", p)
+	}
+	if len(p.AllowedIPs) != 2 || p.AllowedIPs[0] != "10.0.0.2/32" || p.AllowedIPs[1] != "fd00::2/128" {
+		t.Fatalf("allowed IPs = %v", p.AllowedIPs)
+	}
+	if p.PersistentKeepalive != 25 {
+		t.Fatalf("keepalive = %d", p.PersistentKeepalive)
+	}
+}
+
+func TestMergeDesiredPeersKeepsExisting(t *testing.T) {
+	dst := wgDesiredInterface{Peers: []wgDesiredPeer{{
+		PublicKey:  "a",
+		AllowedIPs: []string{"10.0.0.1/32"},
+	}}}
+	added, conflicts := mergeDesiredPeers(&dst, []wgDesiredPeer{
+		{PublicKey: "a", AllowedIPs: []string{"10.0.0.9/32"}},
+		{PublicKey: "b", AllowedIPs: []string{"10.0.0.2/32"}},
+	})
+	if added != 1 || len(conflicts) != 1 {
+		t.Fatalf("added=%d conflicts=%d", added, len(conflicts))
+	}
+	if len(dst.Peers) != 2 {
+		t.Fatalf("peers = %+v", dst.Peers)
+	}
+	if dst.Peers[0].AllowedIPs[0] != "10.0.0.1/32" {
+		t.Fatalf("existing peer was overwritten: %+v", dst.Peers[0])
+	}
+}
+
+func TestWGInterfaceKeyMode(t *testing.T) {
+	if mode, _, _ := wgInterfaceKeyMode(WGInterface{}); mode != "inline" {
+		t.Fatalf("empty key mode = %q", mode)
+	}
+	file := &WGKeyFile{Path: "/etc/wireguard/wg0.key", Exists: true, Regular: true, RootOnly: true}
+	if mode, path, warning := wgInterfaceKeyMode(WGInterface{KeyFile: file}); mode != "file" || path != file.Path || warning != "" {
+		t.Fatalf("file mode = %q %q %q", mode, path, warning)
+	}
+	if mode, _, _ := wgInterfaceKeyMode(WGInterface{KeyHook: "wg set %i private-key /etc/wireguard/priv.key"}); mode != "external" {
+		t.Fatalf("hook mode = %q", mode)
+	}
+}
+
+func TestWGExternalizeScript(t *testing.T) {
+	dir := t.TempDir()
+	key := strings.Repeat("A", 43) + "="
+	peer := strings.Repeat("B", 43) + "="
+	conf := "[Interface]\nPrivateKey = " + key + "\nAddress = 10.0.0.1/24\nListenPort = 51820\n\n[Peer]\nPublicKey = " + peer + "\nAllowedIPs = 10.0.0.2/32\n"
+	confPath := filepath.Join(dir, "wg0.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	keyPath := filepath.Join(dir, "wg0.key")
+	script := wgExternalizeScript(dir, "wg0", keyPath)
+	out, err := exec.Command("sh", "-c", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("script: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "@@OK") {
+		t.Fatalf("missing marker: %s", out)
+	}
+
+	gotKey, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(gotKey)) != key {
+		t.Fatalf("key mismatch: %q", gotKey)
+	}
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("key mode = %o", info.Mode().Perm())
+	}
+
+	gotConf, err := os.ReadFile(confPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(gotConf)
+	if strings.Contains(text, "PrivateKey") {
+		t.Fatalf("PrivateKey still present:\n%s", text)
+	}
+	if !strings.Contains(text, "PostUp = wg set %i private-key "+keyPath) {
+		t.Fatalf("key hook missing:\n%s", text)
+	}
+	if !strings.Contains(text, "AllowedIPs = 10.0.0.2/32") {
+		t.Fatalf("peer dropped:\n%s", text)
+	}
+}
