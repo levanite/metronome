@@ -57,7 +57,8 @@ func TestLoginPassword(address string, port int, username, password string) Logi
 	args := []string{
 		"-F", "/dev/null",
 		"-p", strconv.Itoa(port),
-		"-o", "BatchMode=yes",
+		// BatchMode disables password prompting, so it cannot be used with
+		// sshpass here.
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "ConnectTimeout=5",
 		"-o", "PreferredAuthentications=password",
