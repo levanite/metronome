@@ -29,8 +29,17 @@ Contrast targets on the card surface: body 9:1, secondary 6:1, tertiary 4.5:1.
 - Product marks come from Simple Icons (CC0) in `web/icons/mark/` and are drawn
   through a CSS mask, so they inherit `currentColor`. See
   `web/icons/NOTICE.md`.
+- Distro marks in `web/icons/distro/` are vendored in their brand colour and
+  drawn as plain images for the host chip.
 
 Marks are monochrome in the sidebar; colour is only for the host identity chip.
+
+## Hosts
+
+The Hosts table shows a distro chip next to each host name. The probe reads
+`/etc/os-release` over SSH after a successful TCP check, stores `ID` and `NAME`
+in `runtime.json`, and the UI maps `ID` to a vendored mark. Unknown distros show
+a text-only chip, and a host without SSH credentials simply has no chip.
 
 ## Fonts
 

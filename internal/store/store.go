@@ -45,6 +45,8 @@ type Host struct {
 	Status          string   `json:"status"`
 	LatencyMs       *int     `json:"latencyMs"`
 	StatusDetail    string   `json:"statusDetail,omitempty"`
+	Distro          string   `json:"distro,omitempty"`
+	DistroName      string   `json:"distroName,omitempty"`
 	CheckedAt       string   `json:"checkedAt,omitempty"`
 	CreatedAt       string   `json:"createdAt"`
 	UpdatedAt       string   `json:"updatedAt"`
@@ -137,6 +139,8 @@ type HostRuntime struct {
 	Status       string `json:"status,omitempty"`
 	LatencyMs    *int   `json:"latencyMs,omitempty"`
 	StatusDetail string `json:"statusDetail,omitempty"`
+	Distro       string `json:"distro,omitempty"`
+	DistroName   string `json:"distroName,omitempty"`
 	CheckedAt    string `json:"checkedAt,omitempty"`
 }
 
@@ -722,6 +726,8 @@ func (s *Store) decorateLocked(h hostRecord) Host {
 		Status:          rt.Status,
 		LatencyMs:       rt.LatencyMs,
 		StatusDetail:    rt.StatusDetail,
+		Distro:          rt.Distro,
+		DistroName:      rt.DistroName,
 		CheckedAt:       rt.CheckedAt,
 		CreatedAt:       h.CreatedAt,
 		UpdatedAt:       h.UpdatedAt,
@@ -897,6 +903,28 @@ func (s *Store) RecordStatus(id, status string, latencyMs int, detail string) (b
 		StatusDetail: detail,
 		CheckedAt:    timestamp(),
 	}
+	return true, s.saveRuntimeLocked()
+}
+
+// SetHostDistro records the OS detected over SSH. It leaves the probe status
+// untouched because reading os-release is best-effort.
+func (s *Store) SetHostDistro(id, distro, name string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found := false
+	for _, h := range s.state.Hosts {
+		if h.ID == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false, nil
+	}
+	rt := s.runtime.Hosts[id]
+	rt.Distro = distro
+	rt.DistroName = name
+	s.runtime.Hosts[id] = rt
 	return true, s.saveRuntimeLocked()
 }
 

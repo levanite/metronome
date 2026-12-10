@@ -9,8 +9,9 @@ The controller keeps its data in three JSON files next to `HOMELAB_DB` (default
 - `vault.json` holds the encryption salt and ciphertext for SSH/sudo passwords
   and private keys. Mode 0600. Values are encrypted with
   `HOMELAB_PASSPHRASE`; the file is never returned by the API.
-- `runtime.json` holds host status, latency, and check timestamps. It is safe to
-  delete; the next probe repopulates it. It is not exported.
+- `runtime.json` holds host status, latency, detected distro, and check
+  timestamps. It is safe to delete; the next probe repopulates it. It is not
+  exported.
 
 Writes are atomic (temp file plus rename). `state.json` and `vault.json` are
 written through a small journal so a crash cannot leave them from different

@@ -4,16 +4,21 @@ import (
 	"encoding/json"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"homelab/internal/apperr"
+	"homelab/internal/remote"
 	"homelab/internal/store"
+	"homelab/internal/vault"
 )
 
 type ProbeResult struct {
-	Status    string `json:"status"`
-	LatencyMs int    `json:"latencyMs"`
-	Detail    string `json:"detail"`
+	Status     string `json:"status"`
+	LatencyMs  int    `json:"latencyMs"`
+	Detail     string `json:"detail"`
+	Distro     string `json:"distro,omitempty"`
+	DistroName string `json:"distroName,omitempty"`
 }
 
 const (
@@ -82,8 +87,19 @@ func Probe() *Module {
 						return nil, apperr.New(404, "host not found")
 					}
 					result := tcpProbe(host.Address, host.Port, probeTimeout(ctx.Store))
+					if result.Status == "up" {
+						// Reading os-release is best-effort; a failure must not change the
+						// probe status, which is purely about reachability.
+						if distro, name, err := readDistro(host, ctx.Store, ctx.Vault); err == nil {
+							result.Distro = distro
+							result.DistroName = name
+						}
+					}
 					if _, err := ctx.Store.RecordStatus(host.ID, result.Status, result.LatencyMs, result.Detail); err != nil {
 						return nil, err
+					}
+					if result.Distro != "" || result.DistroName != "" {
+						_, _ = ctx.Store.SetHostDistro(host.ID, result.Distro, result.DistroName)
 					}
 					return result, nil
 				},
@@ -101,4 +117,42 @@ func tcpProbe(address string, port int, timeout time.Duration) ProbeResult {
 	}
 	_ = conn.Close()
 	return ProbeResult{Status: "up", LatencyMs: latency, Detail: "tcp connect ok"}
+}
+
+// readDistro reads /etc/os-release over SSH. It is only called after the TCP
+// probe succeeds and never gates the probe result.
+func readDistro(host store.Host, st *store.Store, v *vault.Vault) (string, string, error) {
+	target, err := sshTarget(host, st, v)
+	if err != nil {
+		return "", "", err
+	}
+	out, err := remote.RunUser(target, "cat /etc/os-release 2>/dev/null || cat /usr/lib/os-release 2>/dev/null")
+	if err != nil {
+		return "", "", err
+	}
+	id, name := parseOSRelease(out)
+	return id, name, nil
+}
+
+// parseOSRelease pulls ID and NAME out of os-release key=value lines. Values may
+// be quoted.
+func parseOSRelease(out string) (string, string) {
+	var id, name string
+	for _, line := range strings.Split(out, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		value = strings.Trim(strings.TrimSpace(value), `"'`)
+		switch key {
+		case "ID":
+			id = strings.ToLower(value)
+		case "NAME":
+			name = value
+		}
+	}
+	if name == "" {
+		name = id
+	}
+	return id, name
 }
