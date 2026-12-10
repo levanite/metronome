@@ -6,7 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func mustCIDR(t *testing.T, raw string) *net.IPNet {
@@ -58,6 +61,28 @@ func TestWGInterfaceNameValidation(t *testing.T) {
 		if wgIfaceRe.MatchString(name) {
 			t.Fatalf("interface %q should be rejected", name)
 		}
+	}
+}
+
+func TestProvisionLockSerializes(t *testing.T) {
+	var active, overlapped int32
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			unlock := lockProvision("host/wg0")
+			defer unlock()
+			if atomic.AddInt32(&active, 1) > 1 {
+				atomic.StoreInt32(&overlapped, 1)
+			}
+			time.Sleep(time.Millisecond)
+			atomic.AddInt32(&active, -1)
+		}()
+	}
+	wg.Wait()
+	if overlapped != 0 {
+		t.Fatal("provision lock allowed overlapping critical sections")
 	}
 }
 

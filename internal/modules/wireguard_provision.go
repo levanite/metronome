@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"homelab/internal/apperr"
@@ -199,6 +200,17 @@ func provisionTarget(ctx *Context, input map[string]any) (any, error) {
 	return res, nil
 }
 
+// provisionLocks serializes creation per host+interface so two requests cannot
+// share the rollback trap and delete the winner's config and key.
+var provisionLocks sync.Map
+
+func lockProvision(key string) func() {
+	value, _ := provisionLocks.LoadOrStore(key, &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 // provisionWG creates a new interface on the target and links it to the
 // selected hosts. It never overwrites an existing config or key.
 func provisionWG(ctx *Context, input map[string]any) (any, error) {
@@ -214,6 +226,8 @@ func provisionWG(ctx *Context, input map[string]any) (any, error) {
 	if !wgIfaceRe.MatchString(iface) {
 		return nil, apperr.New(400, "invalid interface name")
 	}
+	unlock := lockProvision(hostID + "/" + iface)
+	defer unlock()
 	if listenPort < 1 || listenPort > 65535 {
 		return nil, apperr.New(400, "listen port must be between 1 and 65535")
 	}
@@ -390,18 +404,16 @@ func provisionWG(ctx *Context, input map[string]any) (any, error) {
 	}
 
 	_ = ctx.Store.Audit("wireguard.provision", host.Name+"/"+iface, addr.CIDR, "system")
-	desiredErr := ""
 	if _, err := adoptWG(ctx, map[string]any{
 		"hostId":         hostID,
 		"interface":      iface,
 		"externalizeKey": false,
 	}); err != nil {
-		desiredErr = err.Error()
+		return nil, apperr.New(502, "interface was created but could not be verified: %v", err)
 	}
 	return ProvisionResult{
-		Interface:         iface,
-		Links:             linkOut,
-		DesiredStateError: desiredErr,
+		Interface: iface,
+		Links:     linkOut,
 	}, nil
 }
 
