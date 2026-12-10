@@ -620,8 +620,6 @@ input[type="file"] { padding: 6px 8px; }
 .sec-key-row .btn { flex: 0 0 auto; }
 .sec-actions { display: flex; gap: 8px; justify-content: flex-start; margin-top: 8px; flex-wrap: wrap; }
 .cred-form { grid-template-columns: 1fr; }
-.cred-card { border-color: var(--line-2); }
-.cred-editor-row td { background: var(--card-2); padding: 14px 12px; }
 .cred-editor .warnbox { margin-bottom: 10px; }
 .cred-editor .hint { margin: 0 0 10px; }
 .rename-form { display: flex; gap: 6px; margin: 6px 0 10px; flex-wrap: wrap; }
@@ -691,14 +689,8 @@ input[type="file"] { padding: 6px 8px; }
 .topo .k { font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 3px; }
 .topo-override { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--ink-2); }
 .topo-override select { padding: 6px 8px; font-size: 12px; }
-.iface { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
-.iface:first-of-type { border-top: none; padding-top: 0; margin-top: 0; }
-.iface-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
-table.peers { margin-top: 10px; }
-table.peers th, table.peers td { font-size: 11px; padding: 5px 8px; }
 
-.wg-graph { background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-card); padding: 8px; }
-.wg-graph svg, .wg-map svg { width: 100%; height: auto; display: block; }
+.wg-map svg { width: 100%; height: auto; display: block; }
 .wg-link { stroke: var(--line-2); stroke-width: 1.5; }
 .wg-link.wg-ip { stroke: var(--ink-3); stroke-dasharray: 4 4; }
 .wg-node { stroke: var(--bg); stroke-width: 2; }
@@ -854,7 +846,6 @@ table.peers th, table.peers td { font-size: 11px; padding: 5px 8px; }
 .disk-table td.num { text-align: right; white-space: nowrap; }
 .disk-table td.bad { color: var(--state-down); }
 .disk-table td.good { color: var(--state-up); }
-.disk-table .disk-name { white-space: nowrap; }
 .disk-table .sub {
   color: var(--ink-3);
   font-size: 10.5px;
@@ -923,8 +914,6 @@ table.peers th, table.peers td { font-size: 11px; padding: 5px 8px; }
   gap: 12px;
 }
 .main > .banner { margin: 14px 30px 0; }
-.pubkey details summary { cursor: pointer; color: var(--ink-2); font-size: 11.5px; }
-.pubkey code { display: block; margin-top: 6px; padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; word-break: break-all; font-size: 10.5px; }
 
 .toast {
   position: fixed;

@@ -33,8 +33,17 @@ export function viewDisks(mod) {
   return splitList(header + list, detail);
 }
 
+// usedPct returns a clamped whole percentage; a missing or zero total reads as 0
+// so the label never shows NaN%.
+function usedPct(h) {
+  const total = Number(h.totalBytes) || 0;
+  if (total <= 0) return 0;
+  const used = Number(h.usedBytes) || 0;
+  return Math.max(0, Math.min(100, Math.round((used / total) * 100)));
+}
+
 function diskHostRow(h) {
-  const pct = h.totalBytes ? Math.round((h.usedBytes / h.totalBytes) * 100) : 0;
+  const pct = usedPct(h);
   const groups = asArray(h.groups);
   const diskCount = groups.reduce((n, g) => n + asArray(g.disks).length, 0);
   const warns = (h.warnings || []).length;
@@ -62,7 +71,7 @@ function diskPanel(h) {
       <div class="warnbox">${esc(h.error || "scan failed")}</div>`);
   }
 
-  const pct = h.totalBytes ? Math.round((h.usedBytes / h.totalBytes) * 100) : 0;
+  const pct = usedPct(h);
   const head = `<div class="panel-head">
     <div class="grow">
       <div class="panel-title">${esc(h.hostName)}</div>

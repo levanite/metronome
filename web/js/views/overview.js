@@ -1,9 +1,9 @@
 import { state, isEnabled, modState } from "../state.js";
-import { asArray, esc, timeAgo } from "../util.js";
+import { asArray, esc, timeAgo, emptyRow } from "../util.js";
 import { section } from "../layout.js";
 
 function hostRows(hosts) {
-  if (!hosts.length) return `<tr><td colspan="6" class="empty">No hosts yet. Add one under Hosts.</td></tr>`;
+  if (!hosts.length) return emptyRow(6, "No hosts yet. Add one under Hosts.");
   return hosts.map((h) => `
     <tr>
       <td class="rail"><span class="rail-bar ${esc(h.status)}"></span></td>

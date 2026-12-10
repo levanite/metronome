@@ -1,5 +1,5 @@
 import { state, modState, modUi } from "../state.js";
-import { asArray, esc, short, timeAgo, copyButton } from "../util.js";
+import { asArray, esc, short, timeAgo, copyButton, options } from "../util.js";
 import { section, panel, panelEmpty, splitSide, driftRow, driftList } from "../layout.js";
 import { openModal, closeModal, modalOpen } from "../modal.js";
 
@@ -36,7 +36,7 @@ function wireGuardBody(data) {
     <div><div class="k">Effective</div><div class="strong">${esc(effective)}</div></div>
     <label class="topo-override">Override
       <select id="wg-topo">
-        ${["auto", "star", "mesh", "hybrid"].map((v) => `<option value="${v}" ${override === v ? "selected" : ""}>${v}</option>`).join("")}
+        ${options(["auto", "star", "mesh", "hybrid"], { value: (v) => v, label: (v) => v, selected: override })}
       </select>
     </label>
     <div class="muted small wg-counts">${detected.managedNodes || 0} registered - ${detected.externalNodes || 0} external - ${detected.edges || 0} links</div>
@@ -445,7 +445,7 @@ function syncProvisionModal(p, hosts) {
     if (modalOpen("wireguard-provision")) closeModal();
     return;
   }
-  const options = (hosts || []).map((h) => `<option value="${esc(h.id)}" ${p.hostId === h.id ? "selected" : ""}>${esc(h.name)}</option>`).join("");
+  const hostOpts = options(hosts || [], { selected: p.hostId, blank: "Select a host…" });
   let body = `<p class="hint">Choose a host to inspect its WireGuard state and test reachability from it.</p>`;
   if (p.hostId && p.loading) {
     body = `<p class="muted">Inspecting the host and testing reachability...</p>`;
@@ -461,8 +461,7 @@ function syncProvisionModal(p, hosts) {
       <label class="provision-host">
         <span class="provision-label">Host</span>
         <select id="wg-provision-host">
-          <option value="">Select a host…</option>
-          ${options}
+          ${hostOpts}
         </select>
       </label>
       ${body}`,
@@ -547,20 +546,22 @@ function syncAdoptModal(p, data) {
     if (modalOpen("wireguard-adopt")) closeModal();
     return;
   }
-  const options = [];
+  const entries = [];
   for (const h of asArray(data && data.hosts)) {
     if (!h.ok) continue;
     for (const i of h.interfaces || []) {
-      options.push({ hostId: h.hostId, hostName: h.hostName, iface: i.name, addrs: (i.addresses || []).join(", ") });
+      entries.push({ hostId: h.hostId, hostName: h.hostName, iface: i.name, addrs: (i.addresses || []).join(", ") });
     }
   }
   const selected = p.hostId && p.interface ? `${p.hostId}|${p.interface}` : "";
-  const opts = options.map((o) => {
-    const value = `${o.hostId}|${o.iface}`;
-    return `<option value="${esc(value)}" ${selected === value ? "selected" : ""}>${esc(o.hostName)} / ${esc(o.iface)}${o.addrs ? ` (${esc(o.addrs)})` : ""}</option>`;
-  }).join("");
-  const target = options.length
-    ? `<label class="provision-host"><span class="provision-label">Interface</span><select id="wg-adopt-target"><option value="">Select a discovered interface…</option>${opts}</select></label>`
+  const opts = options(entries, {
+    value: (o) => `${o.hostId}|${o.iface}`,
+    label: (o) => `${o.hostName} / ${o.iface}${o.addrs ? ` (${o.addrs})` : ""}`,
+    selected,
+    blank: "Select a discovered interface…",
+  });
+  const target = entries.length
+    ? `<label class="provision-host"><span class="provision-label">Interface</span><select id="wg-adopt-target">${opts}</select></label>`
     : `<p class="muted">No WireGuard interfaces discovered. Run discovery first.</p>`;
   const preview = p.preview ? wgAdoptPreview(p.preview, p.externalize !== false) : "";
   const body = `${p.error ? `<div class="warnbox">${esc(p.error)}</div>` : ""}

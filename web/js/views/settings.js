@@ -1,5 +1,5 @@
 import { state, isEnabled } from "../state.js";
-import { asArray, esc } from "../util.js";
+import { asArray, esc, emptyRow } from "../util.js";
 import { section } from "../layout.js";
 import { getTheme, presetOptions } from "../theme.js";
 
@@ -120,7 +120,7 @@ function settingsAudit() {
           <td><span class="tag">${esc(e.action)}</span></td>
           <td>${esc(e.target ?? "-")}</td>
         </tr>`).join("")
-    : `<tr><td colspan="4" class="empty">No activity yet.</td></tr>`;
+    : emptyRow(4, "No activity yet.");
   return section("Audit log", `<table>
     <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th></tr></thead>
     <tbody>${rows}</tbody></table>`);

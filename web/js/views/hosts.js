@@ -1,9 +1,9 @@
 import { state } from "../state.js";
-import { esc, timeAgo, distroChip } from "../util.js";
+import { esc, timeAgo, distroChip, options, emptyRow } from "../util.js";
 import { section } from "../layout.js";
 
 function viewHosts() {
-  const keyOptions = state.keys.map((k) => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join("");
+  const keyOptions = options(state.keys);
 
   const rows = state.hosts.length
     ? state.hosts.map((h) => {
@@ -28,7 +28,7 @@ function viewHosts() {
           </td>
         </tr>`;
       }).join("")
-    : `<tr><td colspan="8" class="empty">No hosts yet.</td></tr>`;
+    : emptyRow(8, "No hosts yet.");
 
   return section("Hosts", `<table>
         <thead><tr><th></th><th>Host</th><th>Address</th><th>User</th><th>Group</th><th>Auth</th><th>State</th><th></th></tr></thead>

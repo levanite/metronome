@@ -1,5 +1,5 @@
 import { state, modState } from "../state.js";
-import { asArray, esc } from "../util.js";
+import { asArray, esc, options, emptyRow } from "../util.js";
 import { section } from "../layout.js";
 
 function moduleField(field) {
@@ -10,9 +10,8 @@ function moduleField(field) {
     return `<label>${label}<input name="${esc(field.name)}" type="number" value="${esc(def)}"${req}></label>`;
   }
   if (field.name === "hostId") {
-    const opts = state.hosts.map((h) => `<option value="${esc(h.id)}">${esc(h.name)}</option>`).join("");
-    const all = field.required ? "" : `<option value="">(all hosts)</option>`;
-    return `<label>${label}<select name="hostId"${req}>${all}${opts}</select></label>`;
+    const opts = options(state.hosts, { blank: field.required ? "" : "(all hosts)" });
+    return `<label>${label}<select name="hostId"${req}>${opts}</select></label>`;
   }
   return `<label>${label}<input name="${esc(field.name)}" value="${esc(def)}"${req}></label>`;
 }
@@ -57,7 +56,7 @@ function probeTable() {
           <td><span class="pill ${esc(h.status)}">${esc(h.status)}</span>${h.latencyMs != null ? ` <span class="muted small">${esc(h.latencyMs)}ms</span>` : ""}</td>
           <td class="actions-cell"><button class="btn xs" data-action="check" data-id="${esc(h.id)}">Check</button></td>
         </tr>`).join("")
-    : `<tr><td colspan="4" class="empty">No hosts yet.</td></tr>`;
+    : emptyRow(4, "No hosts yet.");
   return section("Hosts", `<table>
     <thead><tr><th>Host</th><th>Address</th><th>Status</th><th></th></tr></thead>
     <tbody>${rows}</tbody></table>`);

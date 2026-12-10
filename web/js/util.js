@@ -83,6 +83,25 @@ function asArray(value) {
   return Array.isArray(value) ? value.filter((item) => item !== null && item !== undefined) : [];
 }
 
+// options renders <option> elements. value and label are a key or a function of
+// the item; blank adds a leading option with an empty value.
+function options(items, opts = {}) {
+  const { value = "id", label = "name", selected, blank = "" } = opts;
+  const pick = (src, item) => (typeof src === "function" ? src(item) : item[src]);
+  const head = blank ? `<option value="">${esc(blank)}</option>` : "";
+  const rows = asArray(items).map((item) => {
+    const v = pick(value, item);
+    const sel = selected !== undefined && String(v) === String(selected) ? " selected" : "";
+    return `<option value="${esc(v)}"${sel}>${esc(pick(label, item))}</option>`;
+  }).join("");
+  return head + rows;
+}
+
+// emptyRow is the full-width "nothing here" row for a table body.
+function emptyRow(cols, text) {
+  return `<tr><td colspan="${cols}" class="empty">${esc(text)}</td></tr>`;
+}
+
 function short(text, n = 44) {
   const s = String(text ?? "");
   return s.length > n ? `${s.slice(0, n)}...` : s;
@@ -134,4 +153,4 @@ function fmtBytes(n) {
   return `${i === 0 || v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
-export { ICONS, icon, mark, distroChip, esc, copyButton, short, timeAgo, copyText, fmtBytes, asArray };
+export { ICONS, icon, mark, distroChip, esc, copyButton, short, timeAgo, copyText, fmtBytes, asArray, options, emptyRow };
