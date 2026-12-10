@@ -119,18 +119,19 @@ func adoptWG(ctx *Context, input map[string]any) (any, error) {
 		if mode == "inline" {
 			preview.InlineKeys++
 			if externalize {
-				target, err := sshTarget(n.Host, ctx.Store, ctx.Vault)
-				if err != nil {
-					return nil, apperr.New(400, "%s: %v", n.HostName, err)
+				// Moving a key is a convenience, not a requirement. A host whose
+				// config lives outside /etc/wireguard must not abort the whole
+				// network adoption.
+				if target, err := sshTarget(n.Host, ctx.Store, ctx.Vault); err != nil {
+					warning = "key left inline: " + err.Error()
+				} else if keyPath, err := externalizeWGKey(target, n.Interface.Name); err != nil {
+					warning = "key left inline: " + err.Error()
+				} else {
+					mode = "file"
+					path = keyPath
+					warning = ""
+					preview.Externalized = append(preview.Externalized, n.HostName+"/"+n.Interface.Name)
 				}
-				keyPath, err := externalizeWGKey(target, n.Interface.Name)
-				if err != nil {
-					return nil, apperr.New(502, "%s/%s: %v", n.HostName, n.Interface.Name, err)
-				}
-				mode = "file"
-				path = keyPath
-				warning = ""
-				preview.Externalized = append(preview.Externalized, n.HostName+"/"+n.Interface.Name)
 			}
 		}
 		states = append(states, nodeState{wgNetworkNode: n, mode: mode, path: path})
@@ -167,7 +168,7 @@ func adoptWG(ctx *Context, input map[string]any) (any, error) {
 				Addresses:          st.Interface.Addresses,
 				ListenPort:         st.Interface.ListenPort,
 				PrivateKeyFile:     st.path,
-				PreservePrivateKey: st.mode == "inline" || st.mode == "external",
+				PreservePrivateKey: st.mode != "file",
 				PostUp:             filterWGKeyHooks(st.Interface.PostUp),
 				PostDown:           st.Interface.PostDown,
 				Peers:              peers,
@@ -429,6 +430,9 @@ func sameStrings(a, b []string) bool {
 // checked key file, "external" means a key hook whose file could not be
 // verified, and "inline" means no key hook was found.
 func wgInterfaceKeyMode(iface WGInterface) (mode, path, warning string) {
+	if !iface.HasConfig {
+		return "unmanaged", "", "no /etc/wireguard/<iface>.conf; managed outside wg-quick"
+	}
 	if iface.KeyFile != nil {
 		if iface.KeyFile.Exists && iface.KeyFile.Regular {
 			if !iface.KeyFile.RootOnly {

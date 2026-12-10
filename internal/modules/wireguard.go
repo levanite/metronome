@@ -72,6 +72,9 @@ type WGInterface struct {
 	// key is never read or returned.
 	PostUp   []string `json:"postUp"`
 	PostDown []string `json:"postDown"`
+	// HasConfig is true when /etc/wireguard/<name>.conf exists. False means the
+	// interface is managed outside wg-quick (for example by NetworkManager).
+	HasConfig bool `json:"hasConfig"`
 	// KeyHook is a PostUp line that loads the private key from a file, e.g.
 	// `wg set %i private-key /etc/wireguard/priv.key`. It is shown separately and
 	// preserved when other hooks are edited. KeyFile is stat metadata only.
@@ -300,6 +303,7 @@ func discoverHost(host store.Host, st *store.Store, v *vault.Vault) HostResult {
 			ifaces[i].Peers = []WGPeer{}
 		}
 		if h, ok := hooks[ifaces[i].Name]; ok {
+			ifaces[i].HasConfig = true
 			ifaces[i].PostUp = h.PostUp
 			ifaces[i].PostDown = h.PostDown
 		}
