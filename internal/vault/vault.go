@@ -22,6 +22,10 @@ import (
 // Format: v1:<nonce-b64>:<sealed-b64>   (sealed includes the GCM tag)
 const iterations = 210_000
 
+// verifierValue is encrypted once and stored in vault.json. Startup decrypts it
+// to prove the configured passphrase matches the existing secrets.
+const verifierValue = "homelab:vault-verifier:v1"
+
 type Vault struct {
 	key []byte
 }
@@ -52,7 +56,36 @@ func New(st *store.Store, passphrase string) (*Vault, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Vault{key: key}, nil
+	v := &Vault{key: key}
+
+	if verifier := st.VaultVerifier(); verifier != "" {
+		if _, err := v.Decrypt(verifier); err != nil {
+			return nil, errors.New("vault passphrase does not match the existing vault")
+		}
+		return v, nil
+	}
+
+	// Vaults created before verifiers existed: prove the passphrase against an
+	// existing ciphertext, then write a verifier for future startups.
+	samples := st.VaultCiphertextSamples()
+	verified := len(samples) == 0
+	for _, sample := range samples {
+		if _, err := v.Decrypt(sample); err == nil {
+			verified = true
+			break
+		}
+	}
+	if !verified {
+		return nil, errors.New("vault passphrase does not match the existing vault (or the vault is corrupt)")
+	}
+	verifier, err := v.Encrypt(verifierValue)
+	if err != nil {
+		return nil, err
+	}
+	if err := st.SetVaultVerifier(verifier); err != nil {
+		return nil, err
+	}
+	return v, nil
 }
 
 func (v *Vault) Encrypt(plaintext string) (string, error) {
@@ -84,6 +117,12 @@ func (v *Vault) Decrypt(blob string) (string, error) {
 	gcm, err := v.aead()
 	if err != nil {
 		return "", err
+	}
+	if len(nonce) != gcm.NonceSize() {
+		return "", errors.New("unsupported vault payload")
+	}
+	if len(sealed) < gcm.Overhead() {
+		return "", errors.New("unsupported vault payload")
 	}
 	plaintext, err := gcm.Open(nil, nonce, sealed, nil)
 	if err != nil {

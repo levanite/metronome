@@ -155,6 +155,7 @@ type diskState struct {
 type vaultState struct {
 	Version     int                        `json:"version"`
 	Salt        string                     `json:"salt,omitempty"`
+	Verifier    string                     `json:"verifier,omitempty"`
 	Keys        map[string]string          `json:"keys,omitempty"`
 	Credentials map[string]HostCredentials `json:"credentials,omitempty"`
 }
@@ -679,6 +680,49 @@ func (s *Store) SetVaultSalt(salt string) error {
 	defer s.mu.Unlock()
 	s.vault.Salt = salt
 	return s.saveVaultLocked()
+}
+
+// VaultVerifier returns the ciphertext of a fixed value encrypted with the
+// current passphrase. It lets startup prove the passphrase before accepting
+// writes under a different key.
+func (s *Store) VaultVerifier() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.vault.Verifier
+}
+
+func (s *Store) SetVaultVerifier(blob string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.vault.Verifier = blob
+	return s.saveVaultLocked()
+}
+
+// VaultCiphertextSamples returns a few stored ciphertexts so a vault created
+// before verifiers existed can be checked once and then upgraded.
+func (s *Store) VaultCiphertextSamples() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, 8)
+	for _, blob := range s.vault.Keys {
+		if blob != "" {
+			out = append(out, blob)
+			if len(out) == 8 {
+				return out
+			}
+		}
+	}
+	for _, creds := range s.vault.Credentials {
+		for _, blob := range []string{creds.SSHPasswordEnc, creds.SudoPasswordEnc} {
+			if blob != "" {
+				out = append(out, blob)
+				if len(out) == 8 {
+					return out
+				}
+			}
+		}
+	}
+	return out
 }
 
 // --- hosts ----------------------------------------------------------------
