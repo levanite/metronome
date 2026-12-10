@@ -737,29 +737,19 @@ echo @@OK
 `, dir, iface, b64)
 }
 
+var wgMarkers = map[string]struct{}{
+	"@@NOWG": {}, "@@WG": {}, "@@WGERR": {}, "@@IFACES": {}, "@@IFERR": {},
+	"@@CONF": {}, "@@PEERCONF": {}, "@@ADDRS": {}, "@@UNITS": {}, "@@QUICK": {},
+	"@@CONFIGS": {}, "@@END": {},
+}
+
 func splitSections(raw string) map[string]string {
-	markers := map[string]bool{
-		"@@NOWG": true, "@@WG": true, "@@WGERR": true, "@@IFACES": true, "@@IFERR": true,
-		"@@CONF": true, "@@PEERCONF": true, "@@ADDRS": true, "@@UNITS": true, "@@QUICK": true,
-		"@@CONFIGS": true, "@@END": true,
-	}
 	out := map[string]string{}
-	var current string
-	var buf strings.Builder
-	for _, line := range strings.Split(raw, "\n") {
-		if markers[line] {
-			if current != "" {
-				out[current] = buf.String()
-			}
-			buf.Reset()
-			current = line
-			continue
-		}
-		buf.WriteString(line)
-		buf.WriteString("\n")
-	}
-	if current != "" {
-		out[current] = buf.String()
+	for _, s := range splitOutput(raw, func(line string) bool {
+		_, ok := wgMarkers[line]
+		return ok
+	}) {
+		out[s.header] = s.body
 	}
 	return out
 }

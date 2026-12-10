@@ -210,30 +210,13 @@ func scanHostDisks(host store.Host, st *store.Store, v *vault.Vault) DiskHost {
 
 // --- remote output parsing ------------------------------------------------
 
-type rawSection struct {
-	header string
-	body   string
+// splitByMarkers accepts dynamic headers such as "@@DEV sda", unlike the fixed
+// marker set wireguard discovery emits.
+func splitByMarkers(raw string) []outputSection {
+	return splitOutput(raw, func(line string) bool { return strings.HasPrefix(line, "@@") })
 }
 
-// splitByMarkers turns "@@HEADER" lines into sections. Unlike wireguard's fixed
-// marker set this accepts dynamic headers such as "@@DEV sda".
-func splitByMarkers(raw string) []rawSection {
-	out := []rawSection{}
-	var cur *rawSection
-	for _, line := range strings.Split(raw, "\n") {
-		if strings.HasPrefix(line, "@@") {
-			out = append(out, rawSection{header: strings.TrimSpace(line)})
-			cur = &out[len(out)-1]
-			continue
-		}
-		if cur != nil {
-			cur.body += line + "\n"
-		}
-	}
-	return out
-}
-
-func sectionBody(sections []rawSection, header string) string {
+func sectionBody(sections []outputSection, header string) string {
 	for _, s := range sections {
 		if s.header == header {
 			return s.body
@@ -242,8 +225,8 @@ func sectionBody(sections []rawSection, header string) string {
 	return ""
 }
 
-func sectionsWithPrefix(sections []rawSection, prefix string) []rawSection {
-	out := []rawSection{}
+func sectionsWithPrefix(sections []outputSection, prefix string) []outputSection {
+	out := []outputSection{}
 	for _, s := range sections {
 		if strings.HasPrefix(s.header, prefix) {
 			out = append(out, s)
@@ -457,7 +440,7 @@ type extHealth struct {
 	MountCount  string
 }
 
-func parseTune2fs(sections []rawSection) map[string]extHealth {
+func parseTune2fs(sections []outputSection) map[string]extHealth {
 	out := map[string]extHealth{}
 	for _, s := range sectionsWithPrefix(sections, "@@TDEV ") {
 		dev := strings.TrimSpace(strings.TrimPrefix(s.header, "@@TDEV "))
@@ -480,7 +463,7 @@ func parseTune2fs(sections []rawSection) map[string]extHealth {
 	return out
 }
 
-func parseBtrfsStats(sections []rawSection) map[string]int {
+func parseBtrfsStats(sections []outputSection) map[string]int {
 	out := map[string]int{}
 	for _, s := range sectionsWithPrefix(sections, "@@BTRFSMNT ") {
 		mount := strings.TrimSpace(strings.TrimPrefix(s.header, "@@BTRFSMNT "))
@@ -741,7 +724,7 @@ var selftestPhrases = []struct {
 	{"in progress", "In progress"},
 }
 
-func parseSmartSections(sections []rawSection) map[string]SmartInfo {
+func parseSmartSections(sections []outputSection) map[string]SmartInfo {
 	out := map[string]SmartInfo{}
 	for _, s := range sectionsWithPrefix(sections, "@@DEV ") {
 		dev := strings.TrimSpace(strings.TrimPrefix(s.header, "@@DEV "))
