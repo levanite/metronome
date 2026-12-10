@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +14,17 @@ import (
 	"time"
 )
 
+const (
+	StateVersion   = 2
+	VaultVersion   = 1
+	RuntimeVersion = 1
+)
+
 // ErrConflict signals a uniqueness violation (e.g. duplicate host name).
 var ErrConflict = errors.New("already exists")
 
+// Host is the API shape: declarative fields plus runtime state and flags derived
+// from the vault.
 type Host struct {
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
@@ -54,7 +63,7 @@ type KeyRecord struct {
 	Type          string `json:"type"`
 	PublicKey     string `json:"publicKey"`
 	Comment       string `json:"comment,omitempty"`
-	PrivateKeyEnc string `json:"privateKeyEnc"` // vault ciphertext
+	PrivateKeyEnc string `json:"privateKeyEnc"` // vault ciphertext, never stored in state.json
 	CreatedAt     string `json:"createdAt"`
 }
 
@@ -93,24 +102,80 @@ type HostCredentials struct {
 	SudoPasswordEnc string `json:"sudoPasswordEnc,omitempty"`
 }
 
-type diskState struct {
-	Hosts       []Host                     `json:"hosts"`
-	Credentials map[string]HostCredentials `json:"credentials,omitempty"`
-	Keys        []KeyRecord                `json:"keys"`
-	Meta        map[string]string          `json:"meta"`
-	// Config holds per-module desired-state JSON. It is the definitive config
-	// that modules reconcile hosts against.
-	Config map[string]json.RawMessage `json:"config,omitempty"`
+// hostRecord is what state.json stores.
+type hostRecord struct {
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Address    string   `json:"address"`
+	Port       int      `json:"port"`
+	Username   string   `json:"username"`
+	AuthMethod string   `json:"authMethod"`
+	KeyID      string   `json:"keyId,omitempty"`
+	GroupName  string   `json:"groupName,omitempty"`
+	Tags       []string `json:"tags"`
+	CreatedAt  string   `json:"createdAt"`
+	UpdatedAt  string   `json:"updatedAt"`
 }
 
-// Store is a small, dependency-free JSON-backed store. Writes are serialized
-// and saved atomically (temp file + rename); the audit log is append-only JSONL.
+// keyRecord is what state.json stores; private material lives in vault.json.
+type keyRecord struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	PublicKey string `json:"publicKey"`
+	Comment   string `json:"comment,omitempty"`
+	CreatedAt string `json:"createdAt"`
+}
+
+// HostRuntime is what runtime.json stores.
+type HostRuntime struct {
+	Status       string `json:"status,omitempty"`
+	LatencyMs    *int   `json:"latencyMs,omitempty"`
+	StatusDetail string `json:"statusDetail,omitempty"`
+	CheckedAt    string `json:"checkedAt,omitempty"`
+}
+
+type diskState struct {
+	SchemaVersion int                        `json:"schemaVersion"`
+	Revision      int                        `json:"revision"`
+	Hosts         []hostRecord               `json:"hosts"`
+	Keys          []keyRecord                `json:"keys"`
+	Config        map[string]json.RawMessage `json:"config,omitempty"`
+}
+
+type vaultState struct {
+	Version     int                        `json:"version"`
+	Salt        string                     `json:"salt,omitempty"`
+	Keys        map[string]string          `json:"keys,omitempty"`
+	Credentials map[string]HostCredentials `json:"credentials,omitempty"`
+}
+
+type runtimeState struct {
+	Version int                    `json:"version"`
+	Hosts   map[string]HostRuntime `json:"hosts,omitempty"`
+}
+
+// txnFile makes the state.json + vault.json pair recoverable across a crash.
+type txnFile struct {
+	State json.RawMessage `json:"state"`
+	Vault json.RawMessage `json:"vault"`
+}
+
+// Store is a small, dependency-free JSON-backed store. state.json is the
+// declarative config, vault.json holds encrypted secrets, and runtime.json holds
+// probe results. Writes are serialized; state+vault are written through a
+// journal so they cannot drift apart.
 type Store struct {
-	mu        sync.Mutex
-	path      string
-	auditPath string
-	state     diskState
-	auditSeq  int
+	mu          sync.Mutex
+	path        string
+	vaultPath   string
+	runtimePath string
+	auditPath   string
+	txnPath     string
+	state       diskState
+	vault       vaultState
+	runtime     runtimeState
+	auditSeq    int
 }
 
 func Open(path string) (*Store, error) {
@@ -119,24 +184,96 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 
-	s := &Store{path: path, auditPath: filepath.Join(dir, "audit.log")}
+	s := &Store{
+		path:        path,
+		vaultPath:   filepath.Join(dir, "vault.json"),
+		runtimePath: filepath.Join(dir, "runtime.json"),
+		auditPath:   filepath.Join(dir, "audit.log"),
+		txnPath:     filepath.Join(dir, "state.txn.json"),
+		state: diskState{
+			SchemaVersion: StateVersion,
+			Hosts:         []hostRecord{},
+			Keys:          []keyRecord{},
+			Config:        map[string]json.RawMessage{},
+		},
+		vault: vaultState{
+			Version:     VaultVersion,
+			Keys:        map[string]string{},
+			Credentials: map[string]HostCredentials{},
+		},
+		runtime: runtimeState{Version: RuntimeVersion, Hosts: map[string]HostRuntime{}},
+	}
 
-	data, err := os.ReadFile(path)
-	if err == nil {
-		if err := json.Unmarshal(data, &s.state); err != nil {
-			return nil, err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := s.recoverTxn(); err != nil {
 		return nil, err
 	}
-	if s.state.Meta == nil {
-		s.state.Meta = map[string]string{}
+
+	stateExists := true
+	if data, err := os.ReadFile(s.path); err == nil {
+		var loaded diskState
+		if err := json.Unmarshal(data, &loaded); err != nil {
+			return nil, fmt.Errorf("state.json: %w", err)
+		}
+		if loaded.SchemaVersion != StateVersion {
+			return nil, fmt.Errorf("state.json: schemaVersion %d is not supported (want %d); run the one-off migration", loaded.SchemaVersion, StateVersion)
+		}
+		s.state = loaded
+	} else if errors.Is(err, os.ErrNotExist) {
+		stateExists = false
+	} else {
+		return nil, err
 	}
-	if s.state.Credentials == nil {
-		s.state.Credentials = map[string]HostCredentials{}
+
+	vaultExists := true
+	if data, err := os.ReadFile(s.vaultPath); err == nil {
+		var loaded vaultState
+		if err := json.Unmarshal(data, &loaded); err != nil {
+			return nil, fmt.Errorf("vault.json: %w", err)
+		}
+		if loaded.Version != 0 && loaded.Version != VaultVersion {
+			return nil, fmt.Errorf("vault.json: version %d is not supported (want %d)", loaded.Version, VaultVersion)
+		}
+		s.vault = loaded
+	} else if errors.Is(err, os.ErrNotExist) {
+		vaultExists = false
+	} else {
+		return nil, err
 	}
-	if s.state.Config == nil {
-		s.state.Config = map[string]json.RawMessage{}
+
+	runtimeExists := true
+	if data, err := os.ReadFile(s.runtimePath); err == nil {
+		var loaded runtimeState
+		if err := json.Unmarshal(data, &loaded); err != nil {
+			return nil, fmt.Errorf("runtime.json: %w", err)
+		}
+		if loaded.Version != 0 && loaded.Version != RuntimeVersion {
+			return nil, fmt.Errorf("runtime.json: version %d is not supported (want %d)", loaded.Version, RuntimeVersion)
+		}
+		s.runtime = loaded
+	} else if errors.Is(err, os.ErrNotExist) {
+		runtimeExists = false
+	} else {
+		return nil, err
+	}
+
+	s.normalizeLocked()
+	if err := s.validateLocked(); err != nil {
+		return nil, err
+	}
+	if !stateExists {
+		if err := s.saveStateLocked(); err != nil {
+			return nil, err
+		}
+	}
+	if !vaultExists {
+		if err := s.saveVaultLocked(); err != nil {
+			return nil, err
+		}
+	}
+	if !runtimeExists {
+		if err := s.saveRuntimeLocked(); err != nil {
+			return nil, err
+		}
 	}
 
 	if audit, err := os.ReadFile(s.auditPath); err == nil {
@@ -145,31 +282,190 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) saveLocked() error {
-	data, err := json.MarshalIndent(s.state, "", "  ")
+func (s *Store) normalizeLocked() {
+	if s.state.Hosts == nil {
+		s.state.Hosts = []hostRecord{}
+	}
+	if s.state.Keys == nil {
+		s.state.Keys = []keyRecord{}
+	}
+	if s.state.Config == nil {
+		s.state.Config = map[string]json.RawMessage{}
+	}
+	for i := range s.state.Hosts {
+		if s.state.Hosts[i].Tags == nil {
+			s.state.Hosts[i].Tags = []string{}
+		}
+	}
+	if s.vault.Version == 0 {
+		s.vault.Version = VaultVersion
+	}
+	if s.vault.Keys == nil {
+		s.vault.Keys = map[string]string{}
+	}
+	if s.vault.Credentials == nil {
+		s.vault.Credentials = map[string]HostCredentials{}
+	}
+	if s.runtime.Version == 0 {
+		s.runtime.Version = RuntimeVersion
+	}
+	if s.runtime.Hosts == nil {
+		s.runtime.Hosts = map[string]HostRuntime{}
+	}
+}
+
+func (s *Store) validateLocked() error {
+	if s.state.SchemaVersion != StateVersion {
+		return fmt.Errorf("state.json: schemaVersion %d is not supported (want %d)", s.state.SchemaVersion, StateVersion)
+	}
+
+	hostIDs := map[string]bool{}
+	hostNames := map[string]bool{}
+	for _, h := range s.state.Hosts {
+		if h.ID == "" {
+			return errors.New("state.json: host id is required")
+		}
+		if hostIDs[h.ID] {
+			return fmt.Errorf("state.json: duplicate host id %q", h.ID)
+		}
+		hostIDs[h.ID] = true
+		if strings.TrimSpace(h.Name) == "" {
+			return errors.New("state.json: host name is required")
+		}
+		name := strings.ToLower(h.Name)
+		if hostNames[name] {
+			return fmt.Errorf("state.json: duplicate host name %q", h.Name)
+		}
+		hostNames[name] = true
+		if h.Port < 1 || h.Port > 65535 {
+			return fmt.Errorf("state.json: host %q has invalid port %d", h.Name, h.Port)
+		}
+	}
+
+	keyIDs := map[string]bool{}
+	for _, k := range s.state.Keys {
+		if k.ID == "" {
+			return errors.New("state.json: key id is required")
+		}
+		if keyIDs[k.ID] {
+			return fmt.Errorf("state.json: duplicate key id %q", k.ID)
+		}
+		keyIDs[k.ID] = true
+		if k.PublicKey == "" {
+			return fmt.Errorf("state.json: key %q has no public key", k.ID)
+		}
+		if s.vault.Keys[k.ID] == "" {
+			return fmt.Errorf("vault.json: missing private key for %q", k.ID)
+		}
+	}
+	for _, h := range s.state.Hosts {
+		if h.KeyID != "" && !keyIDs[h.KeyID] {
+			return fmt.Errorf("state.json: host %q references unknown key %q", h.Name, h.KeyID)
+		}
+	}
+
+	if s.vault.Salt != "" {
+		salt, err := hex.DecodeString(s.vault.Salt)
+		if err != nil || len(salt) != 16 {
+			return errors.New("vault.json: invalid salt")
+		}
+	}
+	return nil
+}
+
+// --- persistence ----------------------------------------------------------
+
+func (s *Store) saveStateLocked() error {
+	return writeJSONAtomic(s.path, s.state)
+}
+
+func (s *Store) saveVaultLocked() error {
+	return writeJSONAtomic(s.vaultPath, s.vault)
+}
+
+func (s *Store) saveRuntimeLocked() error {
+	return writeJSONAtomic(s.runtimePath, s.runtime)
+}
+
+// saveStateAndVaultLocked writes both files through a journal so a crash cannot
+// leave state.json and vault.json from different revisions.
+func (s *Store) saveStateAndVaultLocked() error {
+	stateData, err := json.MarshalIndent(s.state, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
+	vaultData, err := json.MarshalIndent(s.vault, "", "  ")
+	if err != nil {
+		return err
+	}
+	txnData, err := json.Marshal(txnFile{State: stateData, Vault: vaultData})
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(s.txnPath, txnData); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(s.path, stateData); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(s.vaultPath, vaultData); err != nil {
+		return err
+	}
+	return os.Remove(s.txnPath)
+}
+
+func (s *Store) recoverTxn() error {
+	data, err := os.ReadFile(s.txnPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var txn txnFile
+	if err := json.Unmarshal(data, &txn); err != nil {
+		return fmt.Errorf("recover state transaction: %w", err)
+	}
+	if err := writeFileAtomic(s.path, txn.State); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(s.vaultPath, txn.Vault); err != nil {
+		return err
+	}
+	return os.Remove(s.txnPath)
+}
+
+func writeJSONAtomic(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, data)
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	return os.Rename(tmp, path)
 }
 
-// --- meta -----------------------------------------------------------------
+// --- vault ----------------------------------------------------------------
 
-func (s *Store) GetMeta(key string) string {
+// VaultSalt returns the salt stored in vault.json. It is empty until the vault
+// is initialized for the first time.
+func (s *Store) VaultSalt() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state.Meta[key]
+	return s.vault.Salt
 }
 
-func (s *Store) SetMeta(key, value string) error {
+func (s *Store) SetVaultSalt(salt string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state.Meta[key] = value
-	return s.saveLocked()
+	s.vault.Salt = salt
+	return s.saveVaultLocked()
 }
 
 // --- hosts ----------------------------------------------------------------
@@ -196,11 +492,31 @@ func (s *Store) GetHost(id string) (Host, bool) {
 	return Host{}, false
 }
 
-func (s *Store) decorateLocked(h Host) Host {
-	creds := s.state.Credentials[h.ID]
-	h.HasSSHPassword = creds.SSHPasswordEnc != ""
-	h.HasSudoPassword = creds.SudoPasswordEnc != ""
-	return h
+func (s *Store) decorateLocked(h hostRecord) Host {
+	rt := s.runtime.Hosts[h.ID]
+	if rt.Status == "" {
+		rt.Status = "unknown"
+	}
+	creds := s.vault.Credentials[h.ID]
+	return Host{
+		ID:              h.ID,
+		Name:            h.Name,
+		Address:         h.Address,
+		Port:            h.Port,
+		Username:        h.Username,
+		AuthMethod:      h.AuthMethod,
+		KeyID:           h.KeyID,
+		GroupName:       h.GroupName,
+		Tags:            append([]string{}, h.Tags...),
+		HasSSHPassword:  creds.SSHPasswordEnc != "",
+		HasSudoPassword: creds.SudoPasswordEnc != "",
+		Status:          rt.Status,
+		LatencyMs:       rt.LatencyMs,
+		StatusDetail:    rt.StatusDetail,
+		CheckedAt:       rt.CheckedAt,
+		CreatedAt:       h.CreatedAt,
+		UpdatedAt:       h.UpdatedAt,
+	}
 }
 
 func (s *Store) CreateHost(input Host) (Host, error) {
@@ -214,9 +530,19 @@ func (s *Store) CreateHost(input Host) (Host, error) {
 	}
 
 	now := timestamp()
-	h := input
-	h.ID = newID()
-	h.Status = "unknown"
+	h := hostRecord{
+		ID:         newID(),
+		Name:       input.Name,
+		Address:    input.Address,
+		Port:       input.Port,
+		Username:   input.Username,
+		AuthMethod: input.AuthMethod,
+		KeyID:      input.KeyID,
+		GroupName:  input.GroupName,
+		Tags:       input.Tags,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
 	if h.Port == 0 {
 		h.Port = 22
 	}
@@ -226,14 +552,12 @@ func (s *Store) CreateHost(input Host) (Host, error) {
 	if h.Tags == nil {
 		h.Tags = []string{}
 	}
-	h.CreatedAt = now
-	h.UpdatedAt = now
 
 	s.state.Hosts = append(s.state.Hosts, h)
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveStateLocked(); err != nil {
 		return Host{}, err
 	}
-	return h, nil
+	return s.decorateLocked(h), nil
 }
 
 func (s *Store) UpdateHost(id string, p HostPatch) (Host, bool, error) {
@@ -278,7 +602,7 @@ func (s *Store) UpdateHost(id string, p HostPatch) (Host, bool, error) {
 		h.UpdatedAt = timestamp()
 
 		updated := s.decorateLocked(*h)
-		if err := s.saveLocked(); err != nil {
+		if err := s.saveStateLocked(); err != nil {
 			return Host{}, true, err
 		}
 		return updated, true, nil
@@ -290,11 +614,16 @@ func (s *Store) DeleteHost(id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.state.Hosts {
-		if s.state.Hosts[i].ID == id {
-			s.state.Hosts = append(s.state.Hosts[:i], s.state.Hosts[i+1:]...)
-			delete(s.state.Credentials, id)
-			return true, s.saveLocked()
+		if s.state.Hosts[i].ID != id {
+			continue
 		}
+		s.state.Hosts = append(s.state.Hosts[:i], s.state.Hosts[i+1:]...)
+		delete(s.vault.Credentials, id)
+		delete(s.runtime.Hosts, id)
+		if err := s.saveRuntimeLocked(); err != nil {
+			return false, err
+		}
+		return true, s.saveStateAndVaultLocked()
 	}
 	return false, nil
 }
@@ -316,7 +645,7 @@ func (s *Store) SetCredentials(hostID string, sshEnc, sudoEnc *string) (bool, er
 		return false, nil
 	}
 
-	creds := s.state.Credentials[hostID]
+	creds := s.vault.Credentials[hostID]
 	if sshEnc != nil {
 		creds.SSHPasswordEnc = *sshEnc
 	}
@@ -324,37 +653,42 @@ func (s *Store) SetCredentials(hostID string, sshEnc, sudoEnc *string) (bool, er
 		creds.SudoPasswordEnc = *sudoEnc
 	}
 	if creds.SSHPasswordEnc == "" && creds.SudoPasswordEnc == "" {
-		delete(s.state.Credentials, hostID)
+		delete(s.vault.Credentials, hostID)
 	} else {
-		s.state.Credentials[hostID] = creds
+		s.vault.Credentials[hostID] = creds
 	}
-	return true, s.saveLocked()
+	return true, s.saveVaultLocked()
 }
 
 // GetCredentials returns a host's encrypted credentials for internal use only.
 func (s *Store) GetCredentials(hostID string) (HostCredentials, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	creds, ok := s.state.Credentials[hostID]
+	creds, ok := s.vault.Credentials[hostID]
 	return creds, ok
 }
 
 func (s *Store) RecordStatus(id, status string, latencyMs int, detail string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.state.Hosts {
-		h := &s.state.Hosts[i]
-		if h.ID != id {
-			continue
+	found := false
+	for _, h := range s.state.Hosts {
+		if h.ID == id {
+			found = true
+			break
 		}
-		latency := latencyMs
-		h.Status = status
-		h.LatencyMs = &latency
-		h.StatusDetail = detail
-		h.CheckedAt = timestamp()
-		return true, s.saveLocked()
 	}
-	return false, nil
+	if !found {
+		return false, nil
+	}
+	latency := latencyMs
+	s.runtime.Hosts[id] = HostRuntime{
+		Status:       status,
+		LatencyMs:    &latency,
+		StatusDetail: detail,
+		CheckedAt:    timestamp(),
+	}
+	return true, s.saveRuntimeLocked()
 }
 
 // --- keys -----------------------------------------------------------------
@@ -365,7 +699,7 @@ func (s *Store) ListKeys() []PublicKey {
 	defer s.mu.Unlock()
 	out := make([]PublicKey, 0, len(s.state.Keys))
 	for _, k := range s.state.Keys {
-		out = append(out, k.Public())
+		out = append(out, k.public())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
 	return out
@@ -390,7 +724,7 @@ func (s *Store) SetModuleConfig(cfg map[string]json.RawMessage) error {
 		cfg = map[string]json.RawMessage{}
 	}
 	s.state.Config = cfg
-	return s.saveLocked()
+	return s.saveStateLocked()
 }
 
 // GetKey returns the full record (including ciphertext). Callers must never
@@ -400,7 +734,7 @@ func (s *Store) GetKey(id string) (KeyRecord, bool) {
 	defer s.mu.Unlock()
 	for _, k := range s.state.Keys {
 		if k.ID == id {
-			return k, true
+			return k.record(s.vault.Keys[id]), true
 		}
 	}
 	return KeyRecord{}, false
@@ -409,10 +743,21 @@ func (s *Store) GetKey(id string) (KeyRecord, bool) {
 func (s *Store) CreateKey(rec KeyRecord) (PublicKey, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if rec.PrivateKeyEnc == "" {
+		return PublicKey{}, errors.New("private key material is required")
+	}
 	rec.ID = newID()
 	rec.CreatedAt = timestamp()
-	s.state.Keys = append(s.state.Keys, rec)
-	if err := s.saveLocked(); err != nil {
+	s.state.Keys = append(s.state.Keys, keyRecord{
+		ID:        rec.ID,
+		Name:      rec.Name,
+		Type:      rec.Type,
+		PublicKey: rec.PublicKey,
+		Comment:   rec.Comment,
+		CreatedAt: rec.CreatedAt,
+	})
+	s.vault.Keys[rec.ID] = rec.PrivateKeyEnc
+	if err := s.saveStateAndVaultLocked(); err != nil {
 		return PublicKey{}, err
 	}
 	return rec.Public(), nil
@@ -422,10 +767,18 @@ func (s *Store) DeleteKey(id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.state.Keys {
-		if s.state.Keys[i].ID == id {
-			s.state.Keys = append(s.state.Keys[:i], s.state.Keys[i+1:]...)
-			return true, s.saveLocked()
+		if s.state.Keys[i].ID != id {
+			continue
 		}
+		s.state.Keys = append(s.state.Keys[:i], s.state.Keys[i+1:]...)
+		delete(s.vault.Keys, id)
+		for j := range s.state.Hosts {
+			if s.state.Hosts[j].KeyID == id {
+				s.state.Hosts[j].KeyID = ""
+				s.state.Hosts[j].UpdatedAt = timestamp()
+			}
+		}
+		return true, s.saveStateAndVaultLocked()
 	}
 	return false, nil
 }
@@ -436,7 +789,7 @@ func (s *Store) RenameKey(id, name string) (bool, error) {
 	for i := range s.state.Keys {
 		if s.state.Keys[i].ID == id {
 			s.state.Keys[i].Name = name
-			return true, s.saveLocked()
+			return true, s.saveStateLocked()
 		}
 	}
 	return false, nil
@@ -457,9 +810,32 @@ func (s *Store) UpdateKeyMeta(id string, name, comment *string) (bool, error) {
 		if comment != nil {
 			s.state.Keys[i].Comment = *comment
 		}
-		return true, s.saveLocked()
+		return true, s.saveStateLocked()
 	}
 	return false, nil
+}
+
+func (k keyRecord) public() PublicKey {
+	return PublicKey{
+		ID:        k.ID,
+		Name:      k.Name,
+		Type:      k.Type,
+		PublicKey: k.PublicKey,
+		Comment:   k.Comment,
+		CreatedAt: k.CreatedAt,
+	}
+}
+
+func (k keyRecord) record(privateKeyEnc string) KeyRecord {
+	return KeyRecord{
+		ID:            k.ID,
+		Name:          k.Name,
+		Type:          k.Type,
+		PublicKey:     k.PublicKey,
+		Comment:       k.Comment,
+		PrivateKeyEnc: privateKeyEnc,
+		CreatedAt:     k.CreatedAt,
+	}
 }
 
 // --- audit ----------------------------------------------------------------

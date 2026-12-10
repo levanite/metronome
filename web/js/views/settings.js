@@ -128,7 +128,7 @@ function settingsAbout() {
   return section("About", `<div class="list">
       <div class="list-row"><div class="grow muted">Version</div><div class="mono">${esc(state.health.version || "-")}</div></div>
       <div class="list-row"><div class="grow muted">Controller</div><div>Go, stdlib only, embedded UI</div></div>
-      <div class="list-row"><div class="grow muted">State</div><div class="mono">.homelab/state.json</div></div>
+      <div class="list-row"><div class="grow muted">State</div><div class="mono">state.json + vault.json + runtime.json</div></div>
       <div class="list-row"><div class="grow muted">Fonts</div><div>Inter, JetBrains Mono (OFL-1.1)</div></div>
       <div class="list-row"><div class="grow muted">Icons</div><div>Simple Icons (CC0)</div></div>
     </div>`)
