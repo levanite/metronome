@@ -1,143 +1,187 @@
-# UI layout
+# UI
 
-The shell is a persistent left sidebar plus a content area. It is deliberately
-similar in feel to Uptime Kuma (dark, status-forward) without copying it.
+Plain ES modules, no bundler, embedded in the Go binary. `docs/design-directions.md`
+records the reasoning behind the visual system; this file documents how it is
+built.
 
-## Sidebar order (top to bottom)
+## Shell
 
-1. **Overview** — always first. Homelab stats: host counts (total / up / down /
-   unknown), secrets, enabled modules, a host status list, and recent activity.
-2. **Modules** — one entry per *enabled* module, listed dynamically. Each opens
-   the module's page (description, capabilities, actions).
-3. **Config**
-   - **Hosts**
-   - **Secrets** (SSH keys / login material)
-4. **Settings** — pinned to the sidebar footer. Contains tabs:
-   - Modules (show/hide in the sidebar)
-   - Audit log
-   - Session (rotate the API token / sign out)
-   - About
+A persistent left sidebar plus a content area. The header is an eyebrow (mono
+small caps naming the sidebar group), the page title, a one-line summary, and
+the page actions. The summary is live data, not static copy - e.g.
+`12 hosts · 8 online · 2 down`.
 
-Icons accompany every item; labels collapse to icons on narrow screens.
+## Theme
 
-## Authentication flow
+The theme has exactly two inputs:
 
-Auth is a **login gate**, not a settings menu. When the controller requires a
-token (`HOMELAB_TOKEN`) and the browser has none — or the token is rejected —
-the app shows a centered "Connect" card over a blank shell. Settings > Session
-is only for rotating the token or signing out.
+1. **Base preset** - `neutral`, `sand`, `coffee`, `green`, `ocean`, `plum`.
+2. **Mode** - `light` or `dark`.
 
-Rationale: the token is effectively the password, so it must be front-and-center
-on first run. Burying it in Settings turned connecting into a scavenger hunt.
+`web/js/theme.js` derives every colour token from those two, in OKLCH, and
+writes them as CSS custom properties on `:root`. The choice persists in
+`localStorage["homelab.theme"]`; a first visit follows
+`prefers-color-scheme`. Pick one under **Settings → Appearance**.
 
-## Secrets
+Each preset carries a surface hue plus a chroma **per mode**. Light surfaces
+need roughly twice the chroma of dark ones before the tint reads, because
+chroma has less perceptual effect near white. Light surfaces also sit a step
+below white (cards at L 0.982, canvas 0.956) so the canvas can carry the hue
+while cards stay bright.
 
-The Secrets page is host-centric, like the WireGuard page: a **host list on the
-left**, and a **detail panel on the right** that stays blank until you select a
-host. The panel shows the host's current SSH public key (with Copy), a stacked
-SSH/sudo password editor, and **Rotate key** — or **Generate & install key** when
-no key is assigned. There is no separate edit button or standalone key-generation
-section.
+Adding a preset is one entry in `PRESETS` (surface hue + chroma per mode, accent
+hue + chroma + lightness per mode). No component CSS changes, and a module
+written today is correct in every palette.
 
-Values are encrypted at rest and never returned. Password SSH auth is allowed for
-beginners but the UI warns that keys are safer.
+To preview palettes outside the browser:
 
-Rotating keeps the key's existing name. If that name is still used by another
-host (shared key), the new key gets a `name-2` suffix so entries stay distinct.
-Keys can be **renamed** from the host panel; a rename applies to every host using
-that key.
+```sh
+node docs/mockups/dump-tokens.mjs && python3 docs/mockups/palettes.py
+```
 
-## Decision: Hosts and Secrets stay top-level
+Because the ramp is generated, `styles.css` contains no colour literals outside
+the fallback block in `:root` (which exists so the first paint is styled before
+`theme.js` runs).
 
-Hosts and Secrets are primary, high-frequency resources and should not be buried
-inside Settings. Settings is for configuration *about the app* — notably
-show/hide modules, auth token, audit, and about. This keeps the common workflows
-one click away and stops Settings from becoming a junk drawer.
+### Tokens
 
-If the sidebar later grows too long, the fallback is to nest rarely used tooling
-under Settings — not the core resources.
+| Token | Role |
+|---|---|
+| `--bg-rail`, `--bg` | sidebar / canvas |
+| `--card`, `--card-2`, `--card-hi` | surface, raised surface, top-edge highlight |
+| `--line`, `--line-2` | hairline, stronger hairline |
+| `--ink-1..3` | primary, secondary, tertiary text |
+| `--accent`, `--accent-ink`, `--accent-ring` | interaction, label on accent, focus ring |
+| `--state-up/warn/down/unknown` | state only |
+| `--input`, `--danger-bg`, `--danger-line`, `--off` | derived support colours |
+
+Contrast targets, verified per palette on the card surface: body >= 9:1,
+secondary >= 6:1, tertiary >= 4.5:1, accent-fill label >= 4.5:1.
 
 ## Layout system
 
-All page content is built from a small set of primitives so sections look and
-behave the same everywhere. The CSS lives near the top of `styles.css` under
-"Layout system"; the matching JS helpers are in `app.js`.
+Page content is built from a small set of primitives so sections look and behave
+the same everywhere. CSS lives in `styles.css`; JS helpers in `js/layout.js`.
 
-- **Section** — a card with an optional head. Plain sections are just
-  `<div class="card"><h2>Title</h2>…</div>`; when a section needs a subtitle
-  and/or an action, use `section(title, body, { note, action, cls })`. The head
-  is `.section-head` (title in `.grow`, actions in `.section-actions`). `cls`
-  adds a modifier (e.g. `disk-head` stacks the head in a narrow column).
-- **Split** — two-pane pages use one grid: `splitList(list, detail)` (narrow
-  320px list + detail) and `splitSide(main, side)` (main + 360px side). Both
-  render `.split` + `.split-col` (vertical stack with gap) + `.split-aside`
-  (sticky, scrollable). Use these instead of bespoke `*-layout` grids.
-- **Panel** — the detail card beside a split: `panel(body)` and
-  `panelEmpty(title, note)`. A panel's header is `.panel-head` with
-  `.panel-title`; the empty state is `.panel-empty`.
-- **Pick list** — selectable list rows (host pickers in Secrets and Storage)
-  share `.pick` + `.pick-item`; the selected row adds `.active`. Row-specific
-  content stays in its own class (e.g. `.sec-host`, `.disk-host-row`).
+- **Section** - `<div class="card"><h2>Title</h2>…</div>`, or
+  `section(title, body, { note, action, cls })` when a subtitle or action is
+  needed. The head is `.section-head`.
+- **Split** - `splitList(list, detail)` (320px + detail, for pick-a-host pages)
+  and `splitSide(main, side)` (main + 360px aside). Both render `.split` +
+  `.split-col` + `.split-aside` (sticky, scrolls internally).
+- **Panel** - `panel(body)` / `panelEmpty(title, note)` for the detail card
+  beside a split.
+- **Fleet meter** - `.fleet` + `.meter` + `.legend`: state counts as a segmented
+  bar. One object answers "how is the fleet" instead of six equal stat cards.
+- **Tiles** - `.tiles` + `.tile` for module summaries. Values must be facts we
+  actually have; do not invent metrics.
+- **Table conventions** - a leading `<td class="rail">` with `.rail-bar.<state>`
+  carries the state as a non-colour cue; `.addr` and `.lat` are mono;
+  `.state-cell` pairs the dot with its label.
+- **Pick list** - `.pick` + `.pick-item`; the selected row adds `.active`.
 
-Rule of thumb: a new page is a stack of `section(...)`s, or a
-`splitList`/`splitSide` when it has a master list/map plus a detail panel. Don't
-add new `*-layout`/`*-panel` grids — extend these primitives instead.
+Rule of thumb: a new page is a stack of `section(...)`s, or a `splitList` /
+`splitSide` when it has a master list and detail. Extend these primitives rather
+than adding new `*-layout` grids.
+
+## Icons
+
+Two sources, with a hard rule about where each is used:
+
+- **Affordances** (search, plus, refresh, chevrons, disks, sliders) are inline
+  stroke glyphs in `js/util.js`. Simple Icons has no generic UI shapes, so there
+  is no second icon library.
+- **Product marks** (WireGuard today; distros and services next) are vendored
+  from Simple Icons (CC0) into `web/icons/mark/`, drawn through a CSS mask so
+  they inherit `currentColor`. See `web/icons/NOTICE.md`.
+
+Each module declares its own rail glyph in `js/registry.js`, falling back to a
+generic cube. Adding a mark is a file copy plus one `.mark-<name>` rule.
+
+**CSP constraint:** the server sends `style-src 'self'`, which blocks inline
+`style` attributes. Anything computed at render time (theme swatches, disk usage
+bars) uses `data-bg` / `data-w` attributes and is applied through the CSSOM by
+`paintDynamic()` in `js/render.js`. Do not reintroduce `style="…"` in view code -
+it fails silently.
+
+## Fonts
+
+Inter (UI) and JetBrains Mono (identifiers) are self-hosted variable woff2 in
+`web/fonts/`, both OFL-1.1, preloaded from `index.html` and referenced by the
+`--font` / `--mono` tokens.
+
+## Sidebar order (top to bottom)
+
+1. **Overview** - fleet summary, host table, recent activity, module tiles.
+2. **Modules** - one entry per *enabled* module, with its own glyph and a state
+   dot for availability.
+3. **Config** - **Hosts**, **Secrets**.
+4. **Settings** - pinned to the footer: Modules, Appearance, Configuration,
+   Audit log, Session, About.
+
+Labels collapse to icons below 760px.
+
+## Authentication flow
+
+Auth is a login gate, not a settings menu. When the controller requires a token
+and the browser has none - or the token is rejected - the app shows a centered
+"Connect" card. Settings → Session is only for rotating the token or signing
+out, because the token is effectively the password.
+
+## Secrets
+
+Host-centric, like WireGuard: a host list on the left, a detail panel on the
+right. The panel shows the host's public key (with Copy), a stacked SSH/sudo
+password editor, and **Rotate key** - or **Generate & install key** when no key
+is assigned. Values are encrypted at rest and never returned. Rotating keeps the
+key's name, suffixing `-2` if the name is still shared by another host.
+
+## Decision: Hosts and Secrets stay top-level
+
+Hosts and Secrets are primary, high-frequency resources. Settings is for
+configuration *about the app* - appearance, module visibility, token, audit,
+about - which keeps the common workflows one click away and stops Settings from
+becoming a junk drawer.
 
 ## Module UI
 
-Modules are rendered through one pipeline, so the router has no per-module
-special cases:
+Modules render through one pipeline, so the router has no per-module cases:
 
-- `MODULE_UI` is a small registry keyed by module id. A module that needs a
-  bespoke presentation registers `{ view, autoAction?, onStart?, afterRun? }`.
-  Today that is WireGuard (topology map), Storage (host/pool tables), and Probe
-  (a host status table appended to the generic view).
-- Everything else uses `viewModuleGeneric(mod)`, which renders the module's
-  `requires`, description, and one runnable section per action. Action inputs are
-  generated from `inputSchema` (`hostId` → host picker, `number` → number input,
-  otherwise text) and the result is shown as JSON.
-- `runModuleAction(id, action, input)` owns loading/error/result state in
-  `state.moduleData[id]`; `onStart`/`afterRun` cover quirks such as clearing a
-  selection before discover or refreshing hosts after a probe.
-- Per-module ephemeral UI state (e.g. selected WireGuard node, disk host) lives
-  in `state.moduleUi[id]`.
+- `MODULE_UI` in `js/registry.js` maps a module id to `{ glyph, view,
+  autoAction, onStart, onResult, refresh }`. WireGuard (topology), Storage
+  (host/pool tables), and Probe (host table) register custom views; everything
+  else uses `viewModuleGeneric`.
+- Action inputs are generated from `inputSchema`; results render as JSON unless
+  a custom view exists.
+- `runModuleAction(id, action, input)` owns loading/error/result state.
+- Discovery for background modules is cached server-side; pages read
+  `GET /api/modules/{id}/state` instead of scanning on open.
 
-Adding a module with actions therefore needs no frontend change; add a custom
-view only when the raw result is not a good enough presentation.
-
-Discovery is collected in the background. Actions marked `Background`
-(WireGuard, Storage, Kernel) run once at startup and then every
-`HOMELAB_COLLECT_INTERVAL` (default 5m), and their results are cached. Pages load
-the cached snapshot from `GET /api/modules/{id}/state` instead of scanning on
-open; the **Re-scan** button runs the action immediately and refreshes the cache.
+Adding a module with actions needs no frontend change.
 
 ## Source layout
 
-The UI is plain ES modules under `web/` (no bundler). `app.js` is a thin entry
-that imports `js/main.js`; the rest is grouped by concern:
-
-- `js/util.js` — pure helpers (escaping, formatting, time, copy, icons).
-- `js/dom.js` — `el` and `toast`.
-- `js/state.js` — shared state, module data/UI state, enable/disable.
-- `js/layout.js` — section/panel/split primitives.
-- `js/api.js` — token + fetch wrapper.
-- `js/views/` — non-module pages (overview, hosts, secrets, settings).
-- `js/views/module.js` — generic schema-driven module page.
-- `js/modules/wireguard.js`, `js/modules/disks.js` — bespoke module views.
-- `js/registry.js` — `MODULE_UI` registry + module view dispatch.
-- `js/render.js` — routing, nav, and shell rendering.
-- `js/actions.js` — data loading, error handling, module action runner.
-- `js/events.js` — DOM event delegation.
-- `js/main.js` — wires the runner, boots, and polls.
+- `js/util.js` - escaping, formatting, time, copy, stroke icons, `mark()`.
+- `js/theme.js` - presets, OKLCH derivation, persistence, `presetOptions()`.
+- `js/dom.js` - `el`, `toast`.
+- `js/state.js` - shared state and module UI state.
+- `js/layout.js` - section/panel/split primitives.
+- `js/api.js` - token + fetch wrapper.
+- `js/views/` - overview, hosts, secrets, settings, generic module page.
+- `js/modules/` - wireguard, disks, kernel custom views.
+- `js/registry.js` - module presentation registry.
+- `js/render.js` - routing, nav, shell, `paintDynamic`.
+- `js/actions.js` - data loading, error handling, action runner.
+- `js/events.js` - DOM event delegation.
+- `js/main.js` - boot and polling. `app.js` applies the theme first.
 
 The dependency graph is acyclic: `render` depends on views + registry; `actions`
 depends on `render`; `main`/`events` depend on both. `render` receives the module
-runner through `setModuleRunner` so it never imports `actions`.
+loader through `setModuleLoader` so it never imports `actions`.
 
 ## Notes
 
-- "Enabled modules" toggled in Settings drives the sidebar module list
-  (persisted client-side for now; a server-side per-user preference is future
-  work).
+- Enabled modules live in `localStorage` for now; a server-side per-user
+  preference is future work.
 - Routing is hash-based (`#/overview`, `#/hosts`, `#/secrets`, `#/settings`,
-  `#/module/<id>`) so links are shareable and back/forward work.
+  `#/module/<id>`), so links are shareable and back/forward work.
