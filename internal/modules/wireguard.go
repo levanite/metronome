@@ -463,12 +463,11 @@ func validateWireGuardConfig(hostIDs map[string]bool, raw json.RawMessage) error
 	return nil
 }
 
-func loadWireGuardConfig(st *store.Store) wireguardConfig {
+func parseWireGuardConfig(raw json.RawMessage) wireguardConfig {
 	cfg := wireguardConfig{
 		Hooks:      map[string]map[string]WGHooks{},
 		Interfaces: map[string]map[string]wgDesiredInterface{},
 	}
-	raw := st.ModuleConfig()["wireguard"]
 	if len(raw) == 0 {
 		return cfg
 	}
@@ -484,6 +483,10 @@ func loadWireGuardConfig(st *store.Store) wireguardConfig {
 	return cfg
 }
 
+func loadWireGuardConfig(st *store.Store) wireguardConfig {
+	return parseWireGuardConfig(st.ModuleConfig()["wireguard"])
+}
+
 func saveWireGuardConfig(st *store.Store, cfg wireguardConfig) error {
 	raw, err := json.Marshal(cfg)
 	if err != nil {
@@ -492,9 +495,9 @@ func saveWireGuardConfig(st *store.Store, cfg wireguardConfig) error {
 	if err := validateWireGuardConfig(HostIDs(st), raw); err != nil {
 		return err
 	}
-	all := st.ModuleConfig()
-	all["wireguard"] = raw
-	return st.SetModuleConfig(all)
+	return st.UpdateModuleConfig("wireguard", func(json.RawMessage) (json.RawMessage, error) {
+		return raw, nil
+	})
 }
 
 func loadWGHooksConfig(st *store.Store) map[string]map[string]WGHooks {
@@ -502,9 +505,19 @@ func loadWGHooksConfig(st *store.Store) map[string]map[string]WGHooks {
 }
 
 func saveWGHooksConfig(st *store.Store, hooks map[string]map[string]WGHooks) error {
-	cfg := loadWireGuardConfig(st)
-	cfg.Hooks = hooks
-	return saveWireGuardConfig(st, cfg)
+	ids := HostIDs(st)
+	return st.UpdateModuleConfig("wireguard", func(raw json.RawMessage) (json.RawMessage, error) {
+		cfg := parseWireGuardConfig(raw)
+		cfg.Hooks = hooks
+		out, err := json.Marshal(cfg)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateWireGuardConfig(ids, out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	})
 }
 
 func saveWGHooks(ctx *Context, input map[string]any) (any, error) {
@@ -530,20 +543,32 @@ func saveWGHooks(ctx *Context, input map[string]any) (any, error) {
 		return nil, err
 	}
 
-	// Config is the source of truth; persist before touching the host.
-	cfg := loadWireGuardConfig(ctx.Store)
-	if cfg.Hooks[hostID] == nil {
-		cfg.Hooks[hostID] = map[string]WGHooks{}
-	}
-	cfg.Hooks[hostID][iface] = hooks
-	if cfg.Interfaces[hostID] != nil {
-		if desired, ok := cfg.Interfaces[hostID][iface]; ok {
-			desired.PostUp = hooks.PostUp
-			desired.PostDown = hooks.PostDown
-			cfg.Interfaces[hostID][iface] = desired
+	// Config is the source of truth; persist before touching the host. The
+	// read-modify-write runs under the store lock so concurrent hook saves for
+	// different interfaces do not drop each other.
+	ids := HostIDs(ctx.Store)
+	if err := ctx.Store.UpdateModuleConfig("wireguard", func(raw json.RawMessage) (json.RawMessage, error) {
+		cfg := parseWireGuardConfig(raw)
+		if cfg.Hooks[hostID] == nil {
+			cfg.Hooks[hostID] = map[string]WGHooks{}
 		}
-	}
-	if err := saveWireGuardConfig(ctx.Store, cfg); err != nil {
+		cfg.Hooks[hostID][iface] = hooks
+		if cfg.Interfaces[hostID] != nil {
+			if desired, ok := cfg.Interfaces[hostID][iface]; ok {
+				desired.PostUp = hooks.PostUp
+				desired.PostDown = hooks.PostDown
+				cfg.Interfaces[hostID][iface] = desired
+			}
+		}
+		out, err := json.Marshal(cfg)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateWireGuardConfig(ids, out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}); err != nil {
 		return nil, err
 	}
 
