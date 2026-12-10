@@ -117,13 +117,27 @@ document.addEventListener("click", async (event) => {
       const ok = await confirmModal({
         title: "Delete SSH key",
         message: `Delete <strong>${esc(name || "this key")}</strong>?`,
-        detail: `${usage}The controller will refuse if this is a host's only credential. Deleting a key does not remove it from hosts' authorized_keys files.`,
+        detail: `${usage}The controller will refuse if this is a host's only credential. It revokes the key from hosts that reference it first, and blocks deletion if that fails.`,
         confirmLabel: "Delete key",
         requireText: name,
       });
       if (!ok) return;
-      await api(`/api/keys/${id}`, { method: "DELETE" });
-      toast("Key deleted");
+      try {
+        await api(`/api/keys/${id}`, { method: "DELETE" });
+        toast("Key deleted");
+      } catch (err) {
+        if (err.status !== 502) throw err;
+        const force = await confirmModal({
+          title: "Could not revoke key",
+          message: esc(err.message),
+          detail: "The key is still stored. Delete it anyway? Hosts that could not be reached may keep authorizing it.",
+          confirmLabel: "Delete anyway",
+          requireText: name,
+        });
+        if (!force) return;
+        await api(`/api/keys/${id}?force=1`, { method: "DELETE" });
+        toast("Key deleted without revocation", "error");
+      }
       await loadAll();
     } else if (action === "copy-value") {
       const ok = await copyText(button.dataset.value || "");

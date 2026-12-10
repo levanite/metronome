@@ -428,7 +428,10 @@ func (s *Server) setCredentials(r *http.Request) (int, any, error) {
 }
 
 func (s *Server) rotateKey(r *http.Request) (int, any, error) {
-	host, ok := s.opts.Store.GetHost(r.PathValue("id"))
+	hostID := r.PathValue("id")
+	unlock := s.hostLocks.lock(hostID)
+	defer unlock()
+	host, ok := s.opts.Store.GetHost(hostID)
 	if !ok {
 		return 0, nil, apperr.New(404, "host not found")
 	}
@@ -529,8 +532,17 @@ func (s *Server) rotateKey(r *http.Request) (int, any, error) {
 
 	keyID := newKey.ID
 	authMethod := "key"
-	if _, _, err := s.opts.Store.UpdateHost(host.ID, store.HostPatch{KeyID: &keyID, AuthMethod: &authMethod}); err != nil {
+	if _, found, err := s.opts.Store.UpdateHost(host.ID, store.HostPatch{KeyID: &keyID, AuthMethod: &authMethod}); err != nil || !found {
+		// Restore the old key before removing the new one so a failed update does
+		// not leave the host with no working credential.
+		if oldKey != nil {
+			_ = remote.AuthKeyAdd(newKeyTarget, oldKey.PublicKey)
+		}
+		_ = remote.AuthKeyRemove(newKeyTarget, newPublic)
 		_, _ = s.opts.Store.DeleteKey(newKey.ID)
+		if !found {
+			return 0, nil, apperr.New(409, "host was removed during key rotation")
+		}
 		return 0, nil, err
 	}
 
@@ -555,6 +567,13 @@ func (s *Server) rotateKey(r *http.Request) (int, any, error) {
 
 // uniqueKeyName returns base if it is free (ignoring excludeID), else base-2, ...
 func uniqueKeyName(st *store.Store, base, excludeID string) string {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		base = "key"
+	}
+	if len(base) > 100 {
+		base = base[:100]
+	}
 	taken := map[string]bool{}
 	for _, k := range st.ListKeys() {
 		if k.ID == excludeID {
@@ -566,7 +585,12 @@ func uniqueKeyName(st *store.Store, base, excludeID string) string {
 		return base
 	}
 	for i := 2; ; i++ {
-		candidate := fmt.Sprintf("%s-%d", base, i)
+		suffix := fmt.Sprintf("-%d", i)
+		prefix := base
+		if len(prefix)+len(suffix) > 100 {
+			prefix = prefix[:100-len(suffix)]
+		}
+		candidate := prefix + suffix
 		if !taken[candidate] {
 			return candidate
 		}
@@ -678,11 +702,32 @@ func (s *Server) deleteKey(r *http.Request) (int, any, error) {
 		_ = s.opts.Store.Audit("key.delete_blocked", key.Name, strings.Join(blocked, ","), "system")
 		return 0, nil, apperr.New(409, "cannot delete key %q: it is the only credential for %s; set an SSH password or assign a different key first", key.Name, strings.Join(blocked, ", "))
 	}
+
+	force := r.URL.Query().Get("force") == "1"
+	revoked := []string{}
+	if !force {
+		for _, host := range s.opts.Store.ListHosts() {
+			if host.KeyID != key.ID {
+				continue
+			}
+			privateKey, err := s.opts.Vault.Decrypt(key.PrivateKeyEnc)
+			if err != nil {
+				return 0, nil, apperr.New(500, "cannot decrypt key %q for revocation", key.Name)
+			}
+			target := remote.Target{Address: host.Address, Port: host.Port, Username: host.Username, PrivateKey: privateKey}
+			if err := remote.AuthKeyRemove(target, key.PublicKey); err != nil {
+				return 0, nil, apperr.New(502, "could not revoke key from %s: %v (retry with force=1 to delete anyway)", host.Name, err)
+			}
+			revoked = append(revoked, host.Name)
+		}
+		sort.Strings(revoked)
+	}
+
 	if _, err := s.opts.Store.DeleteKey(key.ID); err != nil {
 		return 0, nil, err
 	}
-	_ = s.opts.Store.Audit("key.deleted", key.Name, "", "system")
-	return http.StatusOK, map[string]any{"ok": true}, nil
+	_ = s.opts.Store.Audit("key.deleted", key.Name, strings.Join(revoked, ","), "system")
+	return http.StatusOK, map[string]any{"ok": true, "revoked": revoked}, nil
 }
 
 // --- modules -------------------------------------------------------------

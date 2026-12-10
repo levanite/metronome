@@ -12,6 +12,7 @@ import (
 	"homelab/internal/apperr"
 	"homelab/internal/modules"
 	"homelab/internal/store"
+	"homelab/internal/vault"
 )
 
 func TestPutConfigValidatesModuleSettings(t *testing.T) {
@@ -121,7 +122,7 @@ func TestDeleteKeyBlocksOnlyCredential(t *testing.T) {
 	}
 }
 
-func TestDeleteKeyAllowedWhenPasswordFallbackExists(t *testing.T) {
+func TestDeleteKeyForceAllowsPasswordFallbackExists(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -140,10 +141,10 @@ func TestDeleteKeyAllowedWhenPasswordFallbackExists(t *testing.T) {
 	}
 
 	s := &Server{opts: Options{Store: st}}
-	req := httptest.NewRequest(http.MethodDelete, "/api/keys/"+key.ID, nil)
+	req := httptest.NewRequest(http.MethodDelete, "/api/keys/"+key.ID+"?force=1", nil)
 	req.SetPathValue("id", key.ID)
 	if _, _, err := s.deleteKey(req); err != nil {
-		t.Fatalf("delete should be allowed with a password fallback: %v", err)
+		t.Fatalf("forced delete should be allowed with a password fallback: %v", err)
 	}
 	if _, ok := st.GetKey(key.ID); ok {
 		t.Fatal("key was not deleted")
@@ -151,6 +152,59 @@ func TestDeleteKeyAllowedWhenPasswordFallbackExists(t *testing.T) {
 	got, ok := st.GetHost(host.ID)
 	if !ok || got.KeyID != "" {
 		t.Fatal("host key reference was not cleared")
+	}
+}
+
+func TestDeleteKeyBlocksWhenRevocationFails(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(st, "test-passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := v.Encrypt("dummy-private-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := st.CreateKey(store.KeyRecord{Name: "offline", Type: "ed25519", PublicKey: "ssh-ed25519 AAAA", PrivateKeyEnc: enc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateHost(store.Host{Name: "offline", Address: "127.0.0.1", Port: 1, Username: "root", AuthMethod: "key", KeyID: key.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, err := v.Encrypt("fallback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetCredentials(host.ID, &password, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{opts: Options{Store: st, Vault: v}}
+	req := httptest.NewRequest(http.MethodDelete, "/api/keys/"+key.ID, nil)
+	req.SetPathValue("id", key.ID)
+	_, _, err = s.deleteKey(req)
+	if err == nil {
+		t.Fatal("expected revocation failure to block deletion")
+	}
+	if apiErr, ok := err.(*apperr.Error); !ok || apiErr.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %#v", err)
+	}
+	if _, ok := st.GetKey(key.ID); !ok {
+		t.Fatal("key was deleted after a failed revocation")
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/api/keys/"+key.ID+"?force=1", nil)
+	req.SetPathValue("id", key.ID)
+	if _, _, err := s.deleteKey(req); err != nil {
+		t.Fatalf("forced delete failed: %v", err)
+	}
+	if _, ok := st.GetKey(key.ID); ok {
+		t.Fatal("forced delete kept the key")
 	}
 }
 
