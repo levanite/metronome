@@ -514,7 +514,7 @@ func saveKernelHostValues(st *store.Store, hostID string, values map[string]stri
 	return saveKernelConfig(st, kc)
 }
 
-func validateKernelConfig(_ *store.Store, raw json.RawMessage) error {
+func validateKernelConfig(hostIDs map[string]bool, raw json.RawMessage) error {
 	var cfg kernelConfig
 	if err := decodeConfig(raw, &cfg); err != nil {
 		return apperr.New(400, "kernel: %v", err)
@@ -532,6 +532,9 @@ func validateKernelConfig(_ *store.Store, raw json.RawMessage) error {
 	for hostID, values := range cfg.Hosts {
 		if hostID == "" {
 			return apperr.New(400, "kernel: host id is required")
+		}
+		if !hostIDs[hostID] {
+			return apperr.New(400, "kernel: unknown host id %q", hostID)
 		}
 		for key, value := range values {
 			if err := validateSysctl(key, value); err != nil {

@@ -28,8 +28,15 @@ Every state write advances the revision. The mode is recorded in
 `maintenance.flag` next to these files so a restart stays paused.
 
 Adding or rotating key material is not possible from the config editor; it still
-happens on the Secrets page. Removing a host or key from `state.json` leaves its
-encrypted material in `vault.json`, which is harmless and allows the record to be
-re-added by ID.
+happens on the Secrets page. Removing a host or key from the document also prunes
+its encrypted material from `vault.json` and its entry in `runtime.json`.
+
+Module config is validated against the hosts in the document: `kernel.hosts`,
+`wireguard.hooks`, `wireguard.interfaces`, and managed peer references must point
+at host IDs that exist. Deleting a host also removes its module config entries.
+
+Only one process may open a data directory. The store takes an advisory lock on
+`state.lock` beside `state.json`, so a second instance sharing the volume fails to
+start instead of overwriting the first.
 
 Exports read `state.json` and `vault.json`; runtime state is excluded.

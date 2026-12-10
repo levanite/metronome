@@ -65,6 +65,9 @@ func TestPersistAcrossReopen(t *testing.T) {
 		}
 	}
 
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
 	reopened, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -184,6 +187,82 @@ func TestApplyDocumentRevisionAndValidation(t *testing.T) {
 	}
 	if _, err := st.ApplyDocument(bad); err == nil {
 		t.Fatal("expected schemaVersion to be rejected")
+	}
+}
+
+func TestApplyDocumentPrunesOrphans(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := st.CreateKey(store.KeyRecord{
+		Name: "k1", Type: "ed25519", PublicKey: "pub", PrivateKeyEnc: "v1:key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateHost(store.Host{
+		Name: "a", Address: "1.2.3.4", Username: "root", KeyID: key.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssh := "v1:ssh"
+	if _, err := st.SetCredentials(host.ID, &ssh, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RecordStatus(host.ID, "up", 5, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	doc := parseDoc(t, st.Document())
+	doc.Hosts = []map[string]any{}
+	doc.Keys = []map[string]any{}
+	body, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ApplyDocument(body); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.GetHost(host.ID); ok {
+		t.Fatal("host not removed")
+	}
+	if _, ok := st.GetKey(key.ID); ok {
+		t.Fatal("key not removed")
+	}
+	if _, ok := st.GetCredentials(host.ID); ok {
+		t.Fatal("credentials not pruned")
+	}
+
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if body := readFile(t, filepath.Join(dir, "vault.json")); strings.Contains(body, "v1:key") || strings.Contains(body, "v1:ssh") {
+		t.Fatalf("vault retains orphaned secrets: %s", body)
+	}
+	if body := readFile(t, filepath.Join(dir, "runtime.json")); strings.Contains(body, host.ID) {
+		t.Fatalf("runtime retains removed host: %s", body)
+	}
+}
+
+func TestOpenLocksDataDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Open(path); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Fatalf("second open error = %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if second, err := store.Open(path); err != nil {
+		t.Fatalf("reopen after close failed: %v", err)
+	} else {
+		_ = second.Close()
 	}
 }
 

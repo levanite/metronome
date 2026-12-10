@@ -177,6 +177,8 @@ type Store struct {
 	runtimePath string
 	auditPath   string
 	txnPath     string
+	lockPath    string
+	lock        *os.File
 	state       diskState
 	vault       vaultState
 	runtime     runtimeState
@@ -195,6 +197,7 @@ func Open(path string) (*Store, error) {
 		runtimePath: filepath.Join(dir, "runtime.json"),
 		auditPath:   filepath.Join(dir, "audit.log"),
 		txnPath:     filepath.Join(dir, "state.txn.json"),
+		lockPath:    filepath.Join(dir, "state.lock"),
 		state: diskState{
 			SchemaVersion: StateVersion,
 			Hosts:         []hostRecord{},
@@ -208,6 +211,29 @@ func Open(path string) (*Store, error) {
 		},
 		runtime: runtimeState{Version: RuntimeVersion, Hosts: map[string]HostRuntime{}},
 	}
+
+	// One process per data directory: two instances sharing a volume would
+	// overwrite each other's state and vault.
+	lock, err := os.OpenFile(s.lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	locked, err := tryLock(lock)
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	if !locked {
+		_ = lock.Close()
+		return nil, fmt.Errorf("%s is in use by another instance", s.lockPath)
+	}
+	s.lock = lock
+	ok := false
+	defer func() {
+		if !ok {
+			s.releaseLock()
+		}
+	}()
 
 	if err := s.recoverTxn(); err != nil {
 		return nil, err
@@ -284,7 +310,24 @@ func Open(path string) (*Store, error) {
 	if audit, err := os.ReadFile(s.auditPath); err == nil {
 		s.auditSeq = strings.Count(string(audit), "\n")
 	}
+	ok = true
 	return s, nil
+}
+
+// Close releases the data-directory lock. The in-memory state is already
+// persisted; closing only allows another process to open the directory.
+func (s *Store) Close() error {
+	return s.releaseLock()
+}
+
+func (s *Store) releaseLock() error {
+	if s.lock == nil {
+		return nil
+	}
+	unlockFile(s.lock)
+	err := s.lock.Close()
+	s.lock = nil
+	return err
 }
 
 func (s *Store) normalizeLocked() {
@@ -477,8 +520,8 @@ func (s *Store) Document() json.RawMessage {
 }
 
 // ApplyDocument replaces the declarative state with a validated document. The
-// submitted revision must match the current one. Vault and runtime files are
-// left untouched; orphaned secrets are ignored.
+// submitted revision must match the current one. Secrets and runtime entries for
+// hosts or keys that are no longer in the document are pruned.
 func (s *Store) ApplyDocument(raw json.RawMessage) (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -554,17 +597,67 @@ func (s *Store) ApplyDocument(raw json.RawMessage) (json.RawMessage, error) {
 	}
 
 	old := s.state
+	oldVault := s.vault
+	oldRuntime := s.runtime
 	s.state = doc
+	s.pruneOrphansLocked()
 	if err := s.validateLocked(); err != nil {
 		s.state = old
+		s.vault = oldVault
+		s.runtime = oldRuntime
 		return nil, err
 	}
-	if err := s.saveStateLocked(); err != nil {
+	if err := s.saveStateAndVaultLocked(); err != nil {
 		s.state = old
+		s.vault = oldVault
+		s.runtime = oldRuntime
+		return nil, err
+	}
+	// Runtime state for removed hosts is harmless to leave on disk, but pruning
+	// it keeps runtime.json from growing forever.
+	if err := s.saveRuntimeLocked(); err != nil {
 		return nil, err
 	}
 	data, _ := json.MarshalIndent(s.state, "", "  ")
 	return data, nil
+}
+
+// pruneOrphansLocked drops vault entries and runtime status for hosts or keys
+// that are no longer in the document. It assumes s.state is already the new
+// document.
+func (s *Store) pruneOrphansLocked() {
+	hostIDs := make(map[string]bool, len(s.state.Hosts))
+	for _, h := range s.state.Hosts {
+		hostIDs[h.ID] = true
+	}
+	keyIDs := make(map[string]bool, len(s.state.Keys))
+	for _, k := range s.state.Keys {
+		keyIDs[k.ID] = true
+	}
+
+	vault := s.vault
+	vault.Keys = make(map[string]string, len(s.vault.Keys))
+	for id, enc := range s.vault.Keys {
+		if keyIDs[id] {
+			vault.Keys[id] = enc
+		}
+	}
+	vault.Credentials = make(map[string]HostCredentials, len(s.vault.Credentials))
+	for id, creds := range s.vault.Credentials {
+		if hostIDs[id] {
+			vault.Credentials[id] = creds
+		}
+	}
+	s.vault = vault
+
+	runtime := s.runtime
+	runtime.Hosts = make(map[string]HostRuntime, len(s.runtime.Hosts))
+	for id, rt := range s.runtime.Hosts {
+		if hostIDs[id] {
+			runtime.Hosts[id] = rt
+		}
+	}
+	s.runtime = runtime
 }
 
 // --- vault ----------------------------------------------------------------
