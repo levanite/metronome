@@ -1,5 +1,5 @@
 import { modState, modUi } from "../state.js";
-import { esc, short, timeAgo } from "../util.js";
+import { esc, short, timeAgo, copyButton } from "../util.js";
 import { section, panel, panelEmpty, splitSide } from "../layout.js";
 
 function viewWireGuard(mod) {
@@ -10,11 +10,12 @@ function viewWireGuard(mod) {
     action: `<button class="btn primary" data-action="module-run" data-module="wireguard" data-module-action="discover" ${ms.loading ? "disabled" : ""}>${ms.loading ? "Discovering..." : "Re-discover"}</button>`,
   });
 
-  if (ms.loading) {
+  if (ms.loading && !ms.data) {
     body += `<div class="card"><p class="muted">Discovering WireGuard state over SSH...</p></div>`;
-  } else if (ms.error) {
+  } else if (ms.error && !ms.data) {
     body += `<div class="card"><div class="warnbox">${esc(ms.error)}</div></div>`;
   } else if (ms.data) {
+    if (ms.error) body += section("Last action", `<div class="warnbox">${esc(ms.error)}</div>`);
     body += wireGuardBody(ms.data);
   } else {
     body += `<div class="card"><p class="empty">No discovery data yet.</p></div>`;
@@ -164,55 +165,115 @@ function wgPanel(topo, hosts) {
     return panelEmpty("Select a node.");
   }
 
-  const close = `<div class="panel-head">
-    <span class="tag">${node.external ? "external peer" : "managed"}</span>
-    <button class="btn xs ghost" data-action="wg-clear">Close</button>
-  </div>`;
-
   if (node.external) {
     const linked = (topo.links || [])
       .filter((l) => l.from === node.id || l.to === node.id)
       .map((l) => nodes.find((n) => n.id === (l.from === node.id ? l.to : l.from)))
       .filter(Boolean)
       .map((n) => n.label || n.hostName || n.id);
-    return panel(`${close}
-      <div class="panel-title">${esc(node.label || "external peer")}</div>
-      <div class="kv"><span>Allowed IPs</span><span class="mono">${esc(node.allowedIPs || "-")}</span></div>
-      <div class="kv"><span>Endpoint</span><span class="mono">${esc(node.endpoint || "-")}</span></div>
-      <div class="kv"><span>Handshake</span><span>${esc(node.latestHandshake || "-")}</span></div>
-      <div class="kv"><span>Transfer</span><span>${esc(node.transfer || "-")}</span></div>
-      <div class="kv"><span>Connected to</span><span>${linked.length ? linked.map(esc).join(", ") : "-"}</span></div>
-      <div class="kv"><span>Public key</span></div>
-      <code class="wg-key">${esc(node.publicKey || "-")}</code>
-    `);
+    const connection = [
+      wgField("Allowed IPs", node.allowedIPs),
+      wgField("Endpoint", node.endpoint),
+      wgField("Handshake", node.latestHandshake, false),
+      wgField("Transfer", node.transfer, false),
+      wgField("Connected to", linked.length ? linked.join(", ") : "none", false),
+    ].join("");
+    return panel(`${wgPanelHead("external peer")}
+      <div class="panel-title wg-node-title">${esc(node.label || "external peer")}</div>
+      <div class="wg-node-sub">Unmanaged peer</div>
+      ${wgSection("Connection", connection)}
+      ${wgKeySection(node.publicKey)}`);
   }
 
   const host = hosts.find((h) => h.hostId === node.hostId);
   const ifc = host && (host.interfaces || []).find((i) => i.name === node.interface);
   const peers = (ifc && ifc.peers) || [];
+  const localIPs = (node.localIPs && node.localIPs.length) ? node.localIPs.join(", ") : node.address;
+  const primary = wgNodeAddress(node);
+
+  const addresses = [
+    wgField("Management", node.managementAddress),
+    wgField("WireGuard", (node.wgAddresses || []).join(", ")),
+    wgField("Local IP", localIPs),
+  ].join("");
+
+  const iface = [
+    wgField("Name", node.interface),
+    wgField("Listen port", ifc ? String(ifc.listenPort) : ""),
+    wgUnitField(ifc),
+  ].join("");
+
   const peerRows = peers.length
     ? peers.map((p) => `<div class="wg-peer">
-        <div class="mono">${esc(p.allowedIPs || "-")}</div>
-        <div class="muted small mono">${esc(p.endpoint || "no endpoint")}</div>
-        <div class="muted small">${esc(p.latestHandshake || "no handshake")}${p.transfer ? ` - ${esc(p.transfer)}` : ""}</div>
+        <div class="wg-peer-ip mono">${esc(p.allowedIPs || "-")}</div>
+        <div class="wg-peer-meta">
+          <span class="mono">${esc(p.endpoint || "no endpoint")}</span>
+          <span>${esc(p.latestHandshake || "no handshake")}${p.transfer ? ` · ${esc(p.transfer)}` : ""}</span>
+        </div>
       </div>`).join("")
-    : `<p class="empty">No peers.</p>`;
+    : `<p class="empty small">No peers.</p>`;
 
-  return panel(`${close}
-    <div class="panel-title">${esc(node.hostName || node.label)}</div>
-    <div class="kv"><span>Local IP</span><span class="mono">${esc(((node.localIPs && node.localIPs.length) ? node.localIPs.join(", ") : node.address) || "-")}</span></div>
-    <div class="kv"><span>Management</span><span class="mono">${esc(node.managementAddress || "-")}</span></div>
-    <div class="kv"><span>Interface</span><span class="mono">${esc(node.interface || "-")}</span></div>
-    <div class="kv"><span>WG addresses</span><span class="mono">${esc((node.wgAddresses || []).join(", ") || "-")}</span></div>
-    <div class="kv"><span>Listen port</span><span class="mono">${ifc ? esc(ifc.listenPort) : "-"}</span></div>
-    <div class="kv"><span>Unit</span><span>${ifc ? esc((ifc.unitActive || "-") + " / " + (ifc.unitEnabled || "-")) : "-"}</span></div>
-    <div class="kv"><span>Public key</span></div>
-    <code class="wg-key">${esc(node.publicKey || "-")}</code>
+  return panel(`${wgPanelHead("managed")}
+    <div class="panel-title wg-node-title">${esc(node.hostName || node.label)}</div>
+    <div class="wg-node-sub mono">${esc(primary)}</div>
+    ${wgSection("Addresses", addresses)}
+    ${wgSection("Interface", iface)}
+    ${wgKeySection(node.publicKey)}
     ${wgKeySource(ifc)}
     ${wgHooksBlock(node, ifc)}
-    <div class="wg-panel-sub">Peers (${peers.length})</div>
-    <div class="wg-peers">${peerRows}</div>
-  `);
+    ${wgSection(`Peers (${peers.length})`, `<div class="wg-peers">${peerRows}</div>`)}`);
+}
+
+function wgPanelHead(tag) {
+  return `<div class="panel-head wg-panel-head">
+    <span class="tag">${esc(tag)}</span>
+    <button class="btn xs ghost" data-action="wg-clear">Close</button>
+  </div>`;
+}
+
+function wgField(label, value, mono = true) {
+  if (value === undefined || value === null || value === "") return "";
+  return `<div class="wg-field">
+    <span class="wg-field-k">${esc(label)}</span>
+    <span class="wg-field-v${mono ? " mono" : ""}">${esc(value)}</span>
+  </div>`;
+}
+
+function wgFieldHtml(label, html) {
+  return `<div class="wg-field">
+    <span class="wg-field-k">${esc(label)}</span>
+    <span class="wg-field-v">${html}</span>
+  </div>`;
+}
+
+function wgSection(title, body, extra = "") {
+  if (!body && !extra) return "";
+  return `<section class="wg-sec">
+    <div class="wg-sec-head">
+      <div class="wg-sec-title">${esc(title)}</div>
+      ${extra}
+    </div>
+    ${body}
+  </section>`;
+}
+
+function wgUnitField(ifc) {
+  if (!ifc) return "";
+  const active = String(ifc.unitActive || "unknown");
+  const dot = active === "active" ? "up" : active === "failed" ? "down" : "unknown";
+  const enabled = ifc.unitEnabled || "unknown";
+  return `<div class="wg-field">
+    <span class="wg-field-k">Unit</span>
+    <span class="wg-field-v"><span class="dot ${dot}"></span>${esc(active)} <span class="muted">· ${esc(enabled)}</span></span>
+  </div>`;
+}
+
+function wgKeySection(key) {
+  if (!key) return "";
+  return wgSection("Public key", `<div class="wg-key-row">
+      <code class="wg-key">${esc(key)}</code>
+      ${copyButton(key)}
+    </div>`);
 }
 
 function wgHooksBlock(node, ifc) {
@@ -220,43 +281,62 @@ function wgHooksBlock(node, ifc) {
   const isKeyHook = (l) => /\bwg\s+set\s+\S+\s+private-key\s+/.test(l);
   const postUp = ((ifc && ifc.postUp) || []).filter((l) => !isKeyHook(l));
   const postDown = (ifc && ifc.postDown) || [];
+  const draft = ui.hookDraft || { postUp, postDown };
 
   if (ui.editingHooks) {
-    return `<div class="wg-panel-sub">PostUp / PostDown</div>
-      <form class="wg-hooks-form" data-host-id="${esc(node.hostId)}" data-interface="${esc(node.interface)}">
-        <label class="wg-hook-label">PostUp (one command per line)
-          <textarea name="postUp" spellcheck="false">${esc(postUp.join("\n"))}</textarea>
-        </label>
-        <label class="wg-hook-label">PostDown (one command per line)
-          <textarea name="postDown" spellcheck="false">${esc(postDown.join("\n"))}</textarea>
-        </label>
-        <div class="form-actions action-row">
-          <button class="btn primary" type="submit">Save hooks</button>
-          <button class="btn ghost" type="button" data-action="wg-cancel-hooks">Cancel</button>
-        </div>
-        <p class="hint">Written to <span class="mono">/etc/wireguard/${esc(node.interface)}.conf</span> without restarting. Takes effect on the next interface restart. The private-key loader is shown separately and preserved on save.</p>
-      </form>`;
+    const keyNote = ifc && ifc.keyHook
+      ? `<p class="hint wg-note">Private-key loader kept on save: <span class="mono">${esc(ifc.keyHook)}</span></p>`
+      : "";
+    return wgSection("Hooks", `<form class="wg-hooks-form" data-host-id="${esc(node.hostId)}" data-interface="${esc(node.interface)}">
+      <p class="hint wg-note">One command per line. Lines are written to the interface config as-is.</p>
+      <label class="wg-hook-field">
+        <span class="wg-hook-field-head"><span>PostUp</span><span class="muted small" data-hook-count="postUp">${wgHookLineCount(draft.postUp)}</span></span>
+        <textarea name="postUp" rows="3" spellcheck="false" placeholder="iptables -A FORWARD -i %i -j ACCEPT">${esc(draft.postUp.join("\n"))}</textarea>
+      </label>
+      <label class="wg-hook-field">
+        <span class="wg-hook-field-head"><span>PostDown</span><span class="muted small" data-hook-count="postDown">${wgHookLineCount(draft.postDown)}</span></span>
+        <textarea name="postDown" rows="3" spellcheck="false" placeholder="iptables -D FORWARD -i %i -j ACCEPT">${esc(draft.postDown.join("\n"))}</textarea>
+      </label>
+      <div class="form-actions action-row">
+        <button class="btn primary" type="submit">Save hooks</button>
+        <button class="btn ghost" type="button" data-action="wg-cancel-hooks">Cancel</button>
+      </div>
+      ${keyNote}
+      <p class="hint wg-note">Writes to <span class="mono">/etc/wireguard/${esc(node.interface)}.conf</span> without restarting. Takes effect on the next interface restart.</p>
+    </form>`);
   }
 
-  const line = (label, lines) => `<div class="kv"><span>${label}</span><span class="mono small">${lines.length ? esc(lines.join(" ; ")) : "-"}</span></div>`;
-  return `<div class="wg-panel-sub">PostUp / PostDown</div>
-    ${line("PostUp", postUp)}
-    ${line("PostDown", postDown)}
-    <button class="btn xs" data-action="wg-edit-hooks">Edit hooks</button>`;
+  const body = `<div class="wg-hook-view">
+    <div class="wg-hook-row"><span class="wg-field-k">PostUp</span>${wgHookLines(postUp)}</div>
+    <div class="wg-hook-row"><span class="wg-field-k">PostDown</span>${wgHookLines(postDown)}</div>
+  </div>`;
+  return wgSection("Hooks", body, `<button class="btn xs" data-action="wg-edit-hooks">Edit</button>`);
+}
+
+function wgHookLineCount(lines) {
+  const n = lines.length;
+  return `${n} line${n === 1 ? "" : "s"}`;
+}
+
+function wgHookLines(lines) {
+  if (!lines.length) return `<span class="muted small">None</span>`;
+  return `<div class="wg-hook-lines">${lines.map((l) => `<code>${esc(l)}</code>`).join("")}</div>`;
+}
+
+function wgKeyStatus(kf) {
+  if (kf.error) return `<span class="wg-badge bad plain">${esc(kf.error)}</span>`;
+  if (!kf.exists) return `<span class="wg-badge bad">missing</span>`;
+  if (kf.rootOnly) return `<span class="wg-badge good">root-only · mode ${esc(kf.mode || "?")}</span>`;
+  return `<span class="wg-badge bad">readable beyond root · mode ${esc(kf.mode || "?")} · uid ${esc(kf.uid)}</span>`;
 }
 
 function wgKeySource(ifc) {
   if (!ifc || !ifc.keyHook) return "";
   const kf = ifc.keyFile || {};
-  let status;
-  if (kf.error) status = `<span class="bad">${esc(kf.error)}</span>`;
-  else if (!kf.exists) status = `<span class="bad">missing</span>`;
-  else if (kf.rootOnly) status = `<span class="muted">root-only (mode ${esc(kf.mode || "?")})</span>`;
-  else status = `<span class="bad">readable beyond root (mode ${esc(kf.mode || "?")}, uid ${esc(kf.uid)})</span>`;
-  return `<div class="wg-panel-sub">Private key source</div>
-    <div class="kv"><span>File</span><span class="mono small">${esc(kf.path || "-")}</span></div>
-    <div class="kv"><span>Access</span><span>${status}</span></div>
-    <p class="hint">Loaded by <span class="mono">${esc(ifc.keyHook)}</span>. Only file metadata is checked; the key is never read.</p>`;
+  const body = `${wgField("File", kf.path || "-")}
+    ${wgFieldHtml("Access", wgKeyStatus(kf))}
+    <p class="hint wg-note">Loaded by <span class="mono">${esc(ifc.keyHook)}</span>. Only file metadata is checked; the key is never read.</p>`;
+  return wgSection("Private key source", body);
 }
 
 export { viewWireGuard };
