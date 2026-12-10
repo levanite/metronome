@@ -374,7 +374,7 @@ type wgDesiredPeer struct {
 	PersistentKeepalive int      `json:"persistentKeepalive,omitempty"`
 }
 
-func validateWireGuardConfig(_ *store.Store, raw json.RawMessage) error {
+func validateWireGuardConfig(hostIDs map[string]bool, raw json.RawMessage) error {
 	var cfg wireguardConfig
 	if err := decodeConfig(raw, &cfg); err != nil {
 		return apperr.New(400, "wireguard: %v", err)
@@ -382,6 +382,9 @@ func validateWireGuardConfig(_ *store.Store, raw json.RawMessage) error {
 	for hostID, ifaces := range cfg.Hooks {
 		if hostID == "" {
 			return apperr.New(400, "wireguard: hook host id is required")
+		}
+		if !hostIDs[hostID] {
+			return apperr.New(400, "wireguard: unknown host id %q", hostID)
 		}
 		for iface, hooks := range ifaces {
 			if !wgIfaceRe.MatchString(iface) {
@@ -398,6 +401,9 @@ func validateWireGuardConfig(_ *store.Store, raw json.RawMessage) error {
 	for hostID, ifaces := range cfg.Interfaces {
 		if hostID == "" {
 			return apperr.New(400, "wireguard: interface host id is required")
+		}
+		if !hostIDs[hostID] {
+			return apperr.New(400, "wireguard: unknown host id %q", hostID)
 		}
 		for iface, i := range ifaces {
 			prefix := fmt.Sprintf("wireguard interface %s/%s", hostID, iface)
@@ -427,6 +433,9 @@ func validateWireGuardConfig(_ *store.Store, raw json.RawMessage) error {
 			for _, peer := range i.Peers {
 				if !wgPubKeyRe.MatchString(peer.PublicKey) {
 					return apperr.New(400, "%s: invalid peer publicKey", prefix)
+				}
+				if peer.HostID != "" && !hostIDs[peer.HostID] {
+					return apperr.New(400, "%s: unknown peer host id %q", prefix, peer.HostID)
 				}
 				if peer.Interface != "" && !wgIfaceRe.MatchString(peer.Interface) {
 					return apperr.New(400, "%s: invalid peer interface", prefix)
@@ -480,7 +489,7 @@ func saveWireGuardConfig(st *store.Store, cfg wireguardConfig) error {
 	if err != nil {
 		return err
 	}
-	if err := validateWireGuardConfig(st, raw); err != nil {
+	if err := validateWireGuardConfig(HostIDs(st), raw); err != nil {
 		return err
 	}
 	all := st.ModuleConfig()

@@ -315,8 +315,37 @@ func (s *Server) deleteHost(r *http.Request) (int, any, error) {
 	if _, err := s.opts.Store.DeleteHost(host.ID); err != nil {
 		return 0, nil, err
 	}
+	s.pruneModuleHostRefs()
 	_ = s.opts.Store.Audit("host.deleted", host.Name, "", "system")
 	return http.StatusOK, map[string]any{"ok": true}, nil
+}
+
+// pruneModuleHostRefs drops module config entries that point at hosts which no
+// longer exist. Each module's import remapper already knows how to do this, so
+// it is reused with an identity map of the remaining hosts.
+func (s *Server) pruneModuleHostRefs() {
+	known := modules.HostIDs(s.opts.Store)
+	ids := make(map[string]string, len(known))
+	for id := range known {
+		ids[id] = id
+	}
+	cfg := s.opts.Store.ModuleConfig()
+	changed := false
+	for name, raw := range cfg {
+		m, ok := s.opts.Registry.Get(name)
+		if !ok || m.RemapHostIDs == nil {
+			continue
+		}
+		remapped, err := m.RemapHostIDs(raw, ids)
+		if err != nil || string(remapped) == string(raw) {
+			continue
+		}
+		cfg[name] = remapped
+		changed = true
+	}
+	if changed {
+		_ = s.opts.Store.SetModuleConfig(cfg)
+	}
 }
 
 func (s *Server) checkHost(r *http.Request) (int, any, error) {
@@ -742,12 +771,18 @@ func (s *Server) putConfig(r *http.Request) (int, any, error) {
 	}
 
 	total := 0
+	hostIDs := make(map[string]bool, len(doc.Hosts))
+	for _, h := range doc.Hosts {
+		if id := strings.TrimSpace(h.ID); id != "" {
+			hostIDs[id] = true
+		}
+	}
 	for name, raw := range doc.Config {
 		if !json.Valid(raw) {
 			return 0, nil, apperr.New(400, "config %q is not valid JSON", name)
 		}
 		if m, ok := s.opts.Registry.Get(name); ok && m.ValidateConfig != nil {
-			if err := m.ValidateConfig(s.opts.Store, raw); err != nil {
+			if err := m.ValidateConfig(hostIDs, raw); err != nil {
 				return 0, nil, err
 			}
 		}

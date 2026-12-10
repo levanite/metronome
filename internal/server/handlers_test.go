@@ -55,6 +55,69 @@ func TestPutConfigValidatesModuleSettings(t *testing.T) {
 	}
 }
 
+func TestPutConfigValidatesHostReferences(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Revision int `json:"revision"`
+	}
+	if err := json.Unmarshal(st.Document(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
+	s.maintenance.Store(true)
+
+	body := func(hosts, cfg string) string {
+		return fmt.Sprintf(`{"schemaVersion":2,"revision":%d,"hosts":%s,"keys":[],"config":%s}`, doc.Revision, hosts, cfg)
+	}
+	cfg := `{"kernel":{"hosts":{"h1":{"vm.swappiness":"10"}}}}`
+
+	req := httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(body(`[]`, cfg)))
+	if _, _, err := s.putConfig(req); err == nil {
+		t.Fatal("expected unknown host reference to be rejected")
+	}
+
+	hosts := `[{"id":"h1","name":"h1","address":"10.0.0.1","port":22,"username":"root","authMethod":"password"}]`
+	req = httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(body(hosts, cfg)))
+	if _, _, err := s.putConfig(req); err != nil {
+		t.Fatalf("host included in document should be accepted: %v", err)
+	}
+}
+
+func TestDeleteHostPrunesModuleConfig(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateHost(store.Host{Name: "a", Address: "1.2.3.4", Username: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernelCfg := fmt.Sprintf(`{"hosts":{%q:{"vm.swappiness":"10"}}}`, host.ID)
+	if err := st.SetModuleConfig(map[string]json.RawMessage{"kernel": json.RawMessage(kernelCfg)}); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
+	req := httptest.NewRequest(http.MethodDelete, "/api/hosts/"+host.ID, nil)
+	req.SetPathValue("id", host.ID)
+	if _, _, err := s.deleteHost(req); err != nil {
+		t.Fatal(err)
+	}
+
+	var cfg struct {
+		Hosts map[string]map[string]string `json:"hosts"`
+	}
+	if err := json.Unmarshal(st.ModuleConfig()["kernel"], &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Hosts[host.ID]; ok {
+		t.Fatal("module config still references deleted host")
+	}
+}
+
 func TestValidSSHInput(t *testing.T) {
 	for _, name := range []string{"root", "pi", "user-name", "user.name", "_svc"} {
 		if !validSSHUser(name) {

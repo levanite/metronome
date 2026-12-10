@@ -15,6 +15,7 @@ func TestWireGuardConfigPreservesInterfacesWhenHooksSaved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seedHost(t, st, "h1")
 	pub := strings.Repeat("A", 43) + "="
 	if err := saveWireGuardConfig(st, wireguardConfig{
 		Hooks: map[string]map[string]WGHooks{

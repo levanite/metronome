@@ -308,6 +308,7 @@ func TestWGHooksConfigPersistence(t *testing.T) {
 	if err := st.SetModuleConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
+	seedHost(t, st, "h1")
 
 	hooks := map[string]map[string]WGHooks{
 		"h1": {"wg0": {PostUp: []string{"a"}, PostDown: []string{"b"}}},
