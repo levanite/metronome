@@ -72,9 +72,10 @@ type WGInterface struct {
 	// key is never read or returned.
 	PostUp   []string `json:"postUp"`
 	PostDown []string `json:"postDown"`
-	// HasConfig is true when /etc/wireguard/<name>.conf exists. False means the
-	// interface is managed outside wg-quick (for example by NetworkManager).
-	HasConfig bool `json:"hasConfig"`
+	// ConfigFile is /etc/wireguard/<name>.conf when it exists. Empty means the
+	// interface runs without a wg-quick config (for example it is owned by
+	// NetworkManager), so its config and key are preserved.
+	ConfigFile string `json:"configFile,omitempty"`
 	// KeyHook is a PostUp line that loads the private key from a file, e.g.
 	// `wg set %i private-key /etc/wireguard/priv.key`. It is shown separately and
 	// preserved when other hooks are edited. KeyFile is stat metadata only.
@@ -114,8 +115,8 @@ type HostResult struct {
 	Interfaces  []WGInterface `json:"interfaces"`
 }
 
-// WGNode is a node in the topology graph: a managed interface or an unmanaged
-// (external) peer such as a phone or laptop.
+// WGNode is a node in the topology graph: an interface on a registered host or
+// an external peer such as a phone or laptop.
 type WGNode struct {
 	ID                string   `json:"id"`
 	HostID            string   `json:"hostId,omitempty"`
@@ -127,11 +128,14 @@ type WGNode struct {
 	ManagementAddress string   `json:"managementAddress,omitempty"`
 	WGAddresses       []string `json:"wgAddresses,omitempty"`
 	External          bool     `json:"external,omitempty"`
-	Label             string   `json:"label"`
-	Endpoint          string   `json:"endpoint,omitempty"`
-	AllowedIPs        string   `json:"allowedIPs,omitempty"`
-	LatestHandshake   string   `json:"latestHandshake,omitempty"`
-	Transfer          string   `json:"transfer,omitempty"`
+	// PartiallyManaged means the interface has no wg-quick config; the controller
+	// observes it but does not own its config or key.
+	PartiallyManaged bool   `json:"partiallyManaged,omitempty"`
+	Label            string `json:"label"`
+	Endpoint         string `json:"endpoint,omitempty"`
+	AllowedIPs       string `json:"allowedIPs,omitempty"`
+	LatestHandshake  string `json:"latestHandshake,omitempty"`
+	Transfer         string `json:"transfer,omitempty"`
 }
 
 // WGLink is an undirected link between two nodes.
@@ -303,7 +307,7 @@ func discoverHost(host store.Host, st *store.Store, v *vault.Vault) HostResult {
 			ifaces[i].Peers = []WGPeer{}
 		}
 		if h, ok := hooks[ifaces[i].Name]; ok {
-			ifaces[i].HasConfig = true
+			ifaces[i].ConfigFile = wgDir + "/" + ifaces[i].Name + ".conf"
 			ifaces[i].PostUp = h.PostUp
 			ifaces[i].PostDown = h.PostDown
 		}
@@ -390,14 +394,18 @@ func wgHasDesiredState(i wgDesiredInterface) bool {
 // wgDesiredInterface is the desired state for one interface. Private key
 // material is never stored, only the path to a key file.
 type wgDesiredInterface struct {
-	PublicKey          string          `json:"publicKey,omitempty"`
-	Addresses          []string        `json:"addresses,omitempty"`
-	ListenPort         int             `json:"listenPort,omitempty"`
-	PrivateKeyFile     string          `json:"privateKeyFile,omitempty"`
-	PreservePrivateKey bool            `json:"preservePrivateKey,omitempty"`
-	PostUp             []string        `json:"postUp,omitempty"`
-	PostDown           []string        `json:"postDown,omitempty"`
-	Peers              []wgDesiredPeer `json:"peers,omitempty"`
+	PublicKey          string   `json:"publicKey,omitempty"`
+	Addresses          []string `json:"addresses,omitempty"`
+	ListenPort         int      `json:"listenPort,omitempty"`
+	PrivateKeyFile     string   `json:"privateKeyFile,omitempty"`
+	PreservePrivateKey bool     `json:"preservePrivateKey,omitempty"`
+	PostUp             []string `json:"postUp,omitempty"`
+	PostDown           []string `json:"postDown,omitempty"`
+	// PartiallyManaged marks an interface the controller can observe and record
+	// but must not render or overwrite. It runs without a wg-quick config, so
+	// its config and key are owned elsewhere.
+	PartiallyManaged bool            `json:"partiallyManaged,omitempty"`
+	Peers            []wgDesiredPeer `json:"peers,omitempty"`
 }
 
 // wgDesiredPeer is one peer block. HostID/Interface are set for managed peers;
@@ -908,6 +916,7 @@ func InferTopology(hosts []HostResult) Topology {
 				ManagementAddress: h.Address,
 				WGAddresses:       wgAddrs,
 				Label:             label,
+				PartiallyManaged:  ifc.ConfigFile == "",
 			}
 			if _, exists := managed[node.ID]; !exists {
 				managed[node.ID] = node

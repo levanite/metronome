@@ -39,7 +39,7 @@ function wireGuardBody(data) {
         ${["auto", "star", "mesh", "hybrid"].map((v) => `<option value="${v}" ${override === v ? "selected" : ""}>${v}</option>`).join("")}
       </select>
     </label>
-    <div class="muted small wg-counts">${detected.managedNodes || 0} managed - ${detected.externalNodes || 0} external - ${detected.edges || 0} links</div>
+    <div class="muted small wg-counts">${detected.managedNodes || 0} registered - ${detected.externalNodes || 0} external - ${detected.edges || 0} links</div>
   </div>`;
 
   const map = asArray(detected.nodes).length
@@ -125,7 +125,7 @@ function wgGraph(topo, effective) {
     </svg>
     <div class="wg-legend">
       <span><i class="sw hub"></i>hub</span>
-      <span><i class="sw managed"></i>managed</span>
+      <span><i class="sw managed"></i>registered</span>
       <span><i class="sw ext"></i>external peer</span>
       <span><i class="sw ip"></i>linked by IP</span>
       <span class="muted">click a node for details</span>
@@ -248,7 +248,7 @@ function wgNodeList(topo) {
   const rows = nodes.map((n) => `<button class="pick-item wg-node-row" data-node="${esc(n.id)}">
       <span class="strong">${esc(n.label || n.hostName || n.id)}</span>
       <span class="muted small mono">${esc(wgNodeAddress(n) || "-")}</span>
-      ${n.external ? `<span class="tag">external</span>` : ""}
+      ${n.external ? `<span class="tag">external</span>` : n.partiallyManaged ? `<span class="tag">partially managed</span>` : ""}
     </button>`).join("");
   return panel(`<div class="panel-head"><div class="panel-title">Nodes</div><span class="muted small">${nodes.length}</span></div>
     <div class="pick wg-node-list">${rows}</div>${foot}`, "wg-nodes-panel");
@@ -280,7 +280,7 @@ function wgPanel(topo, hosts) {
     ].join("");
     return panel(`${wgPanelHead("external peer")}
       <div class="panel-title wg-node-title">${esc(node.label || "external peer")}</div>
-      <div class="wg-node-sub">Unmanaged peer</div>
+      <div class="wg-node-sub">External peer</div>
       ${wgSection("Connection", connection)}
       ${wgKeySection(node.publicKey)}`);
   }
@@ -313,9 +313,10 @@ function wgPanel(topo, hosts) {
       </div>`).join("")
     : `<p class="empty small">No peers.</p>`;
 
-  return panel(`${wgPanelHead("managed")}
+  return panel(`${wgPanelHead("registered host")}
     <div class="panel-title wg-node-title">${esc(node.hostName || node.label)}</div>
     <div class="wg-node-sub mono">${esc(primary)}</div>
+    ${node.partiallyManaged ? `<div class="wg-node-sub">Partially managed - config and key owned outside wg-quick</div>` : ""}
     ${wgSection("Addresses", addresses)}
     ${wgSection("Interface", iface)}
     ${wgKeySection(node.publicKey)}
@@ -377,6 +378,9 @@ function wgKeySection(key) {
 }
 
 function wgHooksBlock(node, ifc) {
+  if (!ifc || !ifc.configFile) {
+    return wgSection("Hooks", `<p class="hint">This interface has no wg-quick config. The controller records it but does not edit its hooks.</p>`);
+  }
   const ui = modUi("wireguard");
   const isKeyHook = (l) => /\bwg\s+set\s+\S+\s+private-key\s+/.test(l);
   const postUp = ((ifc && ifc.postUp) || []).filter((l) => !isKeyHook(l));
@@ -431,6 +435,9 @@ function wgKeyStatus(kf) {
 }
 
 function wgKeySource(ifc) {
+  if (ifc && !ifc.configFile) {
+    return wgSection("Private key source", `<p class="hint">No wg-quick config; the key is owned outside the controller.</p>`);
+  }
   if (!ifc || !ifc.keyHook) return "";
   const kf = ifc.keyFile || {};
   const body = `${wgField("File", kf.path || "-")}
@@ -584,10 +591,12 @@ function syncAdoptModal(p, data) {
 function wgAdoptPreview(p, externalize) {
   const members = (p.members || []).map((m) => `
     <div class="wg-adopt-row">
-      <div class="wg-adopt-head"><span class="strong">${esc(m.hostName)} / ${esc(m.interface)}</span><span class="tag">${m.exists ? "merge" : "new"}</span></div>
+      <div class="wg-adopt-head"><span class="strong">${esc(m.hostName)} / ${esc(m.interface)}</span><span class="tag">${m.exists ? "merge" : "new"}</span>${m.partial ? `<span class="tag">partially managed</span>` : ""}</div>
       <div class="wg-adopt-sub mono">${esc((m.addresses || []).join(", ") || "-")} · port ${esc(String(m.listenPort || "-"))}</div>
       <div class="wg-adopt-sub">${m.peers} peers · ${m.newPeers} new${m.conflicts && m.conflicts.length ? ` · ${m.conflicts.length} conflict(s)` : ""}</div>
-      <div class="wg-adopt-sub">key: ${esc(m.keyMode)}${m.keyFile ? ` · ${esc(m.keyFile)}` : ""}${m.keyWarning ? ` · ${esc(m.keyWarning)}` : ""}</div>
+      ${m.partial
+        ? `<div class="wg-adopt-sub">config: managed outside wg-quick; left as-is</div>`
+        : `<div class="wg-adopt-sub">key: ${esc(m.keyMode)}${m.keyFile ? ` · ${esc(m.keyFile)}` : ""}${m.keyWarning ? ` · ${esc(m.keyWarning)}` : ""}</div>`}
     </div>`).join("");
   const inline = p.inlineKeys || 0;
   const keyBox = inline > 0

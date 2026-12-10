@@ -91,9 +91,18 @@ Hooks live in the same interface entry. There is no separate `hooks` map and no
 be converted (a one-off conversion was run for the existing deployment).
 
 Private key material is never stored. `privateKeyFile` is a path only.
-`preservePrivateKey` means the key is inline or otherwise unmanaged; a renderer
-must keep the existing key line. Peers with a `hostId` are managed interfaces;
-external peers have only a public key and allowed IPs.
+`preservePrivateKey` means the key is inline or owned outside the controller; a
+renderer must keep the existing key line. Peers with a `hostId` are registered
+interfaces; external peers have only a public key and allowed IPs.
+
+### Partially managed interfaces
+
+An interface with no `/etc/wireguard/<iface>.conf` (for example one owned by
+NetworkManager or systemd-networkd) is **partially managed**. Discovery still
+reports it and its peers, and adoption records its state with
+`"partiallyManaged": true`, but the controller never renders, rewrites, or moves
+its config or key. Hooks are read-only for it. Any future convergence run must
+skip these entries.
 
 ## Adding an existing network
 
@@ -110,7 +119,8 @@ existing entry wins.
 If an interface keeps its private key inline (`PrivateKey =` in the config), the
 preview offers to move it to `/etc/wireguard/<iface>.key` (mode 0600) and add the
 `PostUp` key hook. That script runs on the host; the key is never sent to the
-controller. Declining stores `preservePrivateKey: true` instead.
+controller. Declining stores `preservePrivateKey: true` instead. Partially
+managed interfaces are skipped; their key is left where it is.
 
 Provisioning writes the same desired state after the interface and links are
 created.

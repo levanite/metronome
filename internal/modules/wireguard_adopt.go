@@ -29,6 +29,7 @@ type AdoptMember struct {
 	KeyMode    string   `json:"keyMode"`
 	KeyFile    string   `json:"keyFile,omitempty"`
 	KeyWarning string   `json:"keyWarning,omitempty"`
+	Partial    bool     `json:"partial,omitempty"`
 }
 
 // AdoptPreview is returned by both the preview and adopt actions.
@@ -91,6 +92,7 @@ func adoptWGPreview(ctx *Context, input map[string]any) (any, error) {
 			KeyMode:    mode,
 			KeyFile:    path,
 			KeyWarning: warning,
+			Partial:    mode == "partial",
 		})
 	}
 	return preview, nil
@@ -145,6 +147,7 @@ func adoptWG(ctx *Context, input map[string]any) (any, error) {
 			KeyMode:    mode,
 			KeyFile:    path,
 			KeyWarning: warning,
+			Partial:    mode == "partial",
 		})
 	}
 
@@ -156,6 +159,10 @@ func adoptWG(ctx *Context, input map[string]any) (any, error) {
 		existing, exists := cfg[key]
 		if exists && wgHasDesiredState(existing) {
 			added, conflicts := mergeDesiredPeers(&existing, peers)
+			existing.PartiallyManaged = st.Interface.ConfigFile == ""
+			if st.mode != "file" {
+				existing.PreservePrivateKey = true
+			}
 			cfg[key] = existing
 			preview.Merge++
 			preview.Members[i].Exists = true
@@ -169,6 +176,7 @@ func adoptWG(ctx *Context, input map[string]any) (any, error) {
 				ListenPort:         st.Interface.ListenPort,
 				PrivateKeyFile:     st.path,
 				PreservePrivateKey: st.mode != "file",
+				PartiallyManaged:   st.Interface.ConfigFile == "",
 				PostUp:             filterWGKeyHooks(st.Interface.PostUp),
 				PostDown:           st.Interface.PostDown,
 				Peers:              peers,
@@ -430,8 +438,8 @@ func sameStrings(a, b []string) bool {
 // checked key file, "external" means a key hook whose file could not be
 // verified, and "inline" means no key hook was found.
 func wgInterfaceKeyMode(iface WGInterface) (mode, path, warning string) {
-	if !iface.HasConfig {
-		return "unmanaged", "", "no /etc/wireguard/<iface>.conf; managed outside wg-quick"
+	if iface.ConfigFile == "" {
+		return "partial", "", "no wg-quick config; managed outside wg-quick (e.g. NetworkManager)"
 	}
 	if iface.KeyFile != nil {
 		if iface.KeyFile.Exists && iface.KeyFile.Regular {

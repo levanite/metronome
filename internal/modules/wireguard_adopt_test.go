@@ -128,17 +128,18 @@ func TestWGExternalizeRefusesDifferentKey(t *testing.T) {
 }
 
 func TestWGInterfaceKeyMode(t *testing.T) {
-	if mode, _, _ := wgInterfaceKeyMode(WGInterface{}); mode != "unmanaged" {
+	if mode, _, _ := wgInterfaceKeyMode(WGInterface{}); mode != "partial" {
 		t.Fatalf("no-config mode = %q", mode)
 	}
-	if mode, _, _ := wgInterfaceKeyMode(WGInterface{HasConfig: true}); mode != "inline" {
+	conf := "/etc/wireguard/wg0.conf"
+	if mode, _, _ := wgInterfaceKeyMode(WGInterface{ConfigFile: conf}); mode != "inline" {
 		t.Fatalf("empty key mode = %q", mode)
 	}
 	file := &WGKeyFile{Path: "/etc/wireguard/wg0.key", Exists: true, Regular: true, RootOnly: true}
-	if mode, path, warning := wgInterfaceKeyMode(WGInterface{HasConfig: true, KeyFile: file}); mode != "file" || path != file.Path || warning != "" {
+	if mode, path, warning := wgInterfaceKeyMode(WGInterface{ConfigFile: conf, KeyFile: file}); mode != "file" || path != file.Path || warning != "" {
 		t.Fatalf("file mode = %q %q %q", mode, path, warning)
 	}
-	if mode, _, _ := wgInterfaceKeyMode(WGInterface{HasConfig: true, KeyHook: "wg set %i private-key /etc/wireguard/priv.key"}); mode != "external" {
+	if mode, _, _ := wgInterfaceKeyMode(WGInterface{ConfigFile: conf, KeyHook: "wg set %i private-key /etc/wireguard/priv.key"}); mode != "external" {
 		t.Fatalf("hook mode = %q", mode)
 	}
 }
