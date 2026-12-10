@@ -11,15 +11,16 @@ function viewHosts() {
           `<span class="tag">${h.authMethod === "password" ? "password" : "key"}</span>`,
           h.hasSshPassword ? `<span class="tag">ssh-pw</span>` : "",
           h.hasSudoPassword ? `<span class="tag">sudo-pw</span>` : "",
-        ].join(" ");
+        ].filter(Boolean).join(" ");
         return `
         <tr>
-          <td><span class="dot ${esc(h.status)}"></span> <span class="strong">${esc(h.name)}</span></td>
-          <td class="mono">${esc(h.address)}:${h.port}</td>
-          <td>${esc(h.username)}</td>
+          <td class="rail"><span class="rail-bar ${esc(h.status)}"></span></td>
+          <td><span class="host-name">${esc(h.name)}</span></td>
+          <td class="addr">${esc(h.address)}:${h.port}</td>
+          <td><span class="mono">${esc(h.username)}</span></td>
           <td>${h.groupName ? `<span class="tag">${esc(h.groupName)}</span>` : `<span class="muted">-</span>`}</td>
           <td>${auth}</td>
-          <td><span class="pill ${esc(h.status)}">${esc(h.status)}</span>${h.latencyMs != null ? ` <span class="muted small">${h.latencyMs}ms</span>` : ""}${h.checkedAt ? ` <span class="muted small">&middot; ${timeAgo(h.checkedAt)}</span>` : ""}</td>
+          <td><span class="state-cell"><span class="dot ${esc(h.status)}"></span>${esc(h.status)}</span>${h.checkedAt ? ` <span class="muted small">· ${timeAgo(h.checkedAt)}</span>` : ""}</td>
           <td class="actions-cell">
             <button class="btn xs" data-action="check" data-id="${h.id}">Check</button>
             <button class="btn xs ghost" data-action="test-login" data-id="${h.id}" ${h.keyId ? "" : "disabled"}>Test</button>
@@ -27,9 +28,13 @@ function viewHosts() {
           </td>
         </tr>`;
       }).join("")
-    : `<tr><td colspan="7" class="empty">No hosts yet.</td></tr>`;
+    : `<tr><td colspan="8" class="empty">No hosts yet.</td></tr>`;
 
-  return section("Add host", `<form id="host-form" class="formgrid">
+  return section("Hosts", `<table>
+        <thead><tr><th></th><th>Host</th><th>Address</th><th>User</th><th>Group</th><th>Auth</th><th>State</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`)
+    + section("Add host", `<form id="host-form" class="formgrid">
         <label>Name<input name="name" required placeholder="pihole-1"></label>
         <label>Address<input name="address" required placeholder="192.168.1.10"></label>
         <label>Port<input name="port" type="number" value="22" min="1" max="65535"></label>
@@ -39,11 +44,7 @@ function viewHosts() {
         <label>Key<select name="keyId" id="host-key"><option value="generate">Generate New</option><option value="">(none)</option>${keyOptions}</select></label>
         <div class="form-actions"><button class="btn primary" type="submit">Add host</button></div>
       </form>
-      <p class="hint">Password SSH login is allowed but not recommended - keys are safer. <strong>Generate New</strong> creates an ed25519 key named after the host. Set SSH/sudo passwords under <strong>Secrets</strong>.</p>`)
-    + section("Hosts", `<table>
-        <thead><tr><th>Name</th><th>Address</th><th>User</th><th>Group</th><th>Auth</th><th>Status</th><th></th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>`);
+      <p class="hint">Password SSH login is allowed but not recommended - keys are safer. <strong>Generate New</strong> creates an ed25519 key named after the host. Set SSH/sudo passwords under <strong>Secrets</strong>.</p>`);
 }
 
 export { viewHosts };

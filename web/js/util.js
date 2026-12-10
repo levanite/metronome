@@ -5,10 +5,23 @@ const ICONS = {
   secrets: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 21 2"/><path d="M16 6l2 2"/><path d="M18 4l2 2"/>',
   settings: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
+  disk: '<rect x="3" y="3" width="18" height="5" rx="1.5"/><rect x="3" y="9.5" width="18" height="5" rx="1.5"/><rect x="3" y="16" width="18" height="5" rx="1.5"/>',
+  sliders: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2.2"/><circle cx="15" cy="12" r="2.2"/><circle cx="8" cy="18" r="2.2"/>',
+  activity: '<path d="M3 12h3.5l2.5-6 4 12 2.5-6H21"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.4-3.4"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
 };
 
 function icon(name, size = 18) {
-  return `<svg class="icon" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ICONS.module}</svg>`;
+  return `<svg class="icon" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ICONS.module}</svg>`;
+}
+
+// Product marks (Simple Icons, CC0) are drawn as a CSS mask so they take
+// currentColor and need no per-theme copy. The mask URL lives in styles.css
+// (one rule per mark) because the CSP forbids inline style attributes.
+function mark(name) {
+  return `<span class="mark mark-${name}" aria-hidden="true"></span>`;
 }
 
 function esc(value) {
@@ -68,4 +81,4 @@ function fmtBytes(n) {
   return `${i === 0 || v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
-export { ICONS, icon, esc, short, timeAgo, copyText, fmtBytes };
+export { ICONS, icon, mark, esc, short, timeAgo, copyText, fmtBytes };

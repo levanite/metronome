@@ -1,11 +1,15 @@
 import { modUi } from "./state.js";
+import { icon, mark } from "./util.js";
 import { viewModuleGeneric, probeTable } from "./views/module.js";
 import { viewWireGuard } from "./modules/wireguard.js";
 import { viewDisks } from "./modules/disks.js";
 import { viewKernel } from "./modules/kernel.js";
 
+// Each module owns its rail glyph: a product mark where one exists, an inline
+// stroke glyph otherwise, so the sidebar never repeats a generic cube.
 const MODULE_UI = {
   wireguard: {
+    glyph: () => mark("wireguard"),
     autoAction: "discover",
     view: viewWireGuard,
     onStart: (actionId) => {
@@ -22,8 +26,9 @@ const MODULE_UI = {
       return result;
     },
   },
-  disks: { autoAction: "discover", view: viewDisks },
+  disks: { glyph: () => icon("disk"), autoAction: "discover", view: viewDisks },
   kernel: {
+    glyph: () => icon("sliders"),
     autoAction: "discover",
     view: viewKernel,
     onResult(prev, result, actionId) {
@@ -38,7 +43,7 @@ const MODULE_UI = {
       return result;
     },
   },
-  probe: { view: (mod) => viewModuleGeneric(mod) + probeTable(), refresh: "hosts" },
+  probe: { glyph: () => icon("activity"), view: (mod) => viewModuleGeneric(mod) + probeTable(), refresh: "hosts" },
 };
 
 function moduleView(mod) {
@@ -46,4 +51,9 @@ function moduleView(mod) {
   return ui && ui.view ? ui.view(mod) : viewModuleGeneric(mod);
 }
 
-export { MODULE_UI, moduleView };
+function moduleGlyph(id) {
+  const ui = MODULE_UI[id];
+  return ui && ui.glyph ? ui.glyph() : icon("module");
+}
+
+export { MODULE_UI, moduleView, moduleGlyph };

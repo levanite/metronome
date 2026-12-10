@@ -6,7 +6,7 @@ import { viewOverview } from "./views/overview.js";
 import { viewHosts } from "./views/hosts.js";
 import { viewSecrets } from "./views/secrets.js";
 import { viewSettings } from "./views/settings.js";
-import { MODULE_UI, moduleView } from "./registry.js";
+import { MODULE_UI, moduleView, moduleGlyph } from "./registry.js";
 
 let moduleLoader = null;
 export function setModuleLoader(fn) { moduleLoader = fn; }
@@ -19,9 +19,12 @@ function currentRoute() {
   return { name: "overview" };
 }
 
-function navItem({ route, iconName, label, active, dot }) {
+// Small caps context line above the page title, mirroring the sidebar groups.
+const EYEBROW = { overview: "Fleet", module: "Modules", hosts: "Config", secrets: "Config", settings: "App" };
+
+function navItem({ route, glyph, label, active, dot }) {
   return `<a class="nav-item ${active ? "active" : ""}" href="#/${route}">
-    ${icon(iconName)}
+    ${glyph}
     <span class="label">${esc(label)}</span>
     ${dot ? `<span class="dot ${esc(dot)}"></span>` : ""}
   </a>`;
@@ -30,14 +33,14 @@ function navItem({ route, iconName, label, active, dot }) {
 function renderNav() {
   const route = currentRoute();
   el("nav-main").innerHTML = navItem({
-    route: "overview", iconName: "overview", label: "Overview", active: route.name === "overview",
+    route: "overview", glyph: icon("overview"), label: "Overview", active: route.name === "overview",
   });
 
   const enabled = state.modules.filter((m) => isEnabled(m.id));
   el("nav-modules").innerHTML = enabled.length
     ? enabled.map((m) => navItem({
         route: `module/${encodeURIComponent(m.id)}`,
-        iconName: "module",
+        glyph: moduleGlyph(m.id),
         label: m.name,
         active: route.name === "module" && route.id === m.id,
         dot: m.available ? "up" : "unknown",
@@ -45,11 +48,35 @@ function renderNav() {
     : `<div class="nav-empty">No modules enabled</div>`;
 
   el("nav-config").innerHTML =
-    navItem({ route: "hosts", iconName: "hosts", label: "Hosts", active: route.name === "hosts" }) +
-    navItem({ route: "secrets", iconName: "secrets", label: "Secrets", active: route.name === "secrets" });
+    navItem({ route: "hosts", glyph: icon("hosts"), label: "Hosts", active: route.name === "hosts" }) +
+    navItem({ route: "secrets", glyph: icon("secrets"), label: "Secrets", active: route.name === "secrets" });
 
   el("nav-footer").innerHTML = navItem({
-    route: "settings", iconName: "settings", label: "Settings", active: route.name === "settings",
+    route: "settings", glyph: icon("settings"), label: "Settings", active: route.name === "settings",
+  });
+}
+
+// One-line fleet summary used as the page subtitle.
+function fleetSummary() {
+  const hosts = state.hosts;
+  if (!hosts.length) return "No hosts yet";
+  const up = hosts.filter((h) => h.status === "up").length;
+  const down = hosts.filter((h) => h.status === "down").length;
+  const unknown = hosts.length - up - down;
+  const parts = [`${hosts.length} host${hosts.length === 1 ? "" : "s"}`, `${up} online`];
+  if (down) parts.push(`${down} down`);
+  if (unknown) parts.push(`${unknown} unknown`);
+  return parts.join(" · ");
+}
+
+// The CSP forbids inline style attributes, so values that must be computed at
+// render time (theme swatches, usage bars) are applied through the CSSOM.
+function paintDynamic(root) {
+  root.querySelectorAll("[data-bg]").forEach((node) => {
+    node.style.background = node.getAttribute("data-bg");
+  });
+  root.querySelectorAll("[data-w]").forEach((node) => {
+    node.style.width = `${node.getAttribute("data-w")}%`;
   });
 }
 
@@ -76,7 +103,7 @@ function renderPage() {
     }
     case "hosts":
       title = "Hosts";
-      sub = "Machines this controller manages";
+      sub = fleetSummary();
       html = viewHosts();
       break;
     case "secrets":
@@ -86,19 +113,25 @@ function renderPage() {
       break;
     case "settings":
       title = "Settings";
-      sub = "Modules, audit, and this controller";
+      sub = "Appearance, modules, audit, and this controller";
       html = viewSettings();
       break;
     default:
       title = "Overview";
-      sub = "Homelab at a glance";
+      sub = fleetSummary();
       html = viewOverview();
   }
 
+  el("page-eyebrow").textContent = EYEBROW[route.name] || "";
   el("page-title").textContent = title;
   el("page-sub").textContent = sub;
-  el("head-right").innerHTML = `<button class="btn ghost" data-action="refresh">${icon("refresh")} Refresh</button>`;
+
+  const refresh = `<button class="btn ghost icon-btn" data-action="refresh" title="Refresh" aria-label="Refresh">${icon("refresh", 16)}</button>`;
+  const addHost = route.name === "overview" ? `<a class="btn primary" href="#/hosts">Add host</a>` : "";
+  el("head-right").innerHTML = refresh + addHost;
+
   el("view").innerHTML = html;
+  paintDynamic(el("view"));
   el("version").textContent = state.health.version ? `v${state.health.version}` : "";
   renderNav();
 
@@ -118,7 +151,7 @@ function renderLogin(message) {
   box.hidden = false;
   box.innerHTML = `
     <div class="login-card">
-      <div class="login-brand"><span class="brand-mark">&#9672;</span> homelab</div>
+      <div class="login-brand"><span class="brand-mark" aria-hidden="true"></span> homelab</div>
       <p class="muted">Connect to this controller with your API token.</p>
       ${message ? `<div class="login-error">${esc(message)}</div>` : ""}
       <form id="login-form">

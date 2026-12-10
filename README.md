@@ -60,6 +60,11 @@ on the LAN. Uses `docker` if present, else `podman`.
 Left sidebar: **Overview** → enabled **modules** → **Hosts** / **Secrets** →
 **Settings** (footer). See `docs/ui.md` for the layout rationale.
 
+Appearance is under **Settings → Appearance**: pick a base palette (neutral,
+sand, coffee, green, ocean, plum) and light/dark. Every colour token is derived
+from those two choices at runtime, so the whole UI - including modules added
+later - follows the theme.
+
 ## API
 
 JSON in/out. `POST`/`PATCH` bodies are JSON.
@@ -128,7 +133,7 @@ internal/
   remote/           ssh-keygen / ssh login helpers
   modules/          module framework + probe module
   server/           HTTP server, routing, auth, static, handlers
-web/                embedded UI (index.html, app.js, styles.css)
+web/                embedded UI (index.html, app.js, styles.css, js/, fonts/, icons/)
 docs/               ideas, execution model, UI
 scripts/smoke.sh    live smoke test against the built binary
 ```

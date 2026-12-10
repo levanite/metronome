@@ -1,46 +1,89 @@
-import { state, isEnabled } from "../state.js";
+import { state, isEnabled, modState } from "../state.js";
 import { esc, timeAgo } from "../util.js";
 import { section } from "../layout.js";
 
-function viewOverview() {
-  const hosts = state.hosts;
+function hostRows(hosts) {
+  if (!hosts.length) return `<tr><td colspan="6" class="empty">No hosts yet. Add one under Hosts.</td></tr>`;
+  return hosts.map((h) => `
+    <tr>
+      <td class="rail"><span class="rail-bar ${esc(h.status)}"></span></td>
+      <td><span class="host-name">${esc(h.name)}</span></td>
+      <td class="addr">${esc(h.address)}:${h.port}</td>
+      <td>${h.groupName ? `<span class="tag">${esc(h.groupName)}</span>` : `<span class="muted">-</span>`}</td>
+      <td class="lat">${h.latencyMs != null ? `${h.latencyMs} ms` : "-"}</td>
+      <td><span class="state-cell"><span class="dot ${esc(h.status)}"></span>${esc(h.status)}</span></td>
+    </tr>`).join("");
+}
+
+function fleet(hosts) {
   const up = hosts.filter((h) => h.status === "up").length;
   const down = hosts.filter((h) => h.status === "down").length;
   const unknown = hosts.length - up - down;
+  const segments = [
+    ...Array(up).fill("up"),
+    ...Array(down).fill("down"),
+    ...Array(unknown).fill("unknown"),
+  ].map((s) => `<i class="${s}"></i>`).join("");
+
+  const lastCheck = hosts.map((h) => h.checkedAt).filter(Boolean).sort().pop();
+  const legend = [["online", up, "up"], ["down", down, "down"], ["unknown", unknown, "unknown"]]
+    .filter(([, n]) => n > 0)
+    .map(([label, n, cls]) => `<span><i class="dot ${cls}"></i>${label} <b>${n}</b></span>`)
+    .join("");
+
+  return `<div class="card fleet">
+    <div>
+      <div><span class="fleet-n">${up}</span><span class="fleet-of">/ ${hosts.length}</span></div>
+      <div class="fleet-k">hosts online</div>
+    </div>
+    <div class="meter">${segments || `<i class="unknown"></i>`}</div>
+    <div>
+      <div class="legend">${legend}</div>
+      <div class="sweep">${lastCheck ? `checked ${timeAgo(lastCheck)}` : "not checked yet"}</div>
+    </div>
+  </div>`;
+}
+
+function activity() {
+  if (!state.audit.length) return `<p class="empty">No activity yet.</p>`;
+  return `<div class="feed">${state.audit.slice(0, 7).map((e) => `
+    <div class="feed-row">
+      <span class="tag">${esc(e.action)}</span>
+      <span class="grow muted" title="${esc(e.target ?? "")}">${esc(e.target ?? "-")}</span>
+      <span class="feed-time">${timeAgo(e.ts)}</span>
+    </div>`).join("")}</div>`;
+}
+
+// Enabled modules as summary tiles. Values are status facts we actually have
+// (availability + last cached scan), not invented metrics.
+function moduleTiles(mods) {
+  if (!mods.length) return "";
+  return `<div class="tiles">${mods.slice(0, 3).map((m) => {
+    const ms = modState(m.id);
+    const foot = ms.updatedAt ? `scanned ${timeAgo(ms.updatedAt)}` : "not scanned yet";
+    const needs = (m.requires || []).length ? `needs ${m.requires.map(esc).join(", ")}` : "no external tools";
+    return `<article class="tile">
+      <div class="tile-label">${esc(m.name)}</div>
+      <div class="tile-value">${m.available ? "Available" : "Unavailable"}</div>
+      <div class="tile-sub">${esc(m.category)} · ${needs}</div>
+      <div class="tile-foot"><span class="dot ${m.available ? "up" : "unknown"}"></span>${esc(foot)}</div>
+    </article>`;
+  }).join("")}</div>`;
+}
+
+function viewOverview() {
+  const hosts = state.hosts;
   const enabledMods = state.modules.filter((m) => isEnabled(m.id));
 
-  const stats = `<div class="stats">
-    <div class="stat"><div class="n">${hosts.length}</div><div class="k">Hosts</div></div>
-    <div class="stat good"><div class="n">${up}</div><div class="k">Online</div></div>
-    <div class="stat bad"><div class="n">${down}</div><div class="k">Offline</div></div>
-    <div class="stat"><div class="n">${unknown}</div><div class="k">Unknown</div></div>
-    <div class="stat"><div class="n">${state.keys.length}</div><div class="k">Secrets</div></div>
-    <div class="stat"><div class="n">${enabledMods.length}</div><div class="k">Modules</div></div>
-  </div>`;
-
-  const hostList = hosts.length
-    ? `<div class="list">${hosts.map((h) => `
-        <div class="list-row">
-          <span class="dot ${esc(h.status)}"></span>
-          <div class="grow"><div class="strong">${esc(h.name)}</div><div class="muted mono">${esc(h.address)}:${h.port}</div></div>
-          <span class="pill ${esc(h.status)}">${esc(h.status)}</span>
-        </div>`).join("")}</div>`
-    : `<p class="empty">No hosts yet. Add one under Hosts.</p>`;
-
-  const activity = state.audit.length
-    ? `<div class="list">${state.audit.slice(0, 6).map((e) => `
-        <div class="list-row">
-          <span class="tag">${esc(e.action)}</span>
-          <div class="grow muted">${esc(e.target ?? "-")}</div>
-          <span class="muted small">${timeAgo(e.ts)}</span>
-        </div>`).join("")}</div>`
-    : `<p class="empty">No activity yet.</p>`;
-
-  return `${stats}
+  return `${fleet(hosts)}
     <div class="cols">
-      ${section("Host status", hostList)}
-      ${section("Recent activity", activity)}
-    </div>`;
+      ${section("Hosts", `<table>
+        <thead><tr><th></th><th>Host</th><th>Address</th><th>Group</th><th class="num">Latency</th><th>State</th></tr></thead>
+        <tbody>${hostRows(hosts)}</tbody>
+      </table>`)}
+      ${section("Activity", activity())}
+    </div>
+    ${enabledMods.length ? moduleTiles(enabledMods) : ""}`;
 }
 
 export { viewOverview };

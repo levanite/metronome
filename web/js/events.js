@@ -4,6 +4,7 @@ import { copyText, esc } from "./util.js";
 import { api, apiBlob, apiForm } from "./api.js";
 import { loadAll, handleError, runModuleAction } from "./actions.js";
 import { renderPage } from "./render.js";
+import { setBase, setMode } from "./theme.js";
 
 document.addEventListener("click", async (event) => {
   const nodeEl = event.target.closest("[data-node]");
@@ -134,6 +135,12 @@ document.addEventListener("click", async (event) => {
       renderPage();
     } else if (action === "settings-tab") {
       state.settingsTab = button.dataset.tab;
+      renderPage();
+    } else if (action === "theme-base") {
+      setBase(id);
+      renderPage();
+    } else if (action === "theme-mode") {
+      setMode(id);
       renderPage();
     } else if (action === "toggle-module") {
       toggleModule(id);

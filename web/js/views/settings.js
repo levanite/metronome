@@ -1,10 +1,12 @@
 import { state, isEnabled } from "../state.js";
 import { esc } from "../util.js";
 import { section } from "../layout.js";
+import { getTheme, presetOptions } from "../theme.js";
 
 function viewSettings() {
   const tabs = [
     ["modules", "Modules"],
+    ["appearance", "Appearance"],
     ["config", "Configuration"],
     ["audit", "Audit log"],
     ["session", "Session"],
@@ -16,9 +18,32 @@ function viewSettings() {
   else if (state.settingsTab === "config") body = settingsConfig() + settingsBackup();
   else if (state.settingsTab === "session") body = settingsSession();
   else if (state.settingsTab === "about") body = settingsAbout();
+  else if (state.settingsTab === "appearance") body = settingsAppearance();
   else body = settingsModules();
 
   return `<div class="subtabs">${tabs}</div>${body}`;
+}
+
+function settingsAppearance() {
+  const theme = getTheme();
+  const options = presetOptions();
+  const presets = options.map((p) => `
+    <button class="preset ${p.key === theme.base ? "active" : ""}" data-action="theme-base" data-id="${p.key}" aria-pressed="${p.key === theme.base}">
+      <span class="preset-swatches">${p.swatches.map((c) => `<i data-bg="${c}"></i>`).join("")}</span>
+      <span class="preset-name">${esc(p.label)}</span>
+      <span class="preset-note">${esc(p.note)}</span>
+    </button>`).join("");
+
+  return section("Theme", `<p class="hint">The base colour sets the palette; light or dark sets the ramp. Every surface, text and state colour is derived from those two choices, so the whole UI stays consistent - including modules added later.</p>
+    <div class="presets">${presets}</div>
+    <div class="mode-row">
+      <span class="strong small">Appearance</span>
+      <div class="mode-toggle">
+        <button data-action="theme-mode" data-id="light" class="${theme.mode === "light" ? "active" : ""}" aria-pressed="${theme.mode === "light"}">Light</button>
+        <button data-action="theme-mode" data-id="dark" class="${theme.mode === "dark" ? "active" : ""}" aria-pressed="${theme.mode === "dark"}">Dark</button>
+      </div>
+      <span class="muted small">Saved in this browser.</span>
+    </div>`);
 }
 
 function settingsModules() {
@@ -104,6 +129,8 @@ function settingsAbout() {
       <div class="list-row"><div class="grow muted">Version</div><div class="mono">${esc(state.health.version || "-")}</div></div>
       <div class="list-row"><div class="grow muted">Controller</div><div>Go, stdlib only, embedded UI</div></div>
       <div class="list-row"><div class="grow muted">State</div><div class="mono">.homelab/state.json</div></div>
+      <div class="list-row"><div class="grow muted">Fonts</div><div>Inter, JetBrains Mono (OFL-1.1)</div></div>
+      <div class="list-row"><div class="grow muted">Icons</div><div>Simple Icons (CC0)</div></div>
     </div>`)
     + section("Capabilities", `<div class="caps">${capsHtml}</div>`);
 }

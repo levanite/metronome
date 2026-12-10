@@ -48,7 +48,7 @@ function diskHostRow(h) {
       <span class="muted small mono">${h.ok ? `${pct}%` : "error"}</span>
     </div>
     <div class="disk-host-row-sub mono small">${esc(h.username)}@${esc(h.address)}</div>
-    ${h.ok ? `<div class="disk-bar"><div class="disk-bar-fill ${pct >= 90 ? "bad" : ""}" style="width:${Math.min(pct, 100)}%"></div></div>` : ""}
+    ${h.ok ? `<div class="disk-bar"><div class="disk-bar-fill ${pct >= 90 ? "bad" : ""}" data-w="${Math.min(pct, 100)}"></div></div>` : ""}
     <div class="disk-host-row-meta small ${h.ok && warns ? "bad" : "muted"}">${meta}</div>
   </button>`;
 }
