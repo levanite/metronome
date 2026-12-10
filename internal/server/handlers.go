@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"sort"
@@ -66,9 +67,19 @@ var (
 
 // validSSHUser and validHostAddress keep user-supplied fields from being parsed
 // as ssh options (for example a username like "-oProxyCommand=...").
-func validSSHUser(s string) bool     { return sshUserRe.MatchString(s) }
-func validHostAddress(s string) bool { return sshAddressRe.MatchString(s) }
-func validKeyType(s string) bool     { return keyTypeRe.MatchString(strings.TrimSpace(s)) }
+func validSSHUser(s string) bool { return sshUserRe.MatchString(s) }
+func validHostAddress(s string) bool {
+	if !sshAddressRe.MatchString(s) {
+		return false
+	}
+	if !strings.Contains(s, ":") {
+		return true
+	}
+	host := strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+	host = strings.SplitN(host, "%", 2)[0]
+	return net.ParseIP(host) != nil
+}
+func validKeyType(s string) bool { return keyTypeRe.MatchString(strings.TrimSpace(s)) }
 
 // validKeyName rejects control characters and overlong names. A key name becomes
 // an ssh-keygen comment, so an embedded newline could inject an extra

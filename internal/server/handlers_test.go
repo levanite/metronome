@@ -305,7 +305,7 @@ func TestValidSSHInput(t *testing.T) {
 			t.Fatalf("address %q should be valid", addr)
 		}
 	}
-	for _, addr := range []string{"", "-oProxyCommand=id", "user@host", "host name", "host\nname"} {
+	for _, addr := range []string{"", "-oProxyCommand=id", "user@host", "host name", "host\nname", "host:22", "[::1]:22"} {
 		if validHostAddress(addr) {
 			t.Fatalf("address %q should be rejected", addr)
 		}

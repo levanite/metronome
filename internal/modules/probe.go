@@ -126,7 +126,7 @@ func readDistro(host store.Host, st *store.Store, v *vault.Vault) (string, strin
 	if err != nil {
 		return "", "", err
 	}
-	out, err := remote.RunUser(target, "cat /etc/os-release 2>/dev/null || cat /usr/lib/os-release 2>/dev/null")
+	out, err := remote.RunUserTimeout(target, "cat /etc/os-release 2>/dev/null || cat /usr/lib/os-release 2>/dev/null", 3*time.Second)
 	if err != nil {
 		return "", "", err
 	}

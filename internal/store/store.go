@@ -665,7 +665,7 @@ func (s *Store) ApplyDocument(raw json.RawMessage) (json.RawMessage, error) {
 	for i := range doc.Hosts {
 		h := &doc.Hosts[i]
 		h.Name = strings.TrimSpace(h.Name)
-		h.Address = strings.TrimSpace(h.Address)
+		h.Address = normalizeAddress(h.Address)
 		h.Username = strings.TrimSpace(h.Username)
 		h.AuthMethod = strings.TrimSpace(h.AuthMethod)
 		h.KeyID = strings.TrimSpace(h.KeyID)
@@ -882,6 +882,16 @@ func (s *Store) decorateLocked(h hostRecord) Host {
 	}
 }
 
+// normalizeAddress stores IPv6 literals without brackets so net.JoinHostPort
+// does not double-bracket them; ssh accepts the plain form too.
+func normalizeAddress(address string) string {
+	address = strings.TrimSpace(address)
+	if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
+		address = address[1 : len(address)-1]
+	}
+	return address
+}
+
 func (s *Store) CreateHost(input Host) (Host, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -896,7 +906,7 @@ func (s *Store) CreateHost(input Host) (Host, error) {
 	h := hostRecord{
 		ID:         newID(),
 		Name:       input.Name,
-		Address:    input.Address,
+		Address:    normalizeAddress(input.Address),
 		Port:       input.Port,
 		Username:   input.Username,
 		AuthMethod: input.AuthMethod,
@@ -944,7 +954,7 @@ func (s *Store) UpdateHost(id string, p HostPatch) (Host, bool, error) {
 			h.Name = *p.Name
 		}
 		if p.Address != nil {
-			h.Address = *p.Address
+			h.Address = normalizeAddress(*p.Address)
 		}
 		if p.Port != nil {
 			h.Port = *p.Port
