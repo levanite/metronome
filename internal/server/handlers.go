@@ -23,12 +23,15 @@ var hostNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 var (
 	sshUserRe    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
 	sshAddressRe = regexp.MustCompile(`^[A-Za-z0-9._:%\[\]][A-Za-z0-9._:%\[\]%-]{0,254}$`)
+	hostIDRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	keyTypeRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 )
 
 // validSSHUser and validHostAddress keep user-supplied fields from being parsed
 // as ssh options (for example a username like "-oProxyCommand=...").
 func validSSHUser(s string) bool     { return sshUserRe.MatchString(s) }
 func validHostAddress(s string) bool { return sshAddressRe.MatchString(s) }
+func validKeyType(s string) bool     { return keyTypeRe.MatchString(strings.TrimSpace(s)) }
 
 // validKeyName rejects control characters and overlong names. A key name becomes
 // an ssh-keygen comment, so an embedded newline could inject an extra
@@ -616,6 +619,11 @@ func (s *Server) createKey(r *http.Request) (int, any, error) {
 	if !validKeyName(name) {
 		return 0, nil, apperr.New(400, "name must be 1-100 printable characters")
 	}
+	for _, k := range s.opts.Store.ListKeys() {
+		if strings.EqualFold(k.Name, name) {
+			return 0, nil, apperr.New(409, "a key with that name already exists")
+		}
+	}
 	keyType := in.Type
 	if keyType == "" {
 		keyType = "ed25519"
@@ -743,13 +751,15 @@ func (s *Server) getConfig(*http.Request) (int, any, error) {
 }
 
 type configHostInput struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Address    string `json:"address"`
-	Port       int    `json:"port"`
-	Username   string `json:"username"`
-	AuthMethod string `json:"authMethod"`
-	KeyID      string `json:"keyId"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Address    string   `json:"address"`
+	Port       int      `json:"port"`
+	Username   string   `json:"username"`
+	AuthMethod string   `json:"authMethod"`
+	KeyID      string   `json:"keyId"`
+	GroupName  string   `json:"groupName"`
+	Tags       []string `json:"tags"`
 }
 
 type configKeyInput struct {
@@ -757,6 +767,7 @@ type configKeyInput struct {
 	Name      string `json:"name"`
 	Type      string `json:"type"`
 	PublicKey string `json:"publicKey"`
+	Comment   string `json:"comment"`
 }
 
 // putConfig replaces state.json. It is only accepted in maintenance mode and
@@ -766,12 +777,15 @@ func (s *Server) putConfig(r *http.Request) (int, any, error) {
 		return 0, nil, apperr.New(423, "enter maintenance mode to edit the config")
 	}
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
 	if err != nil {
 		return 0, nil, apperr.New(400, "cannot read config body")
 	}
 	if len(body) == 0 {
 		return 0, nil, apperr.New(400, "config body is required")
+	}
+	if len(body) > 1<<20 {
+		return 0, nil, apperr.New(413, "config body is too large (max 1 MiB)")
 	}
 
 	var doc struct {
@@ -787,11 +801,18 @@ func (s *Server) putConfig(r *http.Request) (int, any, error) {
 		return 0, nil, apperr.New(400, "schemaVersion must be %d", store.StateVersion)
 	}
 
+	hostIDs := make(map[string]bool, len(doc.Hosts))
+	hostNames := make(map[string]bool, len(doc.Hosts))
 	for _, h := range doc.Hosts {
 		name := strings.TrimSpace(h.Name)
 		if !hostNameRe.MatchString(name) {
 			return 0, nil, apperr.New(400, "host %q: invalid name", name)
 		}
+		lowerName := strings.ToLower(name)
+		if hostNames[lowerName] {
+			return 0, nil, apperr.New(400, "host %q: duplicate name", name)
+		}
+		hostNames[lowerName] = true
 		address := strings.TrimSpace(h.Address)
 		if !validHostAddress(address) {
 			return 0, nil, apperr.New(400, "host %q: invalid address", name)
@@ -806,15 +827,54 @@ func (s *Server) putConfig(r *http.Request) (int, any, error) {
 		if h.AuthMethod != "" && h.AuthMethod != "key" && h.AuthMethod != "password" {
 			return 0, nil, apperr.New(400, "host %q: authMethod must be 'key' or 'password'", name)
 		}
+		if len(h.GroupName) > 64 {
+			return 0, nil, apperr.New(400, "host %q: groupName must be at most 64 characters", name)
+		}
+		if len(h.Tags) > 1000 {
+			return 0, nil, apperr.New(400, "host %q: too many tags", name)
+		}
+		for _, tag := range h.Tags {
+			if len(tag) > 256 {
+				return 0, nil, apperr.New(400, "host %q: tag is too long", name)
+			}
+		}
+		if id := strings.TrimSpace(h.ID); id != "" {
+			if !hostIDRe.MatchString(id) {
+				return 0, nil, apperr.New(400, "host %q: invalid id", name)
+			}
+			if hostIDs[id] {
+				return 0, nil, apperr.New(400, "host %q: duplicate id", name)
+			}
+			hostIDs[id] = true
+		}
 	}
 
+	keyIDs := make(map[string]bool, len(doc.Keys))
+	keyNames := make(map[string]bool, len(doc.Keys))
 	for _, k := range doc.Keys {
 		name := strings.TrimSpace(k.Name)
 		if !validKeyName(name) {
 			return 0, nil, apperr.New(400, "key %q: name must be 1-100 printable characters", name)
 		}
-		if strings.TrimSpace(k.Type) == "" || strings.TrimSpace(k.PublicKey) == "" {
-			return 0, nil, apperr.New(400, "key %q: type and publicKey are required", name)
+		lowerName := strings.ToLower(name)
+		if keyNames[lowerName] {
+			return 0, nil, apperr.New(400, "key %q: duplicate name", name)
+		}
+		keyNames[lowerName] = true
+		if !validKeyType(k.Type) {
+			return 0, nil, apperr.New(400, "key %q: invalid type", name)
+		}
+		if strings.TrimSpace(k.PublicKey) == "" {
+			return 0, nil, apperr.New(400, "key %q: publicKey is required", name)
+		}
+		if len(k.Comment) > 1024 {
+			return 0, nil, apperr.New(400, "key %q: comment is too long", name)
+		}
+		if id := strings.TrimSpace(k.ID); id != "" {
+			if keyIDs[id] {
+				return 0, nil, apperr.New(400, "key %q: duplicate id", name)
+			}
+			keyIDs[id] = true
 		}
 		if existing, ok := s.opts.Store.GetKey(k.ID); ok && k.PublicKey != existing.PublicKey {
 			return 0, nil, apperr.New(400, "key %q: publicKey is managed by rotation", name)
@@ -822,12 +882,6 @@ func (s *Server) putConfig(r *http.Request) (int, any, error) {
 	}
 
 	total := 0
-	hostIDs := make(map[string]bool, len(doc.Hosts))
-	for _, h := range doc.Hosts {
-		if id := strings.TrimSpace(h.ID); id != "" {
-			hostIDs[id] = true
-		}
-	}
 	for name, raw := range doc.Config {
 		if !json.Valid(raw) {
 			return 0, nil, apperr.New(400, "config %q is not valid JSON", name)
