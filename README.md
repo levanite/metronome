@@ -31,7 +31,8 @@ fine for local use; set a passphrase and token for anything real.
 
 A module declares the tools it needs, so unavailable ones are hidden. Built in:
 
-- **probe** checks whether hosts are up over TCP.
+- **probe** checks whether hosts are up over TCP. The timeout comes from
+  `probe.timeoutMs` in the definitive config (default 3000).
 - **wireguard** discovers interfaces and peers, draws the topology, and provisions
   a new interface linked to existing hosts. It never reads private or preshared
   keys (see `docs/wireguard.md`).
