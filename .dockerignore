@@ -1,0 +1,10 @@
+.git
+.homelab
+node_modules
+docs
+scripts
+README.md
+dev.sh
+.gitignore
+.dockerignore
+Dockerfile

@@ -1,0 +1,7 @@
+.homelab/
+node_modules/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.DS_Store
+/homelab
