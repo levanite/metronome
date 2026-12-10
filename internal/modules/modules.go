@@ -50,6 +50,7 @@ type ActionInfo struct {
 	Name        string  `json:"name"`
 	Description string  `json:"description"`
 	InputSchema []Field `json:"inputSchema"`
+	ReadOnly    bool    `json:"readOnly"`
 }
 
 type Info struct {
@@ -196,6 +197,7 @@ func (r *Registry) List() []Info {
 				Name:        a.Name,
 				Description: a.Description,
 				InputSchema: inputSchema,
+				ReadOnly:    a.ReadOnly,
 			})
 		}
 

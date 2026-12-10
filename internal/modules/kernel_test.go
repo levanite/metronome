@@ -176,3 +176,60 @@ func TestKernelGroupsPersistence(t *testing.T) {
 		t.Fatalf("edge group = %+v (ok=%v)", g, ok)
 	}
 }
+
+func TestKernelHostConfigPersistence(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := st.ModuleConfig()
+	cfg["other"] = json.RawMessage(`{"keep":true}`)
+	if err := st.SetModuleConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := saveKernelGroups(st, map[string]map[string]string{
+		"edge": {"vm.swappiness": "10"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveKernelHostValues(st, "host-1", map[string]string{
+		"net.ipv4.ip_forward": "1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	kc := loadKernelConfig(st)
+	if kc.Groups["edge"]["vm.swappiness"] != "10" {
+		t.Fatalf("groups = %v", kc.Groups)
+	}
+	if kc.Hosts["host-1"]["net.ipv4.ip_forward"] != "1" {
+		t.Fatalf("hosts = %v", kc.Hosts)
+	}
+	// The definitive config reads the raw module value, so both maps must be present.
+	raw := string(st.ModuleConfig()["kernel"])
+	if !strings.Contains(raw, `"hosts":{"host-1"`) || !strings.Contains(raw, `"groups":{"edge"`) {
+		t.Fatalf("kernel config = %s", raw)
+	}
+
+	// Saving groups again must not drop host values.
+	if err := saveKernelGroups(st, map[string]map[string]string{
+		"db": {"vm.swappiness": "60"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if loadKernelConfig(st).Hosts["host-1"]["net.ipv4.ip_forward"] != "1" {
+		t.Fatalf("host values were dropped by a group save: %v", loadKernelConfig(st).Hosts)
+	}
+
+	// Clearing a host's values removes its config entry.
+	if err := saveKernelHostValues(st, "host-1", map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loadKernelConfig(st).Hosts["host-1"]; ok {
+		t.Fatalf("empty host values should be removed: %v", loadKernelConfig(st).Hosts)
+	}
+	if string(st.ModuleConfig()["other"]) != `{"keep":true}` {
+		t.Fatalf("unrelated module config was clobbered")
+	}
+}
