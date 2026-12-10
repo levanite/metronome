@@ -84,7 +84,7 @@ function settingsConfig() {
 
   return section("Definitive config", `<p class="hint">The config is split into editable files: <span class="mono">hosts.json</span>, <span class="mono">keys.json</span>, and one file per module under <span class="mono">modules/</span>. <span class="mono">state.json</span> holds only <span class="mono">schemaVersion</span> and <span class="mono">revision</span> and is managed by the controller. Secrets live in <span class="mono">vault.json</span> and runtime state in <span class="mono">runtime.json</span>; neither is editable here. The editor is read-only until maintenance mode is on. Revision: <span class="mono">${esc(String(revision))}</span>.</p>
     ${list}
-    <form id="config-form">
+    <form id="config-form" data-maintenance-ok>
       <textarea id="config-editor" class="config-editor" name="content" spellcheck="false" data-path="${esc(currentPath || "")}" ${canSave ? "" : "readonly"} aria-label="Config file JSON">${esc(text)}</textarea>
       <div class="form-actions action-row">${actions}</div>
     </form>`);
@@ -96,7 +96,7 @@ function settingsBackup() {
     ? `<p class="hint">Import is disabled while maintenance mode is active.</p>`
     : "";
   const exportCard = section("Export", `<p class="hint">Encrypted archive of this instance, including <strong>private keys and SSH/sudo passwords</strong>. Sealed with the password you enter.</p>
-    <form id="export-form" class="formgrid">
+    <form id="export-form" class="formgrid" data-maintenance-ok>
       <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
       <label>Confirm<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
       <div class="form-actions"><button class="btn primary" type="submit">Download</button></div>
@@ -128,7 +128,7 @@ function settingsAudit() {
 
 function settingsSession() {
   return section("Session", `<p class="hint">This controller requires an API token (<span class="mono">HOMELAB_TOKEN</span>). It is stored in this browser only. Use this page to rotate it or sign out.</p>
-    <form id="token-form" class="token-form">
+    <form id="token-form" class="token-form" data-maintenance-ok>
       <input id="token-input" type="password" placeholder="New API token" autocomplete="off">
       <button class="btn primary" type="submit">Update token</button>
       <button class="btn danger" type="button" data-action="sign-out">Sign out</button>

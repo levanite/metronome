@@ -14,6 +14,31 @@ export function setModuleLoader(fn) { moduleLoader = fn; }
 let lastRouteKey = "";
 let lastSettingsTab = "";
 
+// Controls that only read data or change local UI state. Every other control is
+// disabled while maintenance mode is on, so a new mutating action fails closed
+// instead of needing to be remembered here. The server rejects mutations too.
+const IDLE_ACTIONS = new Set([
+  "refresh", "copy-value",
+  "settings-tab", "config-file", "theme-base", "theme-mode", "toggle-module",
+  "select-secret-host", "clear-secret-host", "open-config", "sign-out", "cancel-rename-key",
+  "maintenance-enter", "maintenance-leave",
+  "wg-clear", "wg-edit-hooks", "wg-cancel-hooks",
+  "kernel-add", "kernel-remove",
+]);
+
+// Selection controls that only change which item a panel shows.
+const IDLE_SELECTORS = "[data-node], [data-disk-host], [data-kernel-host], [data-kernel-group]";
+
+function applyMaintenanceGate(root) {
+  if (!state.maintenance) return;
+  root.querySelectorAll("button, input, select, textarea").forEach((node) => {
+    const action = node.getAttribute("data-action");
+    if (node.closest("[data-maintenance-ok]") || node.closest(IDLE_SELECTORS)) return;
+    if (action && IDLE_ACTIONS.has(action)) return;
+    node.disabled = true;
+  });
+}
+
 // Re-trigger a CSS animation that may already be applied to a persistent node.
 // A fresh node just gets the class; only a node that already carries it needs
 // the remove/reflow/add dance to restart.
@@ -195,17 +220,7 @@ function renderPage() {
 
   viewNode.innerHTML = html;
   paintDynamic(viewNode);
-  if (state.maintenance && ["module", "hosts", "secrets"].includes(route.name)) {
-    const blocked = "form input, form select, form textarea, form button:not([type='button']), "
-      + "[data-action='module-run'], [data-action='check'], [data-action='test-login'], "
-      + "[data-action='delete-host'], [data-action='rotate-key'], [data-action='rename-key'], "
-      + "[data-action='wg-provision-open'], [data-action='wg-edit-hooks'], [data-action='wg-adopt-open'], "
-      + "[data-action='kernel-drift-apply'], [data-action='kernel-drift-adopt'], "
-      + "[data-action='wireguard-drift-adopt']";
-    viewNode.querySelectorAll(blocked).forEach((node) => {
-      node.disabled = true;
-    });
-  }
+  applyMaintenanceGate(viewNode);
   const nextSide = viewNode.querySelector(".split-aside > .card");
   const nextTitle = nextSide ? (nextSide.querySelector(".panel-title")?.textContent || "") : "";
   if (nextSide && sideScroll && !routeChanged && nextTitle === prevTitle) {
