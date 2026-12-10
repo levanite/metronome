@@ -214,6 +214,38 @@ document.addEventListener("click", async (event) => {
         error: null,
       };
       renderPage();
+    } else if (action === "kernel-drift-apply" || action === "kernel-drift-adopt") {
+      const scope = button.dataset.scope;
+      const id = button.dataset.id;
+      const kcfg = (state.configDoc && state.configDoc.config && state.configDoc.config.kernel) || {};
+      if (scope === "group") {
+        if (action === "kernel-drift-apply") {
+          await runModuleAction("kernel", "apply-group", { group: id, values: (kcfg.groups || {})[id] || {} });
+        } else {
+          await runModuleAction("kernel", "adopt-group", { group: id });
+        }
+      } else {
+        if (action === "kernel-drift-apply") {
+          await runModuleAction("kernel", "apply", { hostId: id, values: (kcfg.hosts || {})[id] || {} });
+        } else {
+          await runModuleAction("kernel", "adopt", { hostId: id });
+        }
+      }
+    } else if (action === "wireguard-drift-adopt") {
+      const hostId = button.dataset.host;
+      const iface = button.dataset.interface;
+      if (!hostId || !iface) return;
+      try {
+        await api("/api/modules/wireguard/actions/adopt", {
+          method: "POST",
+          body: { hostId, interface: iface, externalizeKey: false },
+        });
+        toast("Config updated from discovery");
+        await loadAll();
+        await runModuleAction("wireguard", "discover");
+      } catch (err) {
+        await handleError(err);
+      }
     } else if (action === "settings-tab") {
       state.settingsTab = button.dataset.tab;
       renderPage();

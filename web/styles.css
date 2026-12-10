@@ -745,6 +745,9 @@ table.peers th, table.peers td { font-size: 11px; padding: 5px 8px; }
 .wg-adopt-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .wg-adopt-sub { color: var(--ink-2); font-size: 11px; margin-top: 3px; overflow-wrap: anywhere; }
 .wg-adopt-sub.mono { font-family: var(--mono); font-size: 10.5px; }
+.drift-list { display: flex; flex-direction: column; gap: 8px; }
+.drift-row { display: flex; align-items: center; gap: 12px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; }
+.drift-row .grow { min-width: 0; }
 .wg-provision-btn { width: 100%; }
 
 /* WireGuard provisioning --------------------------------------------------- */
