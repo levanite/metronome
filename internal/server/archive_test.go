@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"homelab/internal/archive"
 	"homelab/internal/capabilities"
 	"homelab/internal/modules"
 	"homelab/internal/server"
@@ -30,11 +31,12 @@ func newInstance(t *testing.T, passphrase string) (*store.Store, *vault.Vault, *
 	}
 	caps := capabilities.Detect()
 	srv := server.New(server.Options{
-		Store:    st,
-		Vault:    v,
-		Registry: modules.Build(caps),
-		Caps:     caps,
-		Version:  "test",
+		Store:      st,
+		Vault:      v,
+		Registry:   modules.Build(caps),
+		Caps:       caps,
+		Passphrase: passphrase,
+		Version:    "test",
 	})
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
@@ -206,6 +208,53 @@ func TestExportRequiresStrongPassword(t *testing.T) {
 	code, _ := postJSONBlob(t, ts, "/api/export", map[string]any{"password": "short"})
 	if code != http.StatusBadRequest {
 		t.Fatalf("weak password status = %d", code)
+	}
+}
+
+func TestExportIncludesInstanceSecrets(t *testing.T) {
+	ts, _ := newTestServer(t, "tok-secret")
+
+	payload, err := json.Marshal(map[string]any{"password": "export-pass"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/export", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("content-type", "application/json")
+	req.Header.Set("authorization", "Bearer tok-secret")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("export status = %d", res.StatusCode)
+	}
+	zipData, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	flat, _, err := archive.Extract(zipData, "export-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bundle struct {
+		Settings *struct {
+			VaultPassphrase string `json:"vaultPassphrase"`
+			APIToken        string `json:"apiToken"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal(flat, &bundle); err != nil {
+		t.Fatal(err)
+	}
+	if bundle.Settings == nil {
+		t.Fatal("export settings missing")
+	}
+	if bundle.Settings.VaultPassphrase != "test-passphrase" || bundle.Settings.APIToken != "tok-secret" {
+		t.Fatalf("unexpected settings: %+v", bundle.Settings)
 	}
 }
 

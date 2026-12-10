@@ -20,13 +20,14 @@ import (
 )
 
 type Options struct {
-	Store     *store.Store
-	Vault     *vault.Vault
-	Registry  *modules.Registry
-	Collector *collector.Collector
-	Caps      map[string]bool
-	Token     string
-	Version   string
+	Store      *store.Store
+	Vault      *vault.Vault
+	Registry   *modules.Registry
+	Collector  *collector.Collector
+	Caps       map[string]bool
+	Token      string
+	Passphrase string
+	Version    string
 }
 
 type Server struct {
