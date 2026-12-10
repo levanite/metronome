@@ -779,13 +779,13 @@ func suggestWGInterface(configs []string, ifaces []WGInterface) string {
 	for _, iface := range ifaces {
 		used[iface.Name] = true
 	}
-	for i := 0; i < 100; i++ {
+	for i := 0; i < 10000; i++ {
 		name := fmt.Sprintf("wg%d", i)
 		if !used[name] {
 			return name
 		}
 	}
-	return "wg0"
+	return ""
 }
 
 func suggestWGPort(ifaces []WGInterface) int {

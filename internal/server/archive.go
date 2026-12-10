@@ -240,7 +240,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 	keysCreated, keysSkipped := 0, 0
 	for _, k := range bundle.Keys {
 		name := strings.TrimSpace(k.Name)
-		if !validKeyName(name) || !validKeyType(k.Type) || strings.TrimSpace(k.PublicKey) == "" || k.PrivateKey == "" {
+		if !validKeyName(name) || !validKeyType(k.Type) || strings.TrimSpace(k.PublicKey) == "" || k.PrivateKey == "" || len(k.Comment) > 1024 {
 			rollback()
 			return 0, nil, apperr.New(400, "archive key %q is invalid", name)
 		}
@@ -313,7 +313,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 			rollback()
 			return 0, nil, apperr.New(400, "archive host %q has an invalid port", name)
 		}
-		if len(h.GroupName) > 64 || len(h.Tags) > 1000 {
+		if !validGroupName(h.GroupName) || !validTags(h.Tags) {
 			rollback()
 			return 0, nil, apperr.New(400, "archive host %q has oversized metadata", name)
 		}

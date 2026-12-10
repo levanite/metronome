@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -83,6 +84,16 @@ func TestProvisionLockSerializes(t *testing.T) {
 	wg.Wait()
 	if overlapped != 0 {
 		t.Fatal("provision lock allowed overlapping critical sections")
+	}
+}
+
+func TestSuggestWGInterfaceDoesNotCollide(t *testing.T) {
+	used := make([]string, 0, 100)
+	for i := 0; i < 100; i++ {
+		used = append(used, fmt.Sprintf("wg%d", i))
+	}
+	if got := suggestWGInterface(used, nil); got != "wg100" {
+		t.Fatalf("suggested %q, want wg100", got)
 	}
 }
 

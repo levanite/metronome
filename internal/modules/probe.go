@@ -154,5 +154,20 @@ func parseOSRelease(out string) (string, string) {
 	if name == "" {
 		name = id
 	}
+	id = cleanOSValue(id, 64)
+	name = cleanOSValue(name, 128)
 	return id, name
+}
+
+func cleanOSValue(value string, limit int) string {
+	value = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, value)
+	if len(value) > limit {
+		value = value[:limit]
+	}
+	return value
 }
