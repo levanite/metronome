@@ -128,7 +128,7 @@ func TestWGExternalizeRefusesDifferentKey(t *testing.T) {
 }
 
 func TestWGInterfaceKeyMode(t *testing.T) {
-	if mode, _, _ := wgInterfaceKeyMode(WGInterface{}); mode != "partial" {
+	if mode, _, _ := wgInterfaceKeyMode(WGInterface{}); mode != "readonly" {
 		t.Fatalf("no-config mode = %q", mode)
 	}
 	conf := "/etc/wireguard/wg0.conf"

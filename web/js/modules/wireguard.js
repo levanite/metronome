@@ -248,7 +248,7 @@ function wgNodeList(topo) {
   const rows = nodes.map((n) => `<button class="pick-item wg-node-row" data-node="${esc(n.id)}">
       <span class="strong">${esc(n.label || n.hostName || n.id)}</span>
       <span class="muted small mono">${esc(wgNodeAddress(n) || "-")}</span>
-      ${n.external ? `<span class="tag">external</span>` : n.partiallyManaged ? `<span class="tag">partially managed</span>` : ""}
+      ${n.external ? `<span class="tag">external</span>` : n.readOnly ? `<span class="tag">read-only</span>` : ""}
     </button>`).join("");
   return panel(`<div class="panel-head"><div class="panel-title">Nodes</div><span class="muted small">${nodes.length}</span></div>
     <div class="pick wg-node-list">${rows}</div>${foot}`, "wg-nodes-panel");
@@ -316,7 +316,7 @@ function wgPanel(topo, hosts) {
   return panel(`${wgPanelHead("registered host")}
     <div class="panel-title wg-node-title">${esc(node.hostName || node.label)}</div>
     <div class="wg-node-sub mono">${esc(primary)}</div>
-    ${node.partiallyManaged ? `<div class="wg-node-sub">Partially managed - config and key owned outside wg-quick</div>` : ""}
+    ${node.readOnly ? `<div class="wg-node-sub">Read-only - config and key owned outside wg-quick</div>` : ""}
     ${wgSection("Addresses", addresses)}
     ${wgSection("Interface", iface)}
     ${wgKeySection(node.publicKey)}
@@ -591,10 +591,10 @@ function syncAdoptModal(p, data) {
 function wgAdoptPreview(p, externalize) {
   const members = (p.members || []).map((m) => `
     <div class="wg-adopt-row">
-      <div class="wg-adopt-head"><span class="strong">${esc(m.hostName)} / ${esc(m.interface)}</span><span class="tag">${m.exists ? "merge" : "new"}</span>${m.partial ? `<span class="tag">partially managed</span>` : ""}</div>
+      <div class="wg-adopt-head"><span class="strong">${esc(m.hostName)} / ${esc(m.interface)}</span><span class="tag">${m.exists ? "merge" : "new"}</span>${m.readOnly ? `<span class="tag">read-only</span>` : ""}</div>
       <div class="wg-adopt-sub mono">${esc((m.addresses || []).join(", ") || "-")} · port ${esc(String(m.listenPort || "-"))}</div>
       <div class="wg-adopt-sub">${m.peers} peers · ${m.newPeers} new${m.conflicts && m.conflicts.length ? ` · ${m.conflicts.length} conflict(s)` : ""}</div>
-      ${m.partial
+      ${m.readOnly
         ? `<div class="wg-adopt-sub">config: managed outside wg-quick; left as-is</div>`
         : `<div class="wg-adopt-sub">key: ${esc(m.keyMode)}${m.keyFile ? ` · ${esc(m.keyFile)}` : ""}${m.keyWarning ? ` · ${esc(m.keyWarning)}` : ""}</div>`}
     </div>`).join("");

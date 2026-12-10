@@ -22,6 +22,9 @@ import (
 //   - `wg show all` / `wg show interfaces` print "(hidden)" for private and
 //     preshared keys.
 //   - `ip -brief addr` and systemd unit status carry no key material.
+//   - The interface config is grepped only for PostUp/PostDown and peer
+//     PublicKey/Endpoint lines, so literal endpoint hostnames survive even
+//     though `wg show` reports the resolved IP.
 //
 // It deliberately avoids `wg showconf`, `wg dump`, `private-key`, and
 // `preshared-keys`, and never cats config files.
@@ -38,6 +41,13 @@ for i in $("$WG" show interfaces 2>/dev/null); do
   [ -e "$f" ] || continue
   echo "@@IFACE $i"
   grep -E '^[[:space:]]*(PostUp|PostDown)[[:space:]]*=' "$f" 2>/dev/null || true
+done
+echo @@PEERCONF
+for i in $("$WG" show interfaces 2>/dev/null); do
+  f="/etc/wireguard/$i.conf"
+  [ -e "$f" ] || continue
+  echo "@@PEERIFACE $i"
+  grep -E '^[[:space:]]*\[Peer\]|^[[:space:]]*PublicKey[[:space:]]*=|^[[:space:]]*Endpoint[[:space:]]*=' "$f" 2>/dev/null || true
 done
 echo @@ADDRS
 ADDR_OUT=$(ip -brief addr show 2>&1) || ADDR_OUT=$(ip addr show 2>&1) || true
@@ -128,14 +138,14 @@ type WGNode struct {
 	ManagementAddress string   `json:"managementAddress,omitempty"`
 	WGAddresses       []string `json:"wgAddresses,omitempty"`
 	External          bool     `json:"external,omitempty"`
-	// PartiallyManaged means the interface has no wg-quick config; the controller
-	// observes it but does not own its config or key.
-	PartiallyManaged bool   `json:"partiallyManaged,omitempty"`
-	Label            string `json:"label"`
-	Endpoint         string `json:"endpoint,omitempty"`
-	AllowedIPs       string `json:"allowedIPs,omitempty"`
-	LatestHandshake  string `json:"latestHandshake,omitempty"`
-	Transfer         string `json:"transfer,omitempty"`
+	// ReadOnly means the interface has no wg-quick config; the controller observes
+	// it but does not own its config or key.
+	ReadOnly        bool   `json:"readOnly,omitempty"`
+	Label           string `json:"label"`
+	Endpoint        string `json:"endpoint,omitempty"`
+	AllowedIPs      string `json:"allowedIPs,omitempty"`
+	LatestHandshake string `json:"latestHandshake,omitempty"`
+	Transfer        string `json:"transfer,omitempty"`
 }
 
 // WGLink is an undirected link between two nodes.
@@ -297,6 +307,7 @@ func discoverHost(host store.Host, st *store.Store, v *vault.Vault) HostResult {
 	units := parseUnits(sections["@@UNITS"])
 	wgIfaces := parseWGInterfaces(sections["@@IFACES"])
 	hooks := parseWGHooks(sections["@@CONF"])
+	peerEndpoints := parseWGPeerEndpoints(sections["@@PEERCONF"])
 	res.LocalIPs = detectLocalIPs(addresses, wgIfaces)
 	for i := range ifaces {
 		ifaces[i].Addresses = addresses[ifaces[i].Name]
@@ -305,6 +316,13 @@ func discoverHost(host store.Host, st *store.Store, v *vault.Vault) HostResult {
 		}
 		if ifaces[i].Peers == nil {
 			ifaces[i].Peers = []WGPeer{}
+		}
+		if eps, ok := peerEndpoints[ifaces[i].Name]; ok {
+			for j := range ifaces[i].Peers {
+				if literal := eps[ifaces[i].Peers[j].PublicKey]; literal != "" {
+					ifaces[i].Peers[j].Endpoint = literal
+				}
+			}
 		}
 		if h, ok := hooks[ifaces[i].Name]; ok {
 			ifaces[i].ConfigFile = wgDir + "/" + ifaces[i].Name + ".conf"
@@ -401,11 +419,11 @@ type wgDesiredInterface struct {
 	PreservePrivateKey bool     `json:"preservePrivateKey,omitempty"`
 	PostUp             []string `json:"postUp,omitempty"`
 	PostDown           []string `json:"postDown,omitempty"`
-	// PartiallyManaged marks an interface the controller can observe and record
-	// but must not render or overwrite. It runs without a wg-quick config, so
-	// its config and key are owned elsewhere.
-	PartiallyManaged bool            `json:"partiallyManaged,omitempty"`
-	Peers            []wgDesiredPeer `json:"peers,omitempty"`
+	// ReadOnly marks an interface the controller can observe and record but must
+	// not render or overwrite. It runs without a wg-quick config, so its config
+	// and key are owned elsewhere.
+	ReadOnly bool            `json:"readOnly,omitempty"`
+	Peers    []wgDesiredPeer `json:"peers,omitempty"`
 }
 
 // wgDesiredPeer is one peer block. HostID/Interface are set for managed peers;
@@ -732,7 +750,7 @@ echo @@OK
 func splitSections(raw string) map[string]string {
 	markers := map[string]bool{
 		"@@NOWG": true, "@@WG": true, "@@WGERR": true, "@@IFACES": true, "@@IFERR": true,
-		"@@CONF": true, "@@ADDRS": true, "@@UNITS": true, "@@QUICK": true,
+		"@@CONF": true, "@@PEERCONF": true, "@@ADDRS": true, "@@UNITS": true, "@@QUICK": true,
 		"@@CONFIGS": true, "@@END": true,
 	}
 	out := map[string]string{}
@@ -814,7 +832,11 @@ func parseWGShowAll(out string) []WGInterface {
 		case peer != nil && strings.HasPrefix(lower, "preshared key:"):
 			// Never captured.
 		case peer != nil && strings.HasPrefix(lower, "endpoint:"):
-			peer.Endpoint = strings.TrimSpace(strings.TrimPrefix(trimmed, "endpoint:"))
+			v := strings.TrimSpace(strings.TrimPrefix(trimmed, "endpoint:"))
+			if v == "(none)" {
+				v = ""
+			}
+			peer.Endpoint = v
 		case peer != nil && strings.HasPrefix(lower, "allowed ips:"):
 			peer.AllowedIPs = strings.TrimSpace(strings.TrimPrefix(trimmed, "allowed ips:"))
 		case peer != nil && strings.HasPrefix(lower, "latest handshake:"):
@@ -916,7 +938,7 @@ func InferTopology(hosts []HostResult) Topology {
 				ManagementAddress: h.Address,
 				WGAddresses:       wgAddrs,
 				Label:             label,
-				PartiallyManaged:  ifc.ConfigFile == "",
+				ReadOnly:          ifc.ConfigFile == "",
 			}
 			if _, exists := managed[node.ID]; !exists {
 				managed[node.ID] = node
@@ -1277,6 +1299,45 @@ func parseWGHooks(raw string) map[string]WGHooks {
 			h.PostDown = append(h.PostDown, val)
 		}
 		out[cur] = h
+	}
+	return out
+}
+
+// parseWGPeerEndpoints reads the @@PEERCONF grep: each [Peer] block's
+// PublicKey and literal Endpoint. The config file keeps a configured hostname
+// where `wg show` reports the resolved IP.
+func parseWGPeerEndpoints(raw string) map[string]map[string]string {
+	out := map[string]map[string]string{}
+	iface := ""
+	pub := ""
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "@@PEERIFACE ") {
+			iface = strings.TrimSpace(strings.TrimPrefix(line, "@@PEERIFACE "))
+			if _, ok := out[iface]; !ok {
+				out[iface] = map[string]string{}
+			}
+			pub = ""
+			continue
+		}
+		lower := strings.ToLower(line)
+		switch {
+		case strings.HasPrefix(lower, "[peer]"):
+			pub = ""
+		case strings.HasPrefix(lower, "publickey"):
+			if _, v, ok := strings.Cut(line, "="); ok {
+				pub = strings.TrimSpace(v)
+			}
+		case strings.HasPrefix(lower, "endpoint"):
+			if _, v, ok := strings.Cut(line, "="); ok && pub != "" {
+				if ep := strings.TrimSpace(v); ep != "" && ep != "(none)" {
+					out[iface][pub] = ep
+				}
+			}
+		}
 	}
 	return out
 }

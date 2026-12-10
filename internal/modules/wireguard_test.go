@@ -191,6 +191,40 @@ func TestInferTopologyUsesLocalIP(t *testing.T) {
 	}
 }
 
+func TestParseWGPeerEndpoints(t *testing.T) {
+	raw := `@@PEERIFACE wg0
+[Peer]
+PublicKey = ABC=
+Endpoint = vpn.example.com:51820
+[Peer]
+PublicKey = DEF=
+Endpoint = 203.0.113.5:51820
+@@PEERIFACE wg1
+[Peer]
+PublicKey = GHI=
+`
+	eps := parseWGPeerEndpoints(raw)
+	if eps["wg0"]["ABC="] != "vpn.example.com:51820" {
+		t.Fatalf("literal endpoint = %q", eps["wg0"]["ABC="])
+	}
+	if eps["wg0"]["DEF="] != "203.0.113.5:51820" {
+		t.Fatalf("ip endpoint = %q", eps["wg0"]["DEF="])
+	}
+	if _, ok := eps["wg1"]["GHI="]; ok {
+		t.Fatal("peer without an endpoint should be absent")
+	}
+}
+
+func TestParseWGShowAllEndpointNone(t *testing.T) {
+	ifaces := parseWGShowAll("interface: wg0\n  public key: X\n  listening port: 1\n\npeer: Y\n  endpoint: (none)\n  allowed ips: 10.0.0.2/32\n")
+	if len(ifaces) != 1 || len(ifaces[0].Peers) != 1 {
+		t.Fatalf("interfaces = %+v", ifaces)
+	}
+	if ifaces[0].Peers[0].Endpoint != "" {
+		t.Fatalf("(none) endpoint = %q", ifaces[0].Peers[0].Endpoint)
+	}
+}
+
 func TestParseWGHooks(t *testing.T) {
 	raw := `@@IFACE wg0
 PostUp = nft -f /a.nft

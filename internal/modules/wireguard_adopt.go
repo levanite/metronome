@@ -29,7 +29,7 @@ type AdoptMember struct {
 	KeyMode    string   `json:"keyMode"`
 	KeyFile    string   `json:"keyFile,omitempty"`
 	KeyWarning string   `json:"keyWarning,omitempty"`
-	Partial    bool     `json:"partial,omitempty"`
+	ReadOnly   bool     `json:"readOnly,omitempty"`
 }
 
 // AdoptPreview is returned by both the preview and adopt actions.
@@ -92,7 +92,7 @@ func adoptWGPreview(ctx *Context, input map[string]any) (any, error) {
 			KeyMode:    mode,
 			KeyFile:    path,
 			KeyWarning: warning,
-			Partial:    mode == "partial",
+			ReadOnly:   mode == "readonly",
 		})
 	}
 	return preview, nil
@@ -147,7 +147,7 @@ func adoptWG(ctx *Context, input map[string]any) (any, error) {
 			KeyMode:    mode,
 			KeyFile:    path,
 			KeyWarning: warning,
-			Partial:    mode == "partial",
+			ReadOnly:   mode == "readonly",
 		})
 	}
 
@@ -159,7 +159,7 @@ func adoptWG(ctx *Context, input map[string]any) (any, error) {
 		existing, exists := cfg[key]
 		if exists && wgHasDesiredState(existing) {
 			added, conflicts := mergeDesiredPeers(&existing, peers)
-			existing.PartiallyManaged = st.Interface.ConfigFile == ""
+			existing.ReadOnly = st.Interface.ConfigFile == ""
 			if st.mode != "file" {
 				existing.PreservePrivateKey = true
 			}
@@ -176,7 +176,7 @@ func adoptWG(ctx *Context, input map[string]any) (any, error) {
 				ListenPort:         st.Interface.ListenPort,
 				PrivateKeyFile:     st.path,
 				PreservePrivateKey: st.mode != "file",
-				PartiallyManaged:   st.Interface.ConfigFile == "",
+				ReadOnly:           st.Interface.ConfigFile == "",
 				PostUp:             filterWGKeyHooks(st.Interface.PostUp),
 				PostDown:           st.Interface.PostDown,
 				Peers:              peers,
@@ -439,7 +439,7 @@ func sameStrings(a, b []string) bool {
 // verified, and "inline" means no key hook was found.
 func wgInterfaceKeyMode(iface WGInterface) (mode, path, warning string) {
 	if iface.ConfigFile == "" {
-		return "partial", "", "no wg-quick config; managed outside wg-quick (e.g. NetworkManager)"
+		return "readonly", "", "no wg-quick config; managed outside wg-quick (e.g. NetworkManager)"
 	}
 	if iface.KeyFile != nil {
 		if iface.KeyFile.Exists && iface.KeyFile.Regular {
