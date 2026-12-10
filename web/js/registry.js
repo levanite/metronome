@@ -35,10 +35,10 @@ const MODULE_UI = {
     autoAction: "discover",
     view: viewKernel,
     onResult(prev, result, actionId) {
-      if (actionId === "apply" && result && result.host && prev && Array.isArray(prev.hosts)) {
+      if ((actionId === "apply" || actionId === "adopt") && result && result.host && prev && Array.isArray(prev.hosts)) {
         return { ...prev, hosts: prev.hosts.map((h) => (h.hostId === result.host.hostId ? result.host : h)) };
       }
-      if (actionId === "apply-group") {
+      if (actionId === "apply-group" || actionId === "adopt-group") {
         // Keep the discovery snapshot; record the per-host outcome for the UI.
         modUi("kernel").groupResult = result;
         return prev;

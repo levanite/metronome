@@ -60,6 +60,14 @@ The Definitive config editor shows `state.json` verbatim. It is read-only until
 maintenance is on, then saves go through validation and a revision check. Leaving
 maintenance resumes collectors immediately and probes on the next check cycle.
 
+## Drift
+
+Kernel and WireGuard pages compare the saved module config against the latest
+discovery. Kernel drift can apply the saved values or copy the actual values back
+into config. WireGuard drift can add missing peers to config; other differences
+link to the config editor. This is a shallow check, not the planned convergence
+engine.
+
 ## Implementation notes
 
 - The CSP blocks inline `style`, so dynamic styles use `data-bg` / `data-w` and

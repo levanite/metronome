@@ -181,7 +181,9 @@ function renderPage() {
     const blocked = "form input, form select, form textarea, form button:not([type='button']), "
       + "[data-action='module-run'], [data-action='check'], [data-action='test-login'], "
       + "[data-action='delete-host'], [data-action='rotate-key'], [data-action='rename-key'], "
-      + "[data-action='wg-provision-open'], [data-action='wg-edit-hooks'], [data-action='wg-adopt-open']";
+      + "[data-action='wg-provision-open'], [data-action='wg-edit-hooks'], [data-action='wg-adopt-open'], "
+      + "[data-action='kernel-drift-apply'], [data-action='kernel-drift-adopt'], "
+      + "[data-action='wireguard-drift-adopt']";
     viewNode.querySelectorAll(blocked).forEach((node) => {
       node.disabled = true;
     });

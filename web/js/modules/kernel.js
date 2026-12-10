@@ -1,4 +1,4 @@
-import { modState, modUi } from "../state.js";
+import { state, modState, modUi } from "../state.js";
 import { esc, timeAgo } from "../util.js";
 import { section, panel, panelEmpty, splitList } from "../layout.js";
 
@@ -15,10 +15,99 @@ export function viewKernel(mod) {
   if (!ms.data) return header + `<div class="card"><p class="empty">No data yet.</p></div>`;
 
   const errBox = ms.error ? section("Last action", `<div class="warnbox">${esc(ms.error)}</div>`) : "";
-  return header + errBox + splitList(kernelListView(ms.data), kernelMain(ms.data));
+  return header + errBox + kernelDrift(ms.data) + splitList(kernelListView(ms.data), kernelMain(ms.data));
 }
 
 // One list column: groups first, then hosts, separated by a labelled divider.
+function entriesMap(entries) {
+  const out = {};
+  for (const e of entries || []) {
+    if (e && e.key) out[e.key] = e.value;
+  }
+  return out;
+}
+
+function diffKernel(desired, actual) {
+  const missing = [];
+  const changed = [];
+  const extra = [];
+  for (const key of Object.keys(desired)) {
+    if (!(key in actual)) missing.push(key);
+    else if (actual[key] !== desired[key]) changed.push(key);
+  }
+  for (const key of Object.keys(actual)) {
+    if (!(key in desired)) extra.push(key);
+  }
+  return { missing, changed, extra, total: missing.length + changed.length + extra.length };
+}
+
+function kernelDrift(data) {
+  const cfg = state.configDoc && state.configDoc.config && state.configDoc.config.kernel;
+  if (!cfg || typeof cfg !== "object") return "";
+  const desiredHosts = cfg.hosts || {};
+  const desiredGroups = cfg.groups || {};
+  const hostIDs = Object.keys(desiredHosts);
+  const groupNames = Object.keys(desiredGroups);
+  if (!hostIDs.length && !groupNames.length) return "";
+
+  const byHost = new Map((data.hosts || []).map((h) => [h.hostId, h]));
+  const groupActual = new Map();
+  for (const h of data.hosts || []) {
+    if (h.ok && h.groupName && !groupActual.has(h.groupName)) groupActual.set(h.groupName, h.groupEntries || []);
+  }
+
+  const rows = [];
+  for (const id of hostIDs) {
+    const desired = desiredHosts[id] || {};
+    const host = byHost.get(id);
+    if (!host) {
+      rows.push(kernelDriftRow("host", id, "host not found", null));
+      continue;
+    }
+    if (!host.ok) {
+      rows.push(kernelDriftRow("host", id, host.error || "scan failed", null));
+      continue;
+    }
+    const diff = diffKernel(desired, entriesMap(host.entries));
+    if (diff.total) rows.push(kernelDriftRow("host", id, host.hostName || id, diff));
+  }
+  for (const name of groupNames) {
+    const desired = desiredGroups[name] || {};
+    const entries = groupActual.get(name);
+    if (!entries) {
+      rows.push(kernelDriftRow("group", name, "no reachable host in group", null));
+      continue;
+    }
+    const diff = diffKernel(desired, entriesMap(entries));
+    if (diff.total) rows.push(kernelDriftRow("group", name, name, diff));
+  }
+
+  if (!rows.length) {
+    return section("Drift", `<p class="hint">Saved kernel config matches the hosts.</p>`);
+  }
+  return section("Drift", `<p class="hint">${rows.length} scope${rows.length === 1 ? "" : "s"} differ from the saved config.</p><div class="drift-list">${rows.join("")}</div>`);
+}
+
+function kernelDriftRow(scope, id, label, diff) {
+  const detail = diff
+    ? [
+        diff.missing.length ? `missing: ${diff.missing.join(", ")}` : "",
+        diff.changed.length ? `changed: ${diff.changed.join(", ")}` : "",
+        diff.extra.length ? `extra: ${diff.extra.join(", ")}` : "",
+      ].filter(Boolean).join(" · ")
+    : "could not compare";
+  const actions = diff
+    ? `<div class="action-row">
+        <button class="btn xs" data-action="kernel-drift-apply" data-scope="${scope}" data-id="${esc(id)}">Apply saved</button>
+        <button class="btn xs ghost" data-action="kernel-drift-adopt" data-scope="${scope}" data-id="${esc(id)}">Save actual</button>
+      </div>`
+    : "";
+  return `<div class="drift-row">
+    <div class="grow"><div class="strong">${esc(label)} <span class="tag">${esc(scope)}</span></div><div class="muted small">${esc(detail)}</div></div>
+    ${actions}
+  </div>`;
+}
+
 function kernelListView(data) {
   const ui = modUi("kernel");
   const groups = (data.groups || []).slice().sort((a, b) => a.name.localeCompare(b.name));

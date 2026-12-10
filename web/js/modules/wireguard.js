@@ -47,6 +47,7 @@ function wireGuardBody(data) {
     : `<div class="card wg-map"><p class="empty">No nodes discovered.</p></div>`;
 
   return `<div class="card wg-topo-card">${topoBar}</div>
+    ${wgDrift(data)}
     ${splitSide(map, wgPanel(detected, data.hosts || []))}`;
 }
 
@@ -129,6 +130,98 @@ function wgGraph(topo, effective) {
       <span><i class="sw ip"></i>linked by IP</span>
       <span class="muted">click a node for details</span>
     </div>`;
+}
+
+function wgDrift(data) {
+  const cfg = state.configDoc && state.configDoc.config && state.configDoc.config.wireguard;
+  const desired = (cfg && cfg.interfaces) || {};
+  if (!desired || typeof desired !== "object" || !Object.keys(desired).length) return "";
+
+  const byHost = new Map((data.hosts || []).map((h) => [h.hostId, h]));
+  const rows = [];
+  for (const [hostId, ifaces] of Object.entries(desired)) {
+    const host = byHost.get(hostId);
+    for (const [name, want] of Object.entries(ifaces || {})) {
+      const label = `${host ? host.hostName : hostId} / ${name}`;
+      if (!host) {
+        rows.push(wgDriftRow(label, "host is no longer registered", false, null, null));
+        continue;
+      }
+      if (!host.ok) {
+        rows.push(wgDriftRow(label, host.error || "host unreachable", false, null, null));
+        continue;
+      }
+      const actual = (host.interfaces || []).find((i) => i.name === name);
+      if (!actual) {
+        rows.push(wgDriftRow(label, "interface is missing on the host", false, null, null));
+        continue;
+      }
+      const details = [];
+      let canAdd = false;
+      let needsConfig = false;
+      if (!sameSet(want.addresses || [], actual.addresses || [])) {
+        details.push("addresses differ");
+        needsConfig = true;
+      }
+      if ((want.listenPort || 0) !== (actual.listenPort || 0)) {
+        details.push("listen port differs");
+        needsConfig = true;
+      }
+      const wantPeers = new Map((want.peers || []).map((p) => [p.publicKey, p]));
+      const actualPeers = new Map((actual.peers || []).map((p) => [p.publicKey, p]));
+      const missing = [...wantPeers.keys()].filter((k) => !actualPeers.has(k));
+      const extra = [...actualPeers.keys()].filter((k) => !wantPeers.has(k));
+      const cidrDiffs = [...wantPeers.keys()].filter((k) => {
+        if (!actualPeers.has(k)) return false;
+        const a = splitCidrs(actualPeers.get(k).allowedIPs || "");
+        return !sameSet(wantPeers.get(k).allowedIPs || [], a);
+      });
+      if (missing.length) {
+        details.push(`${missing.length} peer(s) missing on host`);
+        canAdd = true;
+      }
+      if (extra.length) {
+        details.push(`${extra.length} extra peer(s) on host`);
+        needsConfig = true;
+      }
+      if (cidrDiffs.length) {
+        details.push(`${cidrDiffs.length} peer allowedIPs differ`);
+        needsConfig = true;
+      }
+      if (details.length) {
+        rows.push(wgDriftRow(label, details.join(" · "), canAdd, hostId, name, needsConfig));
+      }
+    }
+  }
+
+  if (!rows.length) {
+    return section("Drift", `<p class="hint">Saved WireGuard config matches discovery.</p>`);
+  }
+  return section("Drift", `<p class="hint">${rows.length} interface${rows.length === 1 ? "" : "s"} differ from discovery. Missing peers can be added to config; other differences need the config editor.</p><div class="drift-list">${rows.join("")}</div>`);
+}
+
+function wgDriftRow(label, detail, canAdd, hostId, iface, needsConfig = false) {
+  const actions = [];
+  if (canAdd) {
+    actions.push(`<button class="btn xs" data-action="wireguard-drift-adopt" data-host="${esc(hostId || "")}" data-interface="${esc(iface || "")}">Add missing</button>`);
+  }
+  if (needsConfig) {
+    actions.push(`<button class="btn xs ghost" data-action="open-config">Open config</button>`);
+  }
+  return `<div class="drift-row">
+    <div class="grow"><div class="strong">${esc(label)}</div><div class="muted small">${esc(detail)}</div></div>
+    ${actions.length ? `<div class="action-row">${actions.join("")}</div>` : ""}
+  </div>`;
+}
+
+function splitCidrs(value) {
+  return String(value || "").split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+function sameSet(a, b) {
+  const x = [...a].map(String).sort();
+  const y = [...b].map(String).sort();
+  return x.length === y.length && x.every((v, i) => v === y[i]);
 }
 
 function wgNodeAddress(n) {

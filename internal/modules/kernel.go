@@ -122,11 +122,25 @@ func Kernel() *Module {
 				Run:         discoverKernel,
 			},
 			{
+				ID:          "adopt",
+				Name:        "Save discovered config",
+				Description: "Copy this host's current parameters into the definitive config.",
+				InputSchema: []Field{{Name: "hostId", Type: "string", Label: "Host", Required: true}},
+				Run:         adoptKernel,
+			},
+			{
 				ID:          "apply",
 				Name:        "Save",
 				Description: "Write and apply the parameter list.",
 				InputSchema: []Field{{Name: "hostId", Type: "string", Label: "Host", Required: true}},
 				Run:         applyKernel,
+			},
+			{
+				ID:          "adopt-group",
+				Name:        "Save discovered group",
+				Description: "Copy the group file currently on the hosts into the definitive config.",
+				InputSchema: []Field{{Name: "group", Type: "string", Label: "Group", Required: true}},
+				Run:         adoptKernelGroup,
 			},
 			{
 				ID:          "apply-group",
@@ -320,6 +334,72 @@ var kernelGroupRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // applyKernelGroup persists the group defaults (the config is the source of
 // truth) and writes the lower-priority file to every host in the group.
+func adoptKernel(ctx *Context, input map[string]any) (any, error) {
+	hostID, _ := input["hostId"].(string)
+	host, ok := ctx.Store.GetHost(hostID)
+	if !ok {
+		return nil, apperr.New(404, "host not found")
+	}
+	scanned := scanKernelHost(host, ctx.Store, ctx.Vault)
+	if !scanned.OK {
+		return nil, apperr.New(502, "scan failed: %s", scanned.Error)
+	}
+	if err := saveKernelHostValues(ctx.Store, host.ID, kernelEntriesMap(scanned.Entries)); err != nil {
+		return nil, err
+	}
+	_ = ctx.Store.Audit("kernel.adopt", host.Name, kernelFile, "system")
+	return map[string]any{"host": scanned, "file": kernelFile}, nil
+}
+
+func adoptKernelGroup(ctx *Context, input map[string]any) (any, error) {
+	group, _ := input["group"].(string)
+	group = strings.TrimSpace(group)
+	if !kernelGroupRe.MatchString(group) {
+		return nil, apperr.New(400, "invalid group name")
+	}
+	hosts := []store.Host{}
+	for _, h := range ctx.Store.ListHosts() {
+		if h.GroupName == group {
+			hosts = append(hosts, h)
+		}
+	}
+	if len(hosts) == 0 {
+		return nil, apperr.New(404, "no hosts in group")
+	}
+	results := scanHosts(hosts, 6, func(h store.Host) KernelHost {
+		return scanKernelHost(h, ctx.Store, ctx.Vault)
+	})
+	entries := []KernelEntry{}
+	found := false
+	for _, r := range results {
+		if r.OK {
+			entries = r.GroupEntries
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, apperr.New(502, "could not read the group file from any host")
+	}
+	groups := loadKernelGroups(ctx.Store)
+	groups[group] = kernelEntriesMap(entries)
+	if err := saveKernelGroups(ctx.Store, groups); err != nil {
+		return nil, err
+	}
+	_ = ctx.Store.Audit("kernel.group.adopt", group, kernelGroupFile, "system")
+	return map[string]any{"group": group, "file": kernelGroupFile, "hosts": results}, nil
+}
+
+func kernelEntriesMap(entries []KernelEntry) map[string]string {
+	out := map[string]string{}
+	for _, e := range entries {
+		if e.Key != "" {
+			out[e.Key] = e.Value
+		}
+	}
+	return out
+}
+
 func applyKernelGroup(ctx *Context, input map[string]any) (any, error) {
 	group, _ := input["group"].(string)
 	group = strings.TrimSpace(group)
