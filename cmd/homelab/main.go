@@ -39,13 +39,14 @@ func main() {
 	registry := modules.Build(caps)
 	coll := collector.New(registry, &modules.Context{Store: st, Vault: v}, cfg.CollectInterval)
 	handler := server.New(server.Options{
-		Store:     st,
-		Vault:     v,
-		Registry:  registry,
-		Collector: coll,
-		Caps:      caps,
-		Token:     cfg.Token,
-		Version:   config.Version,
+		Store:      st,
+		Vault:      v,
+		Registry:   registry,
+		Collector:  coll,
+		Caps:       caps,
+		Token:      cfg.Token,
+		Passphrase: cfg.Passphrase,
+		Version:    config.Version,
 	})
 
 	monitorCtx, stopMonitor := context.WithCancel(context.Background())

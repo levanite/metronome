@@ -24,6 +24,14 @@ type exportBundle struct {
 	Hosts     []exportHost               `json:"hosts"`
 	Keys      []exportKey                `json:"keys"`
 	Config    map[string]json.RawMessage `json:"config"`
+	Settings  *exportSettings            `json:"settings,omitempty"`
+}
+
+// exportSettings carries the instance credentials needed to restore the same
+// deployment. It only ever appears inside the encrypted payload.
+type exportSettings struct {
+	VaultPassphrase string `json:"vaultPassphrase,omitempty"`
+	APIToken        string `json:"apiToken,omitempty"`
 }
 
 type exportHost struct {
@@ -98,6 +106,12 @@ func (s *Server) buildExport() (exportBundle, error) {
 		Hosts:     []exportHost{},
 		Keys:      []exportKey{},
 		Config:    s.opts.Store.ModuleConfig(),
+	}
+	if s.opts.Passphrase != "" || s.opts.Token != "" {
+		b.Settings = &exportSettings{
+			VaultPassphrase: s.opts.Passphrase,
+			APIToken:        s.opts.Token,
+		}
 	}
 
 	for _, pub := range s.opts.Store.ListKeys() {

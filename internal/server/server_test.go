@@ -30,12 +30,13 @@ func newTestServer(t *testing.T, token string) (*httptest.Server, *store.Store) 
 	}
 	caps := capabilities.Detect()
 	srv := server.New(server.Options{
-		Store:    st,
-		Vault:    v,
-		Registry: modules.Build(caps),
-		Caps:     caps,
-		Token:    token,
-		Version:  "test",
+		Store:      st,
+		Vault:      v,
+		Registry:   modules.Build(caps),
+		Caps:       caps,
+		Token:      token,
+		Passphrase: "test-passphrase",
+		Version:    "test",
 	})
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
