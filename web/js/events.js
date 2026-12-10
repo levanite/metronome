@@ -6,6 +6,7 @@ import { loadAll, handleError, runModuleAction, applyConfigFiles } from "./actio
 import { renderPage } from "./render.js";
 import { setBase, setMode } from "./theme.js";
 import { confirmModal } from "./modal.js";
+import { kernelEntryValues } from "./modules/kernel.js";
 
 const splitLines = (value) => String(value || "").split("\n").map((s) => s.trim()).filter(Boolean);
 
@@ -386,22 +387,10 @@ document.addEventListener("submit", async (event) => {
     await runModuleAction(moduleId, actionId, input);
   } else if (form.classList.contains("kernel-form")) {
     event.preventDefault();
-    const values = {};
-    form.querySelectorAll(".kernel-entry").forEach((row) => {
-      const key = row.getAttribute("data-key");
-      const input = row.querySelector(".kernel-val");
-      if (key && input) values[key] = input.value.trim();
-    });
-    await runModuleAction("kernel", "apply", { hostId: form.dataset.host, values });
+    await runModuleAction("kernel", "apply", { hostId: form.dataset.host, values: kernelEntryValues(form) });
   } else if (form.classList.contains("kernel-group-form")) {
     event.preventDefault();
-    const values = {};
-    form.querySelectorAll(".kernel-entry").forEach((row) => {
-      const key = row.getAttribute("data-key");
-      const input = row.querySelector(".kernel-val");
-      if (key && input) values[key] = input.value.trim();
-    });
-    await runModuleAction("kernel", "apply-group", { group: form.dataset.group, values });
+    await runModuleAction("kernel", "apply-group", { group: form.dataset.group, values: kernelEntryValues(form) });
   } else if (form.classList.contains("wg-hooks-form")) {
     event.preventDefault();
     const f = new FormData(form);

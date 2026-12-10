@@ -231,14 +231,8 @@ func provisionWG(ctx *Context, input map[string]any) (any, error) {
 	if listenPort < 1 || listenPort > 65535 {
 		return nil, apperr.New(400, "listen port must be between 1 and 65535")
 	}
-	hooks := WGHooks{
-		PostUp:   filterWGKeyHooks(hookLines(input["postUp"])),
-		PostDown: hookLines(input["postDown"]),
-	}
-	if err := validateHookLines(hooks.PostUp); err != nil {
-		return nil, err
-	}
-	if err := validateHookLines(hooks.PostDown); err != nil {
+	hooks, err := hooksFromInput(input)
+	if err != nil {
 		return nil, err
 	}
 

@@ -360,12 +360,7 @@ func adoptKernelGroup(ctx *Context, input map[string]any) (any, error) {
 	if !kernelGroupRe.MatchString(group) {
 		return nil, apperr.New(400, "invalid group name")
 	}
-	hosts := []store.Host{}
-	for _, h := range ctx.Store.ListHosts() {
-		if h.GroupName == group {
-			hosts = append(hosts, h)
-		}
-	}
+	hosts := hostsInGroup(ctx.Store, group)
 	if len(hosts) == 0 {
 		return nil, apperr.New(404, "no hosts in group")
 	}
@@ -416,12 +411,7 @@ func applyKernelGroup(ctx *Context, input map[string]any) (any, error) {
 		return nil, err
 	}
 
-	hosts := make([]store.Host, 0)
-	for _, h := range ctx.Store.ListHosts() {
-		if h.GroupName == group {
-			hosts = append(hosts, h)
-		}
-	}
+	hosts := hostsInGroup(ctx.Store, group)
 
 	results := scanHosts(hosts, 6, func(h store.Host) KernelGroupApply {
 		return applyKernelGroupHost(h, values, ctx.Store, ctx.Vault)

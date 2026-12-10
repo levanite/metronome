@@ -1,6 +1,6 @@
 import { state, modState, modUi } from "../state.js";
 import { asArray, esc, short, timeAgo, copyButton } from "../util.js";
-import { section, panel, panelEmpty, splitSide } from "../layout.js";
+import { section, panel, panelEmpty, splitSide, driftRow, driftList } from "../layout.js";
 import { openModal, closeModal, modalOpen } from "../modal.js";
 
 function viewWireGuard(mod) {
@@ -196,10 +196,8 @@ function wgDrift(data) {
     }
   }
 
-  if (!rows.length) {
-    return section("Drift", `<p class="hint">Saved WireGuard config matches discovery.</p>`, { cls: "wg-drift" });
-  }
-  return section("Drift", `<p class="hint">${rows.length} interface${rows.length === 1 ? "" : "s"} differ from discovery. Missing peers can be added to config; other differences need the config editor.</p><div class="drift-list">${rows.join("")}</div>`, { cls: "wg-drift" });
+  if (!rows.length) return driftList(rows, { cls: "wg-drift", empty: "Saved WireGuard config matches discovery." });
+  return driftList(rows, { cls: "wg-drift", hint: `${rows.length} interface${rows.length === 1 ? "" : "s"} differ from discovery. Missing peers can be added to config; other differences need the config editor.` });
 }
 
 function wgDriftRow(label, detail, canAdd, hostId, iface, needsConfig = false) {
@@ -210,10 +208,7 @@ function wgDriftRow(label, detail, canAdd, hostId, iface, needsConfig = false) {
   if (needsConfig) {
     actions.push(`<button class="btn xs ghost" data-action="open-config">Open config</button>`);
   }
-  return `<div class="drift-row">
-    <div class="grow"><div class="strong">${esc(label)}</div><div class="muted small">${esc(detail)}</div></div>
-    ${actions.length ? `<div class="action-row">${actions.join("")}</div>` : ""}
-  </div>`;
+  return driftRow({ label, detail, actions: actions.join("") });
 }
 
 function splitCidrs(value) {

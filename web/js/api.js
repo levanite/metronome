@@ -13,14 +13,8 @@ async function api(path, { method = "GET", body } = {}) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
-	  if (!res.ok) {
-	    const err = new Error(data?.error ?? `HTTP ${res.status}`);
-	    err.code = res.status === 401 ? "unauthorized" : "api";
-	    err.status = res.status;
-	    throw err;
-	  }
-  return data;
+  if (!res.ok) throw apiError(res.status, text);
+  return text ? JSON.parse(text) : null;
 }
 
 function apiError(status, text) {
@@ -61,9 +55,8 @@ async function apiForm(path, formData, { method = "POST" } = {}) {
     body: formData,
   });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
   if (!res.ok) throw apiError(res.status, text);
-  return data;
+  return text ? JSON.parse(text) : null;
 }
 
 export { getToken, api, apiBlob, apiForm };

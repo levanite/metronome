@@ -1,6 +1,6 @@
 import { state, modState, modUi } from "../state.js";
 import { asArray, esc, timeAgo } from "../util.js";
-import { section, panel, panelEmpty, splitList } from "../layout.js";
+import { section, panel, panelEmpty, splitList, driftRow, driftList } from "../layout.js";
 
 export function viewKernel(mod) {
   const ms = modState("kernel");
@@ -16,6 +16,16 @@ export function viewKernel(mod) {
 
   const errBox = ms.error ? section("Last action", `<div class="warnbox">${esc(ms.error)}</div>`) : "";
   return header + errBox + kernelDrift(ms.data) + splitList(kernelListView(ms.data), kernelMain(ms.data));
+}
+
+export function kernelEntryValues(form) {
+  const values = {};
+  form.querySelectorAll(".kernel-entry").forEach((row) => {
+    const key = row.getAttribute("data-key");
+    const input = row.querySelector(".kernel-val");
+    if (key && input) values[key] = input.value.trim();
+  });
+  return values;
 }
 
 // One list column: groups first, then hosts, separated by a labelled divider.
@@ -82,10 +92,8 @@ function kernelDrift(data) {
     if (diff.total) rows.push(kernelDriftRow("group", name, name, diff));
   }
 
-  if (!rows.length) {
-    return section("Drift", `<p class="hint">Saved kernel config matches the hosts.</p>`);
-  }
-  return section("Drift", `<p class="hint">${rows.length} scope${rows.length === 1 ? "" : "s"} differ from the saved config.</p><div class="drift-list">${rows.join("")}</div>`);
+  if (!rows.length) return driftList(rows, { empty: "Saved kernel config matches the hosts." });
+  return driftList(rows, { hint: `${rows.length} scope${rows.length === 1 ? "" : "s"} differ from the saved config.` });
 }
 
 function kernelDriftRow(scope, id, label, diff) {
@@ -97,15 +105,9 @@ function kernelDriftRow(scope, id, label, diff) {
       ].filter(Boolean).join(" · ")
     : "could not compare";
   const actions = diff
-    ? `<div class="action-row">
-        <button class="btn xs" data-action="kernel-drift-apply" data-scope="${scope}" data-id="${esc(id)}">Apply saved</button>
-        <button class="btn xs ghost" data-action="kernel-drift-adopt" data-scope="${scope}" data-id="${esc(id)}">Save actual</button>
-      </div>`
+    ? `<button class="btn xs" data-action="kernel-drift-apply" data-scope="${scope}" data-id="${esc(id)}">Apply saved</button><button class="btn xs ghost" data-action="kernel-drift-adopt" data-scope="${scope}" data-id="${esc(id)}">Save actual</button>`
     : "";
-  return `<div class="drift-row">
-    <div class="grow"><div class="strong">${esc(label)} <span class="tag">${esc(scope)}</span></div><div class="muted small">${esc(detail)}</div></div>
-    ${actions}
-  </div>`;
+  return driftRow({ label, tag: scope, detail, actions });
 }
 
 function kernelListView(data) {

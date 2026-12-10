@@ -21,6 +21,17 @@ func selectHosts(st *store.Store, hostID string) []store.Host {
 	return out
 }
 
+// hostsInGroup returns the hosts whose GroupName matches group.
+func hostsInGroup(st *store.Store, group string) []store.Host {
+	out := []store.Host{}
+	for _, h := range st.ListHosts() {
+		if h.GroupName == group {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // scanHosts runs fn for each host with bounded concurrency and keeps results in
 // input order.
 func scanHosts[T any](hosts []store.Host, limit int, fn func(store.Host) T) []T {

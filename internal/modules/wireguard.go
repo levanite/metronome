@@ -565,15 +565,8 @@ func saveWGHooks(ctx *Context, input map[string]any) (any, error) {
 		return nil, apperr.New(404, "host not found")
 	}
 
-	hooks := WGHooks{
-		// The private-key loader is managed separately and preserved on the host.
-		PostUp:   filterWGKeyHooks(hookLines(input["postUp"])),
-		PostDown: hookLines(input["postDown"]),
-	}
-	if err := validateHookLines(hooks.PostUp); err != nil {
-		return nil, err
-	}
-	if err := validateHookLines(hooks.PostDown); err != nil {
+	hooks, err := hooksFromInput(input)
+	if err != nil {
 		return nil, err
 	}
 
@@ -621,23 +614,20 @@ func saveWGHooks(ctx *Context, input map[string]any) (any, error) {
 	}, nil
 }
 
-func hookLines(v any) []string {
-	out := []string{}
-	arr, ok := v.([]any)
-	if !ok {
-		if s, ok := v.(string); ok {
-			arr = []any{s}
-		} else {
-			return out
-		}
+// hooksFromInput reads the optional postUp/postDown arrays and validates them.
+func hooksFromInput(input map[string]any) (WGHooks, error) {
+	hooks := WGHooks{
+		// The private-key loader is managed separately and preserved on the host.
+		PostUp:   filterWGKeyHooks(stringList(input["postUp"])),
+		PostDown: stringList(input["postDown"]),
 	}
-	for _, item := range arr {
-		line := strings.TrimSpace(fmt.Sprint(item))
-		if line != "" {
-			out = append(out, line)
-		}
+	if err := validateHookLines(hooks.PostUp); err != nil {
+		return WGHooks{}, err
 	}
-	return out
+	if err := validateHookLines(hooks.PostDown); err != nil {
+		return WGHooks{}, err
+	}
+	return hooks, nil
 }
 
 func validateHookLines(lines []string) error {

@@ -7,6 +7,13 @@ import { viewKernel } from "./modules/kernel.js";
 
 // Each module owns its rail glyph: a product mark where one exists, an inline
 // stroke glyph otherwise, so the sidebar never repeats a generic cube.
+
+// withHost replaces one host in a discovery snapshot, preserving the rest.
+function withHost(prev, host) {
+  if (!prev || !Array.isArray(prev.hosts) || !host) return prev;
+  return { ...prev, hosts: prev.hosts.map((h) => (h.hostId === host.hostId ? host : h)) };
+}
+
 const MODULE_UI = {
   wireguard: {
     glyph: () => mark("wireguard"),
@@ -24,7 +31,7 @@ const MODULE_UI = {
       if (actionId === "save-hooks" && result && result.host && prev && Array.isArray(prev.hosts)) {
         modUi("wireguard").editingHooks = false;
         modUi("wireguard").hookDraft = null;
-        return { ...prev, hosts: prev.hosts.map((h) => (h.hostId === result.host.hostId ? result.host : h)) };
+        return withHost(prev, result.host);
       }
       return result;
     },
@@ -36,7 +43,7 @@ const MODULE_UI = {
     view: viewKernel,
     onResult(prev, result, actionId) {
       if ((actionId === "apply" || actionId === "adopt") && result && result.host && prev && Array.isArray(prev.hosts)) {
-        return { ...prev, hosts: prev.hosts.map((h) => (h.hostId === result.host.hostId ? result.host : h)) };
+        return withHost(prev, result.host);
       }
       if (actionId === "apply-group" || actionId === "adopt-group") {
         // Keep the discovery snapshot; record the per-host outcome for the UI.

@@ -1108,7 +1108,7 @@ func diskInfo(name string, blocks map[string]blockNode, smart map[string]SmartIn
 	return d
 }
 
-func sumTotal(list []FilesystemInfo) uint64 {
+func sumUnique(list []FilesystemInfo, pick func(FilesystemInfo) uint64) uint64 {
 	seen := map[string]bool{}
 	var total uint64
 	for _, f := range list {
@@ -1116,22 +1116,17 @@ func sumTotal(list []FilesystemInfo) uint64 {
 			continue
 		}
 		seen[f.Device] = true
-		total += f.TotalBytes
+		total += pick(f)
 	}
 	return total
 }
 
+func sumTotal(list []FilesystemInfo) uint64 {
+	return sumUnique(list, func(f FilesystemInfo) uint64 { return f.TotalBytes })
+}
+
 func sumUsed(list []FilesystemInfo) uint64 {
-	seen := map[string]bool{}
-	var used uint64
-	for _, f := range list {
-		if seen[f.Device] {
-			continue
-		}
-		seen[f.Device] = true
-		used += f.UsedBytes
-	}
-	return used
+	return sumUnique(list, func(f FilesystemInfo) uint64 { return f.UsedBytes })
 }
 
 func hostTotals(fs []FilesystemInfo) (total, used uint64) {
