@@ -3,9 +3,11 @@ package store_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"homelab/internal/store"
@@ -263,6 +265,94 @@ func TestOpenLocksDataDirectory(t *testing.T) {
 		t.Fatalf("reopen after close failed: %v", err)
 	} else {
 		_ = second.Close()
+	}
+}
+
+func TestCreateHostFailedWriteDoesNotLeakState(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory at the temp path makes the atomic write fail after the
+	// candidate state was built.
+	blocker := path + ".tmp"
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateHost(store.Host{Name: "phantom", Address: "192.0.2.5", Username: "root"}); err == nil {
+		t.Fatal("expected the write to fail")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateHost(store.Host{Name: "real", Address: "192.0.2.6", Username: "root"}); err != nil {
+		t.Fatal(err)
+	}
+	hosts := st.ListHosts()
+	if len(hosts) != 1 || hosts[0].Name != "real" {
+		t.Fatalf("failed write leaked state: %+v", hosts)
+	}
+}
+
+func TestInvalidUpdateDoesNotPersist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateHost(store.Host{Name: "edge", Address: "192.0.2.7", Username: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badPort := 70000
+	if _, _, err := st.UpdateHost(host.ID, store.HostPatch{Port: &badPort}); err == nil {
+		t.Fatal("expected invalid port to be rejected")
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.Open(path)
+	if err != nil {
+		t.Fatalf("invalid state was persisted: %v", err)
+	}
+	_ = reopened.Close()
+}
+
+func TestUpdateModuleConfigSerializesWriters(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const writers = 32
+	var wg sync.WaitGroup
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			err := st.UpdateModuleConfig("probe", func(raw json.RawMessage) (json.RawMessage, error) {
+				values := map[string]int{}
+				if len(raw) > 0 {
+					if err := json.Unmarshal(raw, &values); err != nil {
+						return nil, err
+					}
+				}
+				values[fmt.Sprint(i)] = i
+				return json.Marshal(values)
+			})
+			if err != nil {
+				t.Errorf("writer %d: %v", i, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	var values map[string]int
+	if err := json.Unmarshal(st.ModuleConfig()["probe"], &values); err != nil {
+		t.Fatal(err)
+	}
+	if len(values) != writers {
+		t.Fatalf("lost updates: got %d of %d", len(values), writers)
 	}
 }
 

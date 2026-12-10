@@ -478,6 +478,90 @@ func (s *Store) saveStateAndVaultLocked() error {
 	return os.Remove(s.txnPath)
 }
 
+func (s *Store) cloneStateLocked() diskState {
+	next := s.state
+	next.Hosts = append([]hostRecord(nil), s.state.Hosts...)
+	for i := range next.Hosts {
+		next.Hosts[i].Tags = append([]string(nil), s.state.Hosts[i].Tags...)
+	}
+	next.Keys = append([]keyRecord(nil), s.state.Keys...)
+	next.Config = make(map[string]json.RawMessage, len(s.state.Config))
+	for k, v := range s.state.Config {
+		next.Config[k] = append(json.RawMessage(nil), v...)
+	}
+	return next
+}
+
+func (s *Store) cloneVaultLocked() vaultState {
+	next := s.vault
+	next.Keys = make(map[string]string, len(s.vault.Keys))
+	for k, v := range s.vault.Keys {
+		next.Keys[k] = v
+	}
+	next.Credentials = make(map[string]HostCredentials, len(s.vault.Credentials))
+	for k, v := range s.vault.Credentials {
+		next.Credentials[k] = v
+	}
+	return next
+}
+
+func (s *Store) cloneRuntimeLocked() runtimeState {
+	next := s.runtime
+	next.Hosts = make(map[string]HostRuntime, len(s.runtime.Hosts))
+	for k, v := range s.runtime.Hosts {
+		if v.LatencyMs != nil {
+			latency := *v.LatencyMs
+			v.LatencyMs = &latency
+		}
+		next.Hosts[k] = v
+	}
+	return next
+}
+
+// commitStateLocked swaps in a candidate document, validates it, and persists
+// it. Memory is restored on any failure so a 500 never leaves a phantom change.
+func (s *Store) commitStateLocked(next diskState, nextVault *vaultState) error {
+	oldState, oldVault := s.state, s.vault
+	s.state = next
+	if nextVault != nil {
+		s.vault = *nextVault
+	}
+	if err := s.validateLocked(); err != nil {
+		s.state, s.vault = oldState, oldVault
+		return err
+	}
+	var err error
+	if nextVault != nil {
+		err = s.saveStateAndVaultLocked()
+	} else {
+		err = s.saveStateLocked()
+	}
+	if err != nil {
+		s.state, s.vault = oldState, oldVault
+	}
+	return err
+}
+
+func (s *Store) commitVaultLocked(next vaultState) error {
+	old := s.vault
+	s.vault = next
+	if err := s.saveVaultLocked(); err != nil {
+		s.vault = old
+		return err
+	}
+	return nil
+}
+
+func (s *Store) commitRuntimeLocked(next runtimeState) error {
+	old := s.runtime
+	s.runtime = next
+	if err := s.saveRuntimeLocked(); err != nil {
+		s.runtime = old
+		return err
+	}
+	return nil
+}
+
 func (s *Store) recoverTxn() error {
 	data, err := os.ReadFile(s.txnPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -509,10 +593,30 @@ func writeJSONAtomic(path string, v any) error {
 
 func writeFileAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	// Best effort: make the rename durable too. Some filesystems reject dir sync.
+	if dir, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
 }
 
 // Document returns state.json exactly as stored: hosts, public key metadata,
@@ -812,8 +916,9 @@ func (s *Store) CreateHost(input Host) (Host, error) {
 		h.Tags = []string{}
 	}
 
-	s.state.Hosts = append(s.state.Hosts, h)
-	if err := s.saveStateLocked(); err != nil {
+	next := s.cloneStateLocked()
+	next.Hosts = append(next.Hosts, h)
+	if err := s.commitStateLocked(next, nil); err != nil {
 		return Host{}, err
 	}
 	return s.decorateLocked(h), nil
@@ -823,14 +928,15 @@ func (s *Store) UpdateHost(id string, p HostPatch) (Host, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for i := range s.state.Hosts {
-		h := &s.state.Hosts[i]
+	next := s.cloneStateLocked()
+	for i := range next.Hosts {
+		h := &next.Hosts[i]
 		if h.ID != id {
 			continue
 		}
 
 		if p.Name != nil {
-			for _, other := range s.state.Hosts {
+			for _, other := range next.Hosts {
 				if other.ID != id && strings.EqualFold(other.Name, *p.Name) {
 					return Host{}, true, ErrConflict
 				}
@@ -861,7 +967,7 @@ func (s *Store) UpdateHost(id string, p HostPatch) (Host, bool, error) {
 		h.UpdatedAt = timestamp()
 
 		updated := s.decorateLocked(*h)
-		if err := s.saveStateLocked(); err != nil {
+		if err := s.commitStateLocked(next, nil); err != nil {
 			return Host{}, true, err
 		}
 		return updated, true, nil
@@ -872,17 +978,20 @@ func (s *Store) UpdateHost(id string, p HostPatch) (Host, bool, error) {
 func (s *Store) DeleteHost(id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.state.Hosts {
-		if s.state.Hosts[i].ID != id {
+	next := s.cloneStateLocked()
+	for i := range next.Hosts {
+		if next.Hosts[i].ID != id {
 			continue
 		}
-		s.state.Hosts = append(s.state.Hosts[:i], s.state.Hosts[i+1:]...)
-		delete(s.vault.Credentials, id)
-		delete(s.runtime.Hosts, id)
-		if err := s.saveRuntimeLocked(); err != nil {
+		next.Hosts = append(next.Hosts[:i], next.Hosts[i+1:]...)
+		nextVault := s.cloneVaultLocked()
+		delete(nextVault.Credentials, id)
+		nextRuntime := s.cloneRuntimeLocked()
+		delete(nextRuntime.Hosts, id)
+		if err := s.commitRuntimeLocked(nextRuntime); err != nil {
 			return false, err
 		}
-		return true, s.saveStateAndVaultLocked()
+		return true, s.commitStateLocked(next, &nextVault)
 	}
 	return false, nil
 }
@@ -904,7 +1013,8 @@ func (s *Store) SetCredentials(hostID string, sshEnc, sudoEnc *string) (bool, er
 		return false, nil
 	}
 
-	creds := s.vault.Credentials[hostID]
+	next := s.cloneVaultLocked()
+	creds := next.Credentials[hostID]
 	if sshEnc != nil {
 		creds.SSHPasswordEnc = *sshEnc
 	}
@@ -912,11 +1022,11 @@ func (s *Store) SetCredentials(hostID string, sshEnc, sudoEnc *string) (bool, er
 		creds.SudoPasswordEnc = *sudoEnc
 	}
 	if creds.SSHPasswordEnc == "" && creds.SudoPasswordEnc == "" {
-		delete(s.vault.Credentials, hostID)
+		delete(next.Credentials, hostID)
 	} else {
-		s.vault.Credentials[hostID] = creds
+		next.Credentials[hostID] = creds
 	}
-	return true, s.saveVaultLocked()
+	return true, s.commitVaultLocked(next)
 }
 
 // GetCredentials returns a host's encrypted credentials for internal use only.
@@ -941,13 +1051,15 @@ func (s *Store) RecordStatus(id, status string, latencyMs int, detail string) (b
 		return false, nil
 	}
 	latency := latencyMs
-	s.runtime.Hosts[id] = HostRuntime{
-		Status:       status,
-		LatencyMs:    &latency,
-		StatusDetail: detail,
-		CheckedAt:    timestamp(),
-	}
-	return true, s.saveRuntimeLocked()
+	next := s.cloneRuntimeLocked()
+	rt := next.Hosts[id]
+	// Merge: a status probe must not discard the distro data read separately.
+	rt.Status = status
+	rt.LatencyMs = &latency
+	rt.StatusDetail = detail
+	rt.CheckedAt = timestamp()
+	next.Hosts[id] = rt
+	return true, s.commitRuntimeLocked(next)
 }
 
 // SetHostDistro records the OS detected over SSH. It leaves the probe status
@@ -965,11 +1077,12 @@ func (s *Store) SetHostDistro(id, distro, name string) (bool, error) {
 	if !found {
 		return false, nil
 	}
-	rt := s.runtime.Hosts[id]
+	next := s.cloneRuntimeLocked()
+	rt := next.Hosts[id]
 	rt.Distro = distro
 	rt.DistroName = name
-	s.runtime.Hosts[id] = rt
-	return true, s.saveRuntimeLocked()
+	next.Hosts[id] = rt
+	return true, s.commitRuntimeLocked(next)
 }
 
 // --- keys -----------------------------------------------------------------
@@ -997,15 +1110,38 @@ func (s *Store) ModuleConfig() map[string]json.RawMessage {
 	return out
 }
 
-// SetModuleConfig replaces the persisted per-module config.
+// SetModuleConfig replaces the persisted per-module config. Prefer
+// UpdateModuleConfig for read-modify-write so concurrent writers do not clobber
+// each other.
 func (s *Store) SetModuleConfig(cfg map[string]json.RawMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cfg == nil {
-		cfg = map[string]json.RawMessage{}
+	next := s.cloneStateLocked()
+	next.Config = make(map[string]json.RawMessage, len(cfg))
+	for name, raw := range cfg {
+		if !json.Valid(raw) {
+			return fmt.Errorf("module config %q is not valid JSON", name)
+		}
+		next.Config[name] = append(json.RawMessage(nil), raw...)
 	}
-	s.state.Config = cfg
-	return s.saveStateLocked()
+	return s.commitStateLocked(next, nil)
+}
+
+// UpdateModuleConfig runs a read-modify-write under the store lock. The
+// mutator receives a copy of the module's current raw config.
+func (s *Store) UpdateModuleConfig(name string, mutate func(raw json.RawMessage) (json.RawMessage, error)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.cloneStateLocked()
+	saved, err := mutate(append(json.RawMessage(nil), next.Config[name]...))
+	if err != nil {
+		return err
+	}
+	if !json.Valid(saved) {
+		return fmt.Errorf("module config %q is not valid JSON", name)
+	}
+	next.Config[name] = saved
+	return s.commitStateLocked(next, nil)
 }
 
 // GetKey returns the full record (including ciphertext). Callers must never
@@ -1027,9 +1163,13 @@ func (s *Store) CreateKey(rec KeyRecord) (PublicKey, error) {
 	if rec.PrivateKeyEnc == "" {
 		return PublicKey{}, errors.New("private key material is required")
 	}
+	if strings.TrimSpace(rec.PublicKey) == "" {
+		return PublicKey{}, errors.New("public key is required")
+	}
 	rec.ID = newID()
 	rec.CreatedAt = timestamp()
-	s.state.Keys = append(s.state.Keys, keyRecord{
+	next := s.cloneStateLocked()
+	next.Keys = append(next.Keys, keyRecord{
 		ID:        rec.ID,
 		Name:      rec.Name,
 		Type:      rec.Type,
@@ -1037,8 +1177,9 @@ func (s *Store) CreateKey(rec KeyRecord) (PublicKey, error) {
 		Comment:   rec.Comment,
 		CreatedAt: rec.CreatedAt,
 	})
-	s.vault.Keys[rec.ID] = rec.PrivateKeyEnc
-	if err := s.saveStateAndVaultLocked(); err != nil {
+	nextVault := s.cloneVaultLocked()
+	nextVault.Keys[rec.ID] = rec.PrivateKeyEnc
+	if err := s.commitStateLocked(next, &nextVault); err != nil {
 		return PublicKey{}, err
 	}
 	return rec.Public(), nil
@@ -1047,19 +1188,21 @@ func (s *Store) CreateKey(rec KeyRecord) (PublicKey, error) {
 func (s *Store) DeleteKey(id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.state.Keys {
-		if s.state.Keys[i].ID != id {
+	next := s.cloneStateLocked()
+	for i := range next.Keys {
+		if next.Keys[i].ID != id {
 			continue
 		}
-		s.state.Keys = append(s.state.Keys[:i], s.state.Keys[i+1:]...)
-		delete(s.vault.Keys, id)
-		for j := range s.state.Hosts {
-			if s.state.Hosts[j].KeyID == id {
-				s.state.Hosts[j].KeyID = ""
-				s.state.Hosts[j].UpdatedAt = timestamp()
+		next.Keys = append(next.Keys[:i], next.Keys[i+1:]...)
+		nextVault := s.cloneVaultLocked()
+		delete(nextVault.Keys, id)
+		for j := range next.Hosts {
+			if next.Hosts[j].KeyID == id {
+				next.Hosts[j].KeyID = ""
+				next.Hosts[j].UpdatedAt = timestamp()
 			}
 		}
-		return true, s.saveStateAndVaultLocked()
+		return true, s.commitStateLocked(next, &nextVault)
 	}
 	return false, nil
 }
@@ -1067,10 +1210,11 @@ func (s *Store) DeleteKey(id string) (bool, error) {
 func (s *Store) RenameKey(id, name string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.state.Keys {
-		if s.state.Keys[i].ID == id {
-			s.state.Keys[i].Name = name
-			return true, s.saveStateLocked()
+	next := s.cloneStateLocked()
+	for i := range next.Keys {
+		if next.Keys[i].ID == id {
+			next.Keys[i].Name = name
+			return true, s.commitStateLocked(next, nil)
 		}
 	}
 	return false, nil
@@ -1081,17 +1225,18 @@ func (s *Store) RenameKey(id, name string) (bool, error) {
 func (s *Store) UpdateKeyMeta(id string, name, comment *string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.state.Keys {
-		if s.state.Keys[i].ID != id {
+	next := s.cloneStateLocked()
+	for i := range next.Keys {
+		if next.Keys[i].ID != id {
 			continue
 		}
 		if name != nil {
-			s.state.Keys[i].Name = *name
+			next.Keys[i].Name = *name
 		}
 		if comment != nil {
-			s.state.Keys[i].Comment = *comment
+			next.Keys[i].Comment = *comment
 		}
-		return true, s.saveStateLocked()
+		return true, s.commitStateLocked(next, nil)
 	}
 	return false, nil
 }

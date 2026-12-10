@@ -381,9 +381,7 @@ func adoptKernelGroup(ctx *Context, input map[string]any) (any, error) {
 	if !found {
 		return nil, apperr.New(502, "could not read the group file from any host")
 	}
-	groups := loadKernelGroups(ctx.Store)
-	groups[group] = kernelEntriesMap(entries)
-	if err := saveKernelGroups(ctx.Store, groups); err != nil {
+	if err := saveKernelGroup(ctx.Store, group, kernelEntriesMap(entries)); err != nil {
 		return nil, err
 	}
 	_ = ctx.Store.Audit("kernel.group.adopt", group, kernelGroupFile, "system")
@@ -411,9 +409,7 @@ func applyKernelGroup(ctx *Context, input map[string]any) (any, error) {
 		return nil, err
 	}
 
-	groups := loadKernelGroups(ctx.Store)
-	groups[group] = values
-	if err := saveKernelGroups(ctx.Store, groups); err != nil {
+	if err := saveKernelGroup(ctx.Store, group, values); err != nil {
 		return nil, err
 	}
 
@@ -461,12 +457,11 @@ type kernelConfig struct {
 	Hosts  map[string]map[string]string `json:"hosts,omitempty"`
 }
 
-func loadKernelConfig(st *store.Store) kernelConfig {
+func parseKernelConfig(raw json.RawMessage) kernelConfig {
 	kc := kernelConfig{
 		Groups: map[string]map[string]string{},
 		Hosts:  map[string]map[string]string{},
 	}
-	raw := st.ModuleConfig()["kernel"]
 	if len(raw) == 0 {
 		return kc
 	}
@@ -482,14 +477,18 @@ func loadKernelConfig(st *store.Store) kernelConfig {
 	return kc
 }
 
+func loadKernelConfig(st *store.Store) kernelConfig {
+	return parseKernelConfig(st.ModuleConfig()["kernel"])
+}
+
 func saveKernelConfig(st *store.Store, kc kernelConfig) error {
 	raw, err := json.Marshal(kc)
 	if err != nil {
 		return err
 	}
-	cfg := st.ModuleConfig()
-	cfg["kernel"] = raw
-	return st.SetModuleConfig(cfg)
+	return st.UpdateModuleConfig("kernel", func(json.RawMessage) (json.RawMessage, error) {
+		return raw, nil
+	})
 }
 
 func loadKernelGroups(st *store.Store) map[string]map[string]string {
@@ -497,21 +496,39 @@ func loadKernelGroups(st *store.Store) map[string]map[string]string {
 }
 
 func saveKernelGroups(st *store.Store, groups map[string]map[string]string) error {
-	kc := loadKernelConfig(st)
-	kc.Groups = groups
-	return saveKernelConfig(st, kc)
+	return st.UpdateModuleConfig("kernel", func(raw json.RawMessage) (json.RawMessage, error) {
+		kc := parseKernelConfig(raw)
+		kc.Groups = groups
+		return json.Marshal(kc)
+	})
+}
+
+// saveKernelGroup updates one group inside the locked read-modify-write so a
+// concurrent group change is not lost.
+func saveKernelGroup(st *store.Store, group string, values map[string]string) error {
+	return st.UpdateModuleConfig("kernel", func(raw json.RawMessage) (json.RawMessage, error) {
+		kc := parseKernelConfig(raw)
+		if values == nil {
+			delete(kc.Groups, group)
+		} else {
+			kc.Groups[group] = values
+		}
+		return json.Marshal(kc)
+	})
 }
 
 // saveKernelHostValues records a host's parameters as desired state so they
 // appear in the definitive config. Empty values remove the entry.
 func saveKernelHostValues(st *store.Store, hostID string, values map[string]string) error {
-	kc := loadKernelConfig(st)
-	if len(values) == 0 {
-		delete(kc.Hosts, hostID)
-	} else {
-		kc.Hosts[hostID] = values
-	}
-	return saveKernelConfig(st, kc)
+	return st.UpdateModuleConfig("kernel", func(raw json.RawMessage) (json.RawMessage, error) {
+		kc := parseKernelConfig(raw)
+		if len(values) == 0 {
+			delete(kc.Hosts, hostID)
+		} else {
+			kc.Hosts[hostID] = values
+		}
+		return json.Marshal(kc)
+	})
 }
 
 func validateKernelConfig(hostIDs map[string]bool, raw json.RawMessage) error {

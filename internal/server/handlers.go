@@ -330,22 +330,14 @@ func (s *Server) pruneModuleHostRefs() {
 	for id := range known {
 		ids[id] = id
 	}
-	cfg := s.opts.Store.ModuleConfig()
-	changed := false
-	for name, raw := range cfg {
+	for name := range s.opts.Store.ModuleConfig() {
 		m, ok := s.opts.Registry.Get(name)
 		if !ok || m.RemapHostIDs == nil {
 			continue
 		}
-		remapped, err := m.RemapHostIDs(raw, ids)
-		if err != nil || string(remapped) == string(raw) {
-			continue
-		}
-		cfg[name] = remapped
-		changed = true
-	}
-	if changed {
-		_ = s.opts.Store.SetModuleConfig(cfg)
+		_ = s.opts.Store.UpdateModuleConfig(name, func(raw json.RawMessage) (json.RawMessage, error) {
+			return m.RemapHostIDs(raw, ids)
+		})
 	}
 }
 
