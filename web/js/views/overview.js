@@ -1,5 +1,5 @@
 import { state, isEnabled, modState } from "../state.js";
-import { esc, timeAgo } from "../util.js";
+import { asArray, esc, timeAgo } from "../util.js";
 import { section } from "../layout.js";
 
 function hostRows(hosts) {
@@ -8,9 +8,9 @@ function hostRows(hosts) {
     <tr>
       <td class="rail"><span class="rail-bar ${esc(h.status)}"></span></td>
       <td><span class="host-name">${esc(h.name)}</span></td>
-      <td class="addr">${esc(h.address)}:${h.port}</td>
+      <td class="addr">${esc(h.address)}:${esc(h.port)}</td>
       <td>${h.groupName ? `<span class="tag">${esc(h.groupName)}</span>` : `<span class="muted">-</span>`}</td>
-      <td class="lat">${h.latencyMs != null ? `${h.latencyMs} ms` : "-"}</td>
+      <td class="lat">${h.latencyMs != null ? `${esc(h.latencyMs)} ms` : "-"}</td>
       <td><span class="state-cell"><span class="dot ${esc(h.status)}"></span>${esc(h.status)}</span></td>
     </tr>`).join("");
 }
@@ -61,7 +61,8 @@ function moduleTiles(mods) {
   return `<div class="tiles">${mods.slice(0, 3).map((m) => {
     const ms = modState(m.id);
     const foot = ms.updatedAt ? `scanned ${timeAgo(ms.updatedAt)}` : "not scanned yet";
-    const needs = (m.requires || []).length ? `needs ${m.requires.map(esc).join(", ")}` : "no external tools";
+    const requires = asArray(m.requires);
+    const needs = requires.length ? `needs ${requires.map(esc).join(", ")}` : "no external tools";
     return `<article class="tile">
       <div class="tile-label">${esc(m.name)}</div>
       <div class="tile-value">${m.available ? "Available" : "Unavailable"}</div>

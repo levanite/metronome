@@ -3,7 +3,7 @@ import { esc, timeAgo, distroChip } from "../util.js";
 import { section } from "../layout.js";
 
 function viewHosts() {
-  const keyOptions = state.keys.map((k) => `<option value="${k.id}">${esc(k.name)}</option>`).join("");
+  const keyOptions = state.keys.map((k) => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join("");
 
   const rows = state.hosts.length
     ? state.hosts.map((h) => {
@@ -16,15 +16,15 @@ function viewHosts() {
         <tr>
           <td class="rail"><span class="rail-bar ${esc(h.status)}"></span></td>
           <td><span class="host-name">${esc(h.name)}</span>${distroChip(h.distro, h.distroName)}</td>
-          <td class="addr">${esc(h.address)}:${h.port}</td>
+          <td class="addr">${esc(h.address)}:${esc(h.port)}</td>
           <td><span class="mono">${esc(h.username)}</span></td>
           <td>${h.groupName ? `<span class="tag">${esc(h.groupName)}</span>` : `<span class="muted">-</span>`}</td>
           <td>${auth}</td>
           <td><span class="state-cell"><span class="dot ${esc(h.status)}"></span>${esc(h.status)}</span>${h.checkedAt ? ` <span class="muted small">· ${timeAgo(h.checkedAt)}</span>` : ""}</td>
           <td class="actions-cell">
-            <button class="btn xs" data-action="check" data-id="${h.id}">Check</button>
-            <button class="btn xs ghost" data-action="test-login" data-id="${h.id}" ${h.keyId ? "" : "disabled"}>Test</button>
-            <button class="btn xs danger" data-action="delete-host" data-id="${h.id}">Delete</button>
+            <button class="btn xs" data-action="check" data-id="${esc(h.id)}">Check</button>
+            <button class="btn xs ghost" data-action="test-login" data-id="${esc(h.id)}" ${h.keyId ? "" : "disabled"}>Test</button>
+            <button class="btn xs danger" data-action="delete-host" data-id="${esc(h.id)}">Delete</button>
           </td>
         </tr>`;
       }).join("")

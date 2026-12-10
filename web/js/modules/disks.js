@@ -1,5 +1,5 @@
 import { modState, modUi } from "../state.js";
-import { esc, fmtBytes, timeAgo } from "../util.js";
+import { asArray, esc, fmtBytes, timeAgo } from "../util.js";
 import { section, panel, panelEmpty, splitList } from "../layout.js";
 
 export function viewDisks(mod) {
@@ -20,7 +20,7 @@ export function viewDisks(mod) {
     list = section("Hosts", `<div class="warnbox">${esc(ms.error)}</div>`, { cls: "disk-list" });
     detail = panelEmpty("No data.");
   } else if (ms.data) {
-    const hosts = ms.data.hosts || [];
+    const hosts = asArray(ms.data.hosts);
     const rows = hosts.length ? hosts.map(diskHostRow).join("") : `<p class="empty">No hosts to scan.</p>`;
     list = section("Hosts", `<div class="pick">${rows}</div>`, { cls: "disk-list" });
     const selected = hosts.find((h) => h.hostId === modUi("disks").selected) || null;
@@ -35,8 +35,8 @@ export function viewDisks(mod) {
 
 function diskHostRow(h) {
   const pct = h.totalBytes ? Math.round((h.usedBytes / h.totalBytes) * 100) : 0;
-  const groups = h.groups || [];
-  const diskCount = groups.reduce((n, g) => n + (g.disks || []).length, 0);
+  const groups = asArray(h.groups);
+  const diskCount = groups.reduce((n, g) => n + asArray(g.disks).length, 0);
   const warns = (h.warnings || []).length;
   const selected = h.hostId === modUi("disks").selected;
   const meta = h.ok

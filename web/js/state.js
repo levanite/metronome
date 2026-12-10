@@ -12,12 +12,12 @@ const state = {
   settingsTab: "modules",
   secHostId: null,
   renameKeyId: null,
-  moduleData: {},
-  moduleUi: {
+  moduleData: Object.create(null),
+  moduleUi: Object.assign(Object.create(null), {
     wireguard: { selected: null, topology: localStorage.getItem("homelab.wgTopology") || "auto" },
     disks: { selected: null },
     kernel: { selected: null, selectedGroup: null },
-  },
+  }),
   disabled: loadDisabled(),
 };
 
@@ -40,12 +40,14 @@ function toggleModule(id) {
 }
 
 function modState(id) {
-  if (!state.moduleData[id]) state.moduleData[id] = { data: null, loading: false, error: null, autoRan: false, updatedAt: null, polls: 0 };
+  if (!Object.prototype.hasOwnProperty.call(state.moduleData, id)) {
+    state.moduleData[id] = { data: null, loading: false, error: null, autoRan: false, updatedAt: null, polls: 0 };
+  }
   return state.moduleData[id];
 }
 
 function modUi(id) {
-  if (!state.moduleUi[id]) state.moduleUi[id] = {};
+  if (!Object.prototype.hasOwnProperty.call(state.moduleUi, id)) state.moduleUi[id] = Object.create(null);
   return state.moduleUi[id];
 }
 

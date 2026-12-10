@@ -1,5 +1,5 @@
 import { state, modState, modUi } from "../state.js";
-import { esc, short, timeAgo, copyButton } from "../util.js";
+import { asArray, esc, short, timeAgo, copyButton } from "../util.js";
 import { section, panel, panelEmpty, splitSide } from "../layout.js";
 import { openModal, closeModal, modalOpen } from "../modal.js";
 
@@ -42,18 +42,18 @@ function wireGuardBody(data) {
     <div class="muted small wg-counts">${detected.managedNodes || 0} managed - ${detected.externalNodes || 0} external - ${detected.edges || 0} links</div>
   </div>`;
 
-  const map = detected.nodes && detected.nodes.length
+  const map = asArray(detected.nodes).length
     ? `<div class="card wg-map"><h2>Topology map</h2>${wgGraph(detected, effective)}</div>`
     : `<div class="card wg-map"><p class="empty">No nodes discovered.</p></div>`;
 
   return `<div class="card wg-topo-card">${topoBar}</div>
     ${wgDrift(data)}
-    ${splitSide(map, wgPanel(detected, data.hosts || []))}`;
+    ${splitSide(map, wgPanel(detected, asArray(data.hosts)))}`;
 }
 
 function wgGraph(topo, effective) {
-  const nodes = (topo.nodes || []).slice();
-  const links = topo.links || [];
+  const nodes = asArray(topo.nodes).slice();
+  const links = asArray(topo.links);
   if (!nodes.length) return `<p class="empty">No nodes discovered.</p>`;
 
   const W = 1000, H = 560, cx = W / 2, cy = H / 2;
@@ -137,7 +137,7 @@ function wgDrift(data) {
   const desired = (cfg && cfg.interfaces) || {};
   if (!desired || typeof desired !== "object" || !Object.keys(desired).length) return "";
 
-  const byHost = new Map((data.hosts || []).map((h) => [h.hostId, h]));
+  const byHost = new Map(asArray(data.hosts).map((h) => [h.hostId, h]));
   const rows = [];
   for (const [hostId, ifaces] of Object.entries(desired)) {
     const host = byHost.get(hostId);
@@ -167,8 +167,8 @@ function wgDrift(data) {
         details.push("listen port differs");
         needsConfig = true;
       }
-      const wantPeers = new Map((want.peers || []).map((p) => [p.publicKey, p]));
-      const actualPeers = new Map((actual.peers || []).map((p) => [p.publicKey, p]));
+      const wantPeers = new Map(asArray(want.peers).map((p) => [p.publicKey, p]));
+      const actualPeers = new Map(asArray(actual.peers).map((p) => [p.publicKey, p]));
       const missing = [...wantPeers.keys()].filter((k) => !actualPeers.has(k));
       const extra = [...actualPeers.keys()].filter((k) => !wantPeers.has(k));
       const cidrDiffs = [...wantPeers.keys()].filter((k) => {
@@ -544,7 +544,7 @@ function syncAdoptModal(p, data) {
     return;
   }
   const options = [];
-  for (const h of (data && data.hosts) || []) {
+  for (const h of asArray(data && data.hosts)) {
     if (!h.ok) continue;
     for (const i of h.interfaces || []) {
       options.push({ hostId: h.hostId, hostName: h.hostName, iface: i.name, addrs: (i.addresses || []).join(", ") });

@@ -1,5 +1,5 @@
 import { state, modState } from "../state.js";
-import { esc } from "../util.js";
+import { asArray, esc } from "../util.js";
 import { section } from "../layout.js";
 
 function moduleField(field) {
@@ -18,7 +18,7 @@ function moduleField(field) {
 }
 
 function moduleActionForm(mod, action, ms) {
-  const fields = (action.inputSchema || []).map(moduleField).join("");
+  const fields = asArray(action.inputSchema).map(moduleField).join("");
   return `<form class="module-action-form" data-module="${esc(mod.id)}" data-module-action="${esc(action.id)}">
     ${fields ? `<div class="formgrid">${fields}</div>` : ""}
     <div class="form-actions action-row"><button class="btn primary" type="submit" ${ms.loading ? "disabled" : ""}>${ms.loading ? "Running..." : esc(action.name)}</button></div>
@@ -27,7 +27,7 @@ function moduleActionForm(mod, action, ms) {
 
 function viewModuleGeneric(mod) {
   const ms = modState(mod.id);
-  const reqList = mod.requires || [];
+  const reqList = asArray(mod.requires);
   const caps = reqList.length
     ? reqList.map((r) => `<span class="cap ${state.caps[r] ? "on" : ""}">${esc(r)}</span>`).join("")
     : `<span class="cap on">no external tools</span>`;
@@ -35,7 +35,7 @@ function viewModuleGeneric(mod) {
     <div class="muted small">${mod.available ? "Available" : "Unavailable - missing tools"} &middot; category: ${esc(mod.category)}</div>`;
   const header = section(mod.name, status, { note: esc(mod.description) });
 
-  const actions = (mod.actions || []).map((a) =>
+  const actions = asArray(mod.actions).map((a) =>
     section(a.name, `${a.description ? `<p class="muted small">${esc(a.description)}</p>` : ""}${moduleActionForm(mod, a, ms)}`));
 
   let result = "";
@@ -53,9 +53,9 @@ function probeTable() {
     ? state.hosts.map((h) => `
         <tr>
           <td><span class="dot ${esc(h.status)}"></span> <span class="strong">${esc(h.name)}</span></td>
-          <td class="mono">${esc(h.address)}:${h.port}</td>
-          <td><span class="pill ${esc(h.status)}">${esc(h.status)}</span>${h.latencyMs != null ? ` <span class="muted small">${h.latencyMs}ms</span>` : ""}</td>
-          <td class="actions-cell"><button class="btn xs" data-action="check" data-id="${h.id}">Check</button></td>
+          <td class="mono">${esc(h.address)}:${esc(h.port)}</td>
+          <td><span class="pill ${esc(h.status)}">${esc(h.status)}</span>${h.latencyMs != null ? ` <span class="muted small">${esc(h.latencyMs)}ms</span>` : ""}</td>
+          <td class="actions-cell"><button class="btn xs" data-action="check" data-id="${esc(h.id)}">Check</button></td>
         </tr>`).join("")
     : `<tr><td colspan="4" class="empty">No hosts yet.</td></tr>`;
   return section("Hosts", `<table>
