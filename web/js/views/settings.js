@@ -64,35 +64,39 @@ function settingsModules() {
 }
 
 function settingsConfig() {
-  const hosts = state.hosts.map((h) => ({
-    id: h.id, name: h.name, address: h.address, port: h.port, username: h.username,
-    authMethod: h.authMethod, keyId: h.keyId || "", groupName: h.groupName || "", tags: h.tags || [],
-  }));
-  const keys = state.keys.map((k) => ({
-    id: k.id, name: k.name, type: k.type, publicKey: k.publicKey, comment: k.comment || "",
-  }));
-  const doc = { hosts, keys, config: state.config || {} };
+  const doc = state.configDoc;
+  const text = doc ? JSON.stringify(doc, null, 2) : "{}";
+  const active = state.maintenance;
+  const revision = doc && typeof doc.revision === "number" ? doc.revision : "-";
+  const actions = active
+    ? `<button class="btn primary" type="submit">Save config</button>
+       <button class="btn ghost" type="button" data-action="maintenance-leave">Leave maintenance</button>`
+    : `<button class="btn primary" type="button" data-action="maintenance-enter">Enter maintenance</button>`;
 
-  return section("Definitive config", `<p class="hint">The single source of truth for hosts, keys, and per-module desired state, stored on the controller. Edit it here and save; hosts and key metadata are validated. Public keys cannot be edited here - rotate them under <strong>Secrets</strong>. Export/import is below.</p>
+  return section("Definitive config", `<p class="hint">This is <span class="mono">state.json</span> verbatim: hosts, public key metadata, and per-module config. Secrets live in <span class="mono">vault.json</span> and runtime state in <span class="mono">runtime.json</span>; neither is editable here. The editor is read-only until maintenance mode is on. <span class="mono">schemaVersion</span> and <span class="mono">revision</span> are managed by the controller. Revision: <span class="mono">${esc(String(revision))}</span>.</p>
     <form id="config-form">
-      <textarea class="config-editor" name="config" spellcheck="false" aria-label="Definitive config JSON">${esc(JSON.stringify(doc, null, 2))}</textarea>
-      <div class="form-actions action-row"><button class="btn primary" type="submit">Save config</button></div>
+      <textarea class="config-editor" name="config" spellcheck="false" ${active ? "" : "readonly"} aria-label="Definitive config JSON">${esc(text)}</textarea>
+      <div class="form-actions action-row">${actions}</div>
     </form>`);
 }
 
 function settingsBackup() {
+  const disabled = state.maintenance ? "disabled" : "";
+  const importNote = state.maintenance
+    ? `<p class="hint">Import is disabled while maintenance mode is active.</p>`
+    : "";
   return section("Export", `<p class="hint">Download an encrypted archive of this instance. It contains <strong>private keys and SSH/sudo passwords</strong>, sealed with the password you choose here (PBKDF2-SHA256 + AES-256-GCM inside a ZIP). Anyone without that password cannot read it.</p>
     <form id="export-form" class="formgrid">
       <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></label>
       <label>Confirm<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
       <div class="form-actions"><button class="btn primary" type="submit">Download export</button></div>
     </form>`)
-    + section("Import", `<p class="hint">Restore or migrate from a Homelab export. Imported keys are re-encrypted with this instance's vault. Keys with an identical public key are reused, and hosts whose name already exists are skipped.</p>
+    + section("Import", `<p class="hint">Restore or migrate from a Homelab export. Imported keys are re-encrypted with this instance's vault. Keys with an identical public key are reused, and hosts whose name already exists are skipped.</p>${importNote}
     <form id="import-form" class="formgrid">
-      <label>Archive<input name="file" type="file" accept=".zip,application/zip" required></label>
-      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-      <label class="checkline"><input type="checkbox" name="overwriteConfig" checked> Replace module config</label>
-      <div class="form-actions"><button class="btn primary" type="submit">Import archive</button></div>
+      <label>Archive<input name="file" type="file" accept=".zip,application/zip" required ${disabled}></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required ${disabled}></label>
+      <label class="checkline"><input type="checkbox" name="overwriteConfig" checked ${disabled}> Replace module config</label>
+      <div class="form-actions"><button class="btn primary" type="submit" ${disabled}>Import archive</button></div>
     </form>`);
 }
 

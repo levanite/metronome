@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -12,29 +14,37 @@ import (
 )
 
 func TestPutConfigValidatesModuleSettings(t *testing.T) {
-	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
-
 	cases := []struct {
 		name    string
-		body    string
+		config  string
 		wantErr bool
 	}{
-		{"valid probe", `{"config":{"probe":{"timeoutMs":500}},"hosts":[],"keys":[]}`, false},
-		{"bad probe value", `{"config":{"probe":{"timeoutMs":-1}},"hosts":[],"keys":[]}`, true},
-		{"probe typo", `{"config":{"probe":{"timeout":500}},"hosts":[],"keys":[]}`, true},
-		{"bad kernel key", `{"config":{"kernel":{"hosts":{"h1":{"bad key":"1"}}}},"hosts":[],"keys":[]}`, true},
-		{"bad wireguard field", `{"config":{"wireguard":{"nope":1}},"hosts":[],"keys":[]}`, true},
-		{"unknown module allowed", `{"config":{"future":{"x":1}},"hosts":[],"keys":[]}`, false},
+		{"valid probe", `{"probe":{"timeoutMs":500}}`, false},
+		{"bad probe value", `{"probe":{"timeoutMs":-1}}`, true},
+		{"probe typo", `{"probe":{"timeout":500}}`, true},
+		{"bad kernel key", `{"kernel":{"hosts":{"h1":{"bad key":"1"}}}}`, true},
+		{"bad wireguard field", `{"wireguard":{"nope":1}}`, true},
+		{"unknown module allowed", `{"future":{"x":1}}`, false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(tc.body))
-			_, _, err := s.putConfig(req)
+			st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				Revision int `json:"revision"`
+			}
+			if err := json.Unmarshal(st.Document(), &doc); err != nil {
+				t.Fatal(err)
+			}
+			s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
+			s.maintenance.Store(true)
+
+			body := fmt.Sprintf(`{"schemaVersion":2,"revision":%d,"hosts":[],"keys":[],"config":%s}`, doc.Revision, tc.config)
+			req := httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(body))
+			_, _, err = s.putConfig(req)
 			if tc.wantErr && err == nil {
 				t.Fatal("expected validation error")
 			}

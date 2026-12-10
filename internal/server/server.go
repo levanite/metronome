@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync/atomic"
 
 	"homelab/internal/apperr"
 	"homelab/internal/collector"
@@ -20,23 +21,32 @@ import (
 )
 
 type Options struct {
-	Store      *store.Store
-	Vault      *vault.Vault
-	Registry   *modules.Registry
-	Collector  *collector.Collector
-	Caps       map[string]bool
-	Token      string
-	Passphrase string
-	Version    string
+	Store           *store.Store
+	Vault           *vault.Vault
+	Registry        *modules.Registry
+	Collector       *collector.Collector
+	Caps            map[string]bool
+	Token           string
+	Passphrase      string
+	MaintenancePath string
+	Version         string
 }
 
 type Server struct {
-	opts Options
-	mux  *http.ServeMux
+	opts        Options
+	mux         *http.ServeMux
+	maintenance atomic.Bool
 }
 
 func New(opts Options) *Server {
 	s := &Server{opts: opts, mux: http.NewServeMux()}
+	if readMaintenanceFlag(opts.MaintenancePath) {
+		s.maintenance.Store(true)
+		if opts.Registry != nil {
+			opts.Registry.SetMaintenance(true)
+		}
+		log.Printf("maintenance mode is active; probes, collectors, and module actions are paused")
+	}
 	s.routes()
 	return s
 }
@@ -64,6 +74,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/modules", s.handle(s.listModules))
 	s.mux.HandleFunc("GET /api/config", s.handle(s.getConfig))
 	s.mux.HandleFunc("PUT /api/config", s.handle(s.putConfig))
+	s.mux.HandleFunc("GET /api/maintenance", s.handle(s.getMaintenance))
+	s.mux.HandleFunc("PUT /api/maintenance", s.handle(s.setMaintenance))
 	s.mux.HandleFunc("POST /api/export", s.handleRaw(s.exportArchive))
 	s.mux.HandleFunc("POST /api/import", s.handle(s.importArchive))
 	s.mux.HandleFunc("GET /api/modules/{moduleId}/state", s.handle(s.moduleState))
@@ -76,6 +88,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		if s.opts.Token != "" && r.URL.Path != "/api/health" && !authorized(r, s.opts.Token) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if s.MaintenanceActive() && !maintenanceAllowed(r) {
+			writeJSON(w, http.StatusLocked, map[string]string{"error": "maintenance mode"})
 			return
 		}
 		s.mux.ServeHTTP(w, r)

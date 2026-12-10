@@ -59,13 +59,20 @@ func (c *Collector) Start(ctx context.Context) {
 }
 
 func (c *Collector) runAll() {
+	if c.reg.Maintenance() {
+		return
+	}
 	for _, spec := range c.reg.Collectors() {
 		go c.run(spec.ModuleID, spec.ActionID)
 	}
 }
 
-// run executes one action, skipping if the same module is already running.
+// run executes one action, skipping if the same module is already running or
+// maintenance mode is active.
 func (c *Collector) run(moduleID, actionID string) {
+	if c.reg.Maintenance() {
+		return
+	}
 	c.mu.Lock()
 	e := c.entryLocked(moduleID)
 	if e.Running {
@@ -122,9 +129,17 @@ func (c *Collector) Record(moduleID string, data any) {
 // Refresh starts an asynchronous re-collection for a module, if it has a
 // background action. Used after a mutating action so the cache catches up.
 func (c *Collector) Refresh(moduleID string) {
+	if c.reg.Maintenance() {
+		return
+	}
 	if actionID, ok := c.reg.BackgroundAction(moduleID); ok {
 		go c.run(moduleID, actionID)
 	}
+}
+
+// RefreshAll re-runs every background collector. Used when leaving maintenance.
+func (c *Collector) RefreshAll() {
+	c.runAll()
 }
 
 func (c *Collector) IsBackgroundAction(moduleID, actionID string) bool {

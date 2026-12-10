@@ -20,6 +20,9 @@ covers conventions and work that is **planned but not built**.
 - The UI is plain ES modules with no bundler. CSP blocks inline styles, so
   dynamic styles use `data-*` attributes and `paintDynamic()`. Routing is
   hash-based.
+- The definitive config editor reads and writes `state.json` verbatim. It is
+  read-only until maintenance mode is on; maintenance pauses probes, collectors,
+  and module runs, and blocks other mutations at the server, not just the UI.
 - State lives in `state.json` (declarative config), `vault.json` (encrypted
   secrets), and `runtime.json` (probe results), plus a JSONL audit log. Writes
   are atomic; state and vault are written through a journal. Keep the `store`
@@ -40,13 +43,6 @@ covers conventions and work that is **planned but not built**.
   If creation fails, remove the new config and key.
 
 ## Not built yet
-
-### Maintenance mode and raw config editor
-
-The definitive config editor is read-only until maintenance mode is enabled.
-Maintenance mode pauses probes, collectors, and module actions, blocks other
-mutations, and lets the editor write `state.json` directly with full validation.
-A banner explains that module GUIs are disabled until it is lifted.
 
 ### Convergence engine
 

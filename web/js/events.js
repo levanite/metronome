@@ -204,6 +204,28 @@ document.addEventListener("click", async (event) => {
     } else if (action === "settings-tab") {
       state.settingsTab = button.dataset.tab;
       renderPage();
+    } else if (action === "open-config") {
+      state.settingsTab = "config";
+      location.hash = "#/settings";
+      renderPage();
+    } else if (action === "maintenance-enter") {
+      if (!confirm("Enter maintenance mode? Probes, discovery, and module actions will pause.")) return;
+      try {
+        await api("/api/maintenance", { method: "PUT", body: { active: true } });
+        toast("Maintenance mode on");
+        await loadAll();
+      } catch (err) {
+        await handleError(err);
+      }
+    } else if (action === "maintenance-leave") {
+      if (!confirm("Leave maintenance mode? Module actions will resume.")) return;
+      try {
+        await api("/api/maintenance", { method: "PUT", body: { active: false } });
+        toast("Maintenance mode off");
+        await loadAll();
+      } catch (err) {
+        await handleError(err);
+      }
     } else if (action === "theme-base") {
       setBase(id);
       renderPage();
@@ -364,31 +386,37 @@ document.addEventListener("submit", async (event) => {
       p.error = err.message;
       renderPage();
     }
-  } else if (form.id === "config-form") {
-    event.preventDefault();
-    const raw = new FormData(form).get("config");
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (e) {
-      toast(`Invalid JSON: ${e.message}`, "error");
-      return;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      toast("Config must be a JSON object", "error");
-      return;
-    }
-    const body = { config: parsed.config && typeof parsed.config === "object" && !Array.isArray(parsed.config) ? parsed.config : {} };
-    if (Array.isArray(parsed.hosts)) body.hosts = parsed.hosts;
-    if (Array.isArray(parsed.keys)) body.keys = parsed.keys;
-    try {
-      await api("/api/config", { method: "PUT", body });
-      toast("Config saved");
-      await loadAll();
-    } catch (err) {
-      await handleError(err);
-    }
-  } else if (form.id === "export-form") {
+	  } else if (form.id === "config-form") {
+	    event.preventDefault();
+	    if (!state.maintenance) {
+	      toast("Enter maintenance mode to edit the config", "error");
+	      return;
+	    }
+	    const raw = new FormData(form).get("config");
+	    let parsed;
+	    try {
+	      parsed = JSON.parse(raw);
+	    } catch (e) {
+	      toast(`Invalid JSON: ${e.message}`, "error");
+	      return;
+	    }
+	    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+	      toast("Config must be a JSON object", "error");
+	      return;
+	    }
+	    try {
+	      state.configDoc = await api("/api/config", { method: "PUT", body: parsed });
+	      toast("Config saved");
+	      await loadAll();
+	    } catch (err) {
+	      if (err.status === 409) {
+	        toast(err.message, "error");
+	        await loadAll();
+	      } else {
+	        await handleError(err);
+	      }
+	    }
+	  } else if (form.id === "export-form") {
     event.preventDefault();
     const f = new FormData(form);
     const password = String(f.get("password") || "");

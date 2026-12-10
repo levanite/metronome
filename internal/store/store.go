@@ -1,11 +1,13 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,6 +24,9 @@ const (
 
 // ErrConflict signals a uniqueness violation (e.g. duplicate host name).
 var ErrConflict = errors.New("already exists")
+
+// ErrRevision means the submitted document was based on an older revision.
+var ErrRevision = errors.New("config revision is stale")
 
 // Host is the API shape: declarative fields plus runtime state and flags derived
 // from the vault.
@@ -140,7 +145,7 @@ type diskState struct {
 	Revision      int                        `json:"revision"`
 	Hosts         []hostRecord               `json:"hosts"`
 	Keys          []keyRecord                `json:"keys"`
-	Config        map[string]json.RawMessage `json:"config,omitempty"`
+	Config        map[string]json.RawMessage `json:"config"`
 }
 
 type vaultState struct {
@@ -340,6 +345,15 @@ func (s *Store) validateLocked() error {
 		if h.Port < 1 || h.Port > 65535 {
 			return fmt.Errorf("state.json: host %q has invalid port %d", h.Name, h.Port)
 		}
+		if strings.TrimSpace(h.Address) == "" {
+			return fmt.Errorf("state.json: host %q has no address", h.Name)
+		}
+		if strings.TrimSpace(h.Username) == "" {
+			return fmt.Errorf("state.json: host %q has no username", h.Name)
+		}
+		if h.AuthMethod != "key" && h.AuthMethod != "password" {
+			return fmt.Errorf("state.json: host %q has invalid authMethod %q", h.Name, h.AuthMethod)
+		}
 	}
 
 	keyIDs := map[string]bool{}
@@ -376,6 +390,7 @@ func (s *Store) validateLocked() error {
 // --- persistence ----------------------------------------------------------
 
 func (s *Store) saveStateLocked() error {
+	s.state.Revision++
 	return writeJSONAtomic(s.path, s.state)
 }
 
@@ -390,6 +405,7 @@ func (s *Store) saveRuntimeLocked() error {
 // saveStateAndVaultLocked writes both files through a journal so a crash cannot
 // leave state.json and vault.json from different revisions.
 func (s *Store) saveStateAndVaultLocked() error {
+	s.state.Revision++
 	stateData, err := json.MarshalIndent(s.state, "", "  ")
 	if err != nil {
 		return err
@@ -449,6 +465,106 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// Document returns state.json exactly as stored: hosts, public key metadata,
+// module config, schemaVersion, and revision. No secrets or runtime state.
+func (s *Store) Document() json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, _ := json.MarshalIndent(s.state, "", "  ")
+	return data
+}
+
+// ApplyDocument replaces the declarative state with a validated document. The
+// submitted revision must match the current one. Vault and runtime files are
+// left untouched; orphaned secrets are ignored.
+func (s *Store) ApplyDocument(raw json.RawMessage) (json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var doc diskState
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return nil, err
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, errors.New("unexpected trailing data")
+	}
+	if doc.SchemaVersion != StateVersion {
+		return nil, fmt.Errorf("schemaVersion must be %d", StateVersion)
+	}
+	if doc.Revision != s.state.Revision {
+		return nil, ErrRevision
+	}
+
+	if doc.Hosts == nil {
+		doc.Hosts = []hostRecord{}
+	}
+	if doc.Keys == nil {
+		doc.Keys = []keyRecord{}
+	}
+	if doc.Config == nil {
+		doc.Config = map[string]json.RawMessage{}
+	}
+	now := timestamp()
+	for i := range doc.Hosts {
+		h := &doc.Hosts[i]
+		h.Name = strings.TrimSpace(h.Name)
+		h.Address = strings.TrimSpace(h.Address)
+		h.Username = strings.TrimSpace(h.Username)
+		h.AuthMethod = strings.TrimSpace(h.AuthMethod)
+		h.KeyID = strings.TrimSpace(h.KeyID)
+		h.GroupName = strings.TrimSpace(h.GroupName)
+		if h.ID == "" {
+			h.ID = newID()
+		}
+		if h.Port == 0 {
+			h.Port = 22
+		}
+		if h.AuthMethod == "" {
+			h.AuthMethod = "key"
+		}
+		if h.Tags == nil {
+			h.Tags = []string{}
+		}
+		for j := range h.Tags {
+			h.Tags[j] = strings.TrimSpace(h.Tags[j])
+		}
+		if h.CreatedAt == "" {
+			h.CreatedAt = now
+		}
+		if h.UpdatedAt == "" {
+			h.UpdatedAt = now
+		}
+	}
+	for i := range doc.Keys {
+		k := &doc.Keys[i]
+		k.Name = strings.TrimSpace(k.Name)
+		k.Type = strings.TrimSpace(k.Type)
+		k.PublicKey = strings.TrimSpace(k.PublicKey)
+		if k.ID == "" {
+			k.ID = newID()
+		}
+		if k.CreatedAt == "" {
+			k.CreatedAt = now
+		}
+	}
+
+	old := s.state
+	s.state = doc
+	if err := s.validateLocked(); err != nil {
+		s.state = old
+		return nil, err
+	}
+	if err := s.saveStateLocked(); err != nil {
+		s.state = old
+		return nil, err
+	}
+	data, _ := json.MarshalIndent(s.state, "", "  ")
+	return data, nil
 }
 
 // --- vault ----------------------------------------------------------------

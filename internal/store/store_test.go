@@ -1,6 +1,8 @@
 package store_test
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,6 +98,92 @@ func TestOpenRejectsLegacyState(t *testing.T) {
 	}
 	if _, err := store.Open(path); err == nil || !strings.Contains(err.Error(), "schemaVersion") {
 		t.Fatalf("legacy state error = %v", err)
+	}
+}
+
+type testDoc struct {
+	SchemaVersion int              `json:"schemaVersion"`
+	Revision      int              `json:"revision"`
+	Hosts         []map[string]any `json:"hosts"`
+	Keys          []map[string]any `json:"keys"`
+	Config        map[string]any   `json:"config"`
+}
+
+func parseDoc(t *testing.T, raw []byte) testDoc {
+	t.Helper()
+	var doc testDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+func TestApplyDocumentRevisionAndValidation(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := st.CreateKey(store.KeyRecord{
+		Name: "k1", Type: "ed25519", PublicKey: "pub", PrivateKeyEnc: "v1:key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateHost(store.Host{
+		Name: "a", Address: "1.2.3.4", Username: "root", KeyID: key.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := st.Document()
+	doc := parseDoc(t, base)
+	doc.Hosts[0]["name"] = "b"
+	doc.Config = map[string]any{"probe": map[string]any{"timeoutMs": 500}}
+	body, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := st.ApplyDocument(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := st.GetHost(host.ID)
+	if !ok || got.Name != "b" {
+		t.Fatalf("host not updated: %+v", got)
+	}
+	if string(st.ModuleConfig()["probe"]) == "" {
+		t.Fatal("module config not updated")
+	}
+	if parseDoc(t, updated).Revision <= doc.Revision {
+		t.Fatalf("revision did not advance: %d -> %d", doc.Revision, parseDoc(t, updated).Revision)
+	}
+
+	// The old document is now stale.
+	if _, err := st.ApplyDocument(body); !errors.Is(err, store.ErrRevision) {
+		t.Fatalf("stale apply error = %v", err)
+	}
+
+	// Unknown fields are rejected.
+	current := parseDoc(t, st.Document())
+	current.Hosts[0]["bogus"] = 1
+	bad, err := json.Marshal(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ApplyDocument(bad); err == nil {
+		t.Fatal("expected unknown field to be rejected")
+	}
+
+	// Unsupported schema versions are rejected.
+	current = parseDoc(t, st.Document())
+	current.SchemaVersion = 1
+	bad, err = json.Marshal(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ApplyDocument(bad); err == nil {
+		t.Fatal("expected schemaVersion to be rejected")
 	}
 }
 

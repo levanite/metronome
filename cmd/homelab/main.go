@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -39,14 +40,15 @@ func main() {
 	registry := modules.Build(caps)
 	coll := collector.New(registry, &modules.Context{Store: st, Vault: v}, cfg.CollectInterval)
 	handler := server.New(server.Options{
-		Store:      st,
-		Vault:      v,
-		Registry:   registry,
-		Collector:  coll,
-		Caps:       caps,
-		Token:      cfg.Token,
-		Passphrase: cfg.Passphrase,
-		Version:    config.Version,
+		Store:           st,
+		Vault:           v,
+		Registry:        registry,
+		Collector:       coll,
+		Caps:            caps,
+		Token:           cfg.Token,
+		Passphrase:      cfg.Passphrase,
+		MaintenancePath: filepath.Join(filepath.Dir(cfg.DBPath), "maintenance.flag"),
+		Version:         config.Version,
 	})
 
 	monitorCtx, stopMonitor := context.WithCancel(context.Background())
@@ -55,7 +57,7 @@ func main() {
 		_, err := registry.Run("probe", "check", &modules.Context{Store: st, Vault: v}, map[string]any{"hostId": hostID})
 		return err
 	}
-	go monitor.Run(monitorCtx, st, probe, cfg.CheckInterval)
+	go monitor.Run(monitorCtx, st, probe, cfg.CheckInterval, registry.Maintenance)
 	log.Printf("auto-checking hosts every %s", cfg.CheckInterval)
 
 	collectCtx, stopCollect := context.WithCancel(context.Background())

@@ -2,6 +2,9 @@ package modules
 
 import (
 	"encoding/json"
+	"errors"
+	"sync"
+	"time"
 
 	"homelab/internal/apperr"
 	"homelab/internal/store"
@@ -76,6 +79,10 @@ type Registry struct {
 	order []*Module
 	byID  map[string]*Module
 	caps  map[string]bool
+
+	mu          sync.Mutex
+	active      int
+	maintenance bool
 }
 
 func NewRegistry(caps map[string]bool) *Registry {
@@ -92,8 +99,22 @@ func (r *Registry) Get(id string) (*Module, bool) {
 	return m, ok
 }
 
-// Run executes a module action, enforcing capability gating.
+// Run executes a module action, enforcing capability gating and maintenance
+// mode. Active runs are counted so entering maintenance can wait for them.
 func (r *Registry) Run(moduleID, actionID string, ctx *Context, input map[string]any) (any, error) {
+	r.mu.Lock()
+	if r.maintenance {
+		r.mu.Unlock()
+		return nil, apperr.New(423, "maintenance mode")
+	}
+	r.active++
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.active--
+		r.mu.Unlock()
+	}()
+
 	mod, ok := r.byID[moduleID]
 	if !ok {
 		return nil, apperr.New(404, "module not found")
@@ -114,6 +135,38 @@ func (r *Registry) Run(moduleID, actionID string, ctx *Context, input map[string
 		}
 	}
 	return action.Run(ctx, input)
+}
+
+// SetMaintenance blocks or allows new module runs. Runs already in progress are
+// allowed to finish.
+func (r *Registry) SetMaintenance(active bool) {
+	r.mu.Lock()
+	r.maintenance = active
+	r.mu.Unlock()
+}
+
+// Maintenance reports whether module runs are blocked.
+func (r *Registry) Maintenance() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.maintenance
+}
+
+// WaitIdle waits up to timeout for active module runs to finish.
+func (r *Registry) WaitIdle(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		r.mu.Lock()
+		n := r.active
+		r.mu.Unlock()
+		if n == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("module actions still running")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 // CollectorSpec identifies a background discovery action.
