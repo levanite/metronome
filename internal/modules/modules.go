@@ -1,0 +1,209 @@
+package modules
+
+import (
+	"homelab/internal/apperr"
+	"homelab/internal/store"
+	"homelab/internal/vault"
+)
+
+type Field struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Label    string `json:"label"`
+	Required bool   `json:"required"`
+	Default  any    `json:"default,omitempty"`
+}
+
+// Context is handed to module actions. Modules only see what they need.
+type Context struct {
+	Store *store.Store
+	Vault *vault.Vault
+}
+
+type Action struct {
+	ID          string
+	Name        string
+	Description string
+	InputSchema []Field
+	// Background marks a read-only discovery action that a background collector
+	// runs periodically and caches, so pages can read a snapshot instead of
+	// scanning on load.
+	Background bool
+	Run        func(ctx *Context, input map[string]any) (any, error)
+}
+
+type Module struct {
+	ID           string
+	Name         string
+	Description  string
+	Category     string
+	Requires     []string
+	ConfigSchema []Field
+	Actions      []Action
+}
+
+type ActionInfo struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	InputSchema []Field `json:"inputSchema"`
+}
+
+type Info struct {
+	ID           string       `json:"id"`
+	Name         string       `json:"name"`
+	Description  string       `json:"description"`
+	Category     string       `json:"category"`
+	Requires     []string     `json:"requires"`
+	Available    bool         `json:"available"`
+	Missing      []string     `json:"missing"`
+	ConfigSchema []Field      `json:"configSchema"`
+	Actions      []ActionInfo `json:"actions"`
+}
+
+type Registry struct {
+	order []*Module
+	byID  map[string]*Module
+	caps  map[string]bool
+}
+
+func NewRegistry(caps map[string]bool) *Registry {
+	return &Registry{byID: map[string]*Module{}, caps: caps}
+}
+
+func (r *Registry) Register(m *Module) {
+	r.order = append(r.order, m)
+	r.byID[m.ID] = m
+}
+
+func (r *Registry) Get(id string) (*Module, bool) {
+	m, ok := r.byID[id]
+	return m, ok
+}
+
+// Run executes a module action, enforcing capability gating.
+func (r *Registry) Run(moduleID, actionID string, ctx *Context, input map[string]any) (any, error) {
+	mod, ok := r.byID[moduleID]
+	if !ok {
+		return nil, apperr.New(404, "module not found")
+	}
+	var action *Action
+	for i := range mod.Actions {
+		if mod.Actions[i].ID == actionID {
+			action = &mod.Actions[i]
+			break
+		}
+	}
+	if action == nil {
+		return nil, apperr.New(404, "action not found")
+	}
+	for _, req := range mod.Requires {
+		if !r.caps[req] {
+			return nil, apperr.New(409, "module unavailable; missing: %s", req)
+		}
+	}
+	return action.Run(ctx, input)
+}
+
+// CollectorSpec identifies a background discovery action.
+type CollectorSpec struct {
+	ModuleID string
+	ActionID string
+}
+
+// Collectors returns the registered background discovery actions in order.
+func (r *Registry) Collectors() []CollectorSpec {
+	out := []CollectorSpec{}
+	for _, m := range r.order {
+		for _, a := range m.Actions {
+			if a.Background {
+				out = append(out, CollectorSpec{ModuleID: m.ID, ActionID: a.ID})
+			}
+		}
+	}
+	return out
+}
+
+// BackgroundAction returns the background discovery action for a module.
+func (r *Registry) BackgroundAction(moduleID string) (string, bool) {
+	if m, ok := r.byID[moduleID]; ok {
+		for _, a := range m.Actions {
+			if a.Background {
+				return a.ID, true
+			}
+		}
+	}
+	return "", false
+}
+
+// IsBackgroundAction reports whether a specific action is a background one.
+func (r *Registry) IsBackgroundAction(moduleID, actionID string) bool {
+	if m, ok := r.byID[moduleID]; ok {
+		for _, a := range m.Actions {
+			if a.ID == actionID {
+				return a.Background
+			}
+		}
+	}
+	return false
+}
+
+func (r *Registry) List() []Info {
+	out := make([]Info, 0, len(r.order))
+	for _, m := range r.order {
+		// Coerce nil slices to empty so JSON emits [] rather than null; the UI
+		// treats these as arrays.
+		requires := m.Requires
+		if requires == nil {
+			requires = []string{}
+		}
+		configSchema := m.ConfigSchema
+		if configSchema == nil {
+			configSchema = []Field{}
+		}
+
+		missing := []string{}
+		for _, req := range requires {
+			if !r.caps[req] {
+				missing = append(missing, req)
+			}
+		}
+
+		actions := make([]ActionInfo, 0, len(m.Actions))
+		for _, a := range m.Actions {
+			inputSchema := a.InputSchema
+			if inputSchema == nil {
+				inputSchema = []Field{}
+			}
+			actions = append(actions, ActionInfo{
+				ID:          a.ID,
+				Name:        a.Name,
+				Description: a.Description,
+				InputSchema: inputSchema,
+			})
+		}
+
+		out = append(out, Info{
+			ID:           m.ID,
+			Name:         m.Name,
+			Description:  m.Description,
+			Category:     m.Category,
+			Requires:     requires,
+			Available:    len(missing) == 0,
+			Missing:      missing,
+			ConfigSchema: configSchema,
+			Actions:      actions,
+		})
+	}
+	return out
+}
+
+// Build registers the built-in modules.
+func Build(caps map[string]bool) *Registry {
+	r := NewRegistry(caps)
+	r.Register(Probe())
+	r.Register(WireGuard())
+	r.Register(Disks())
+	r.Register(Kernel())
+	return r
+}

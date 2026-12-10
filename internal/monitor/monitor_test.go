@@ -1,0 +1,49 @@
+package monitor_test
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"homelab/internal/monitor"
+	"homelab/internal/store"
+)
+
+func TestRunChecksImmediatelyAndPeriodically(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateHost(store.Host{Name: "a", Address: "127.0.0.1", Username: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	checks := make(chan string, 16)
+	probe := func(_ context.Context, hostID string) error {
+		checks <- hostID
+		return nil
+	}
+	go monitor.Run(ctx, st, probe, 20*time.Millisecond)
+
+	select {
+	case got := <-checks:
+		if got != host.ID {
+			t.Fatalf("checked %q, want %q", got, host.ID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no immediate check")
+	}
+
+	select {
+	case <-checks:
+	case <-time.After(time.Second):
+		t.Fatal("no periodic check")
+	}
+
+	cancel()
+}

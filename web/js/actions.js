@@ -1,0 +1,111 @@
+import { api, getToken } from "./api.js";
+import { state, modState } from "./state.js";
+import { MODULE_UI } from "./registry.js";
+import { toast } from "./dom.js";
+import { renderPage } from "./render.js";
+
+async function loadAll() {
+  try {
+    const [health, caps, hosts, keys, modules, audit, cfg] = await Promise.all([
+      api("/api/health"),
+      api("/api/capabilities"),
+      api("/api/hosts"),
+      api("/api/keys"),
+      api("/api/modules"),
+      api("/api/audit?limit=100"),
+      api("/api/config"),
+    ]);
+    state.health = health;
+    state.caps = caps.tools || {};
+    state.hosts = hosts.hosts || [];
+    state.keys = keys.keys || [];
+    state.modules = modules.modules || [];
+    state.audit = audit.entries || [];
+    state.config = cfg.config || {};
+    state.unauthorized = false;
+  } catch (err) {
+    if (err.code === "unauthorized") {
+      state.unauthorized = true;
+      state.authError = getToken() ? "Token rejected. Check HOMELAB_TOKEN on the server." : null;
+      try { state.health = await api("/api/health"); } catch { /* ignore */ }
+    } else {
+      toast(err.message, "error");
+    }
+  }
+  renderPage();
+}
+
+async function handleError(err) {
+  if (err.code === "unauthorized") {
+    state.unauthorized = true;
+    state.authError = getToken() ? "Token rejected. Check HOMELAB_TOKEN on the server." : null;
+    renderPage();
+  } else {
+    toast(err.message, "error");
+  }
+}
+
+async function runModuleAction(moduleId, actionId, input = {}) {
+  const ui = MODULE_UI[moduleId];
+  if (ui && ui.onStart) ui.onStart(actionId);
+  const ms = modState(moduleId);
+  ms.loading = true;
+  ms.error = null;
+  renderPage();
+  try {
+    const res = await api(`/api/modules/${moduleId}/actions/${actionId}`, { method: "POST", body: input });
+    ms.data = ui && ui.onResult ? ui.onResult(ms.data, res.result, actionId) : res.result;
+    ms.polls = 0;
+    if (ui && ui.autoAction === actionId) ms.updatedAt = new Date().toISOString();
+    if (ui && ui.refresh === "hosts") await loadAll();
+    if (ui && ui.autoAction && actionId !== ui.autoAction) {
+      // Mutating actions invalidate the cached snapshot; the server refreshes it
+      // in the background, so re-read shortly after to pick up the new state.
+      setTimeout(() => loadModuleSnapshot(moduleId), 1200);
+    }
+  } catch (err) {
+    if (err.code === "unauthorized") {
+      await handleError(err);
+      return;
+    }
+    ms.error = err.message;
+  } finally {
+    ms.loading = false;
+    renderPage();
+  }
+}
+
+export { loadAll, handleError, runModuleAction, loadModuleSnapshot };
+
+// Load the collector's cached snapshot for a module. If the cache is still
+// empty (server just started), poll briefly until the first collection lands.
+async function loadModuleSnapshot(moduleId) {
+  const ms = modState(moduleId);
+  try {
+    const snap = await api(`/api/modules/${moduleId}/state`);
+    const hasData = snap.data !== null && snap.data !== undefined;
+    if (hasData) {
+      ms.data = snap.data;
+      ms.error = snap.error || null;
+      ms.loading = false;
+      ms.polls = 0;
+    } else {
+      ms.loading = !!snap.running || (ms.polls || 0) < 15;
+      if (snap.error) ms.error = snap.error;
+    }
+    if (snap.updatedAt) ms.updatedAt = snap.updatedAt;
+    renderPage();
+    if (!hasData && (snap.running || (ms.polls || 0) < 15)) {
+      ms.polls = (ms.polls || 0) + 1;
+      setTimeout(() => loadModuleSnapshot(moduleId), 2000);
+    }
+  } catch (err) {
+    if (err.code === "unauthorized") {
+      await handleError(err);
+      return;
+    }
+    ms.error = err.message;
+    ms.loading = false;
+    renderPage();
+  }
+}

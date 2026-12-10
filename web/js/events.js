@@ -1,0 +1,375 @@
+import { state, toggleModule, modUi } from "./state.js";
+import { el, toast } from "./dom.js";
+import { copyText, esc } from "./util.js";
+import { api, apiBlob, apiForm } from "./api.js";
+import { loadAll, handleError, runModuleAction } from "./actions.js";
+import { renderPage } from "./render.js";
+
+document.addEventListener("click", async (event) => {
+  const nodeEl = event.target.closest("[data-node]");
+  if (nodeEl) {
+    modUi("wireguard").selected = nodeEl.getAttribute("data-node");
+    renderPage();
+    return;
+  }
+  const diskHostEl = event.target.closest("[data-disk-host]");
+  if (diskHostEl) {
+    modUi("disks").selected = diskHostEl.getAttribute("data-disk-host");
+    renderPage();
+    return;
+  }
+  const kernelHostEl = event.target.closest("[data-kernel-host]");
+  if (kernelHostEl) {
+    modUi("kernel").selected = kernelHostEl.getAttribute("data-kernel-host");
+    modUi("kernel").selectedGroup = null;
+    renderPage();
+    return;
+  }
+  const kernelGroupEl = event.target.closest("[data-kernel-group]");
+  if (kernelGroupEl) {
+    modUi("kernel").selectedGroup = kernelGroupEl.getAttribute("data-kernel-group");
+    modUi("kernel").selected = null;
+    renderPage();
+    return;
+  }
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const action = button.dataset.action;
+  const id = button.dataset.id;
+
+  try {
+    if (action === "refresh") {
+      await loadAll();
+    } else if (action === "check") {
+      const r = await api(`/api/hosts/${id}/check`, { method: "POST" });
+      toast(`Check: ${r.status}${r.latencyMs != null ? ` (${r.latencyMs}ms)` : ""}`);
+      await loadAll();
+    } else if (action === "delete-host") {
+      if (!confirm("Delete this host?")) return;
+      await api(`/api/hosts/${id}`, { method: "DELETE" });
+      toast("Host deleted");
+      await loadAll();
+    } else if (action === "test-login") {
+      const r = await api(`/api/hosts/${id}/test-login`, { method: "POST" });
+      toast(r.ok ? "Login OK" : `Login failed: ${r.output || r.code}`, r.ok ? "ok" : "error");
+    } else if (action === "delete-key") {
+      if (!confirm("Delete this secret?")) return;
+      await api(`/api/keys/${id}`, { method: "DELETE" });
+      toast("Secret deleted");
+      await loadAll();
+    } else if (action === "copy-key") {
+      const key = state.keys.find((k) => k.id === id);
+      if (!key) return;
+      const ok = await copyText(key.publicKey);
+      toast(ok ? "Public key copied" : "Copy failed", ok ? "ok" : "error");
+    } else if (action === "select-secret-host") {
+      state.secHostId = id;
+      state.renameKeyId = null;
+      renderPage();
+    } else if (action === "clear-secret-host") {
+      state.secHostId = null;
+      state.renameKeyId = null;
+      renderPage();
+    } else if (action === "rename-key") {
+      state.renameKeyId = id;
+      renderPage();
+    } else if (action === "cancel-rename-key") {
+      state.renameKeyId = null;
+      renderPage();
+    } else if (action === "rotate-key") {
+      const host = state.hosts.find((h) => h.id === id);
+      const rotating = !!(host && host.keyId);
+      const verb = rotating ? "Rotate" : "Generate and install";
+      if (!confirm(`${verb} this host's SSH key? A new key is installed and verified before any old key is removed.`)) return;
+      toast(rotating ? "Rotating SSH key..." : "Installing SSH key...");
+      try {
+        const res = await api(`/api/hosts/${id}/rotate-key`, { method: "POST", body: {} });
+        const done = `${rotating ? "Key rotated" : "Key installed"}${res.warning ? ` - ${res.warning}` : ""}`;
+        state.renameKeyId = null;
+        toast(done, res.warning ? "error" : "ok");
+        await loadAll();
+      } catch (err) {
+        await handleError(err);
+      }
+    } else if (action === "module-run") {
+      await runModuleAction(button.dataset.module, button.dataset.moduleAction);
+    } else if (action === "kernel-add") {
+      const form = button.closest(".kernel-form, .kernel-group-form");
+      if (!form) return;
+      const select = form.querySelector(".kernel-add-select");
+      const container = form.querySelector(".kernel-entries");
+      if (!select || !container || !select.value) return;
+      let key, value, desc = "";
+      if (select.value === "__custom__") {
+        key = (form.querySelector(".kernel-custom-key")?.value || "").trim();
+        value = (form.querySelector(".kernel-custom-value")?.value || "").trim();
+        if (!key || !value) { toast("Enter a name and value", "error"); return; }
+      } else {
+        const opt = select.options[select.selectedIndex];
+        key = select.value;
+        value = (opt && opt.dataset.value) || "";
+        desc = (opt && opt.dataset.desc) || "";
+      }
+      const duplicate = Array.from(container.querySelectorAll(".kernel-entry")).some((n) => n.getAttribute("data-key") === key);
+      if (duplicate) { toast("Already in the list", "error"); return; }
+      const empty = container.querySelector(".kernel-empty");
+      if (empty) empty.remove();
+      const info = desc ? `<span class="kernel-info" title="${esc(desc)}">i</span>` : "";
+      container.insertAdjacentHTML("beforeend", `<div class="kernel-entry" data-key="${esc(key)}"><span class="kernel-key mono">${esc(key)}</span><span class="kernel-info-cell">${info}</span><input class="kernel-val" value="${esc(value)}" spellcheck="false"><button class="btn xs ghost kernel-remove" type="button" data-action="kernel-remove" title="Remove">&times;</button></div>`);
+      select.value = "";
+      const box = form.querySelector(".kernel-custom-add");
+      if (box) box.hidden = true;
+    } else if (action === "kernel-remove") {
+      const row = button.closest(".kernel-entry");
+      if (row) row.remove();
+    } else if (action === "wg-clear") {
+      modUi("wireguard").selected = null;
+      modUi("wireguard").editingHooks = false;
+      renderPage();
+    } else if (action === "wg-edit-hooks") {
+      modUi("wireguard").editingHooks = true;
+      renderPage();
+    } else if (action === "wg-cancel-hooks") {
+      modUi("wireguard").editingHooks = false;
+      renderPage();
+    } else if (action === "settings-tab") {
+      state.settingsTab = button.dataset.tab;
+      renderPage();
+    } else if (action === "toggle-module") {
+      toggleModule(id);
+      renderPage();
+    } else if (action === "sign-out") {
+      localStorage.removeItem("homelab.token");
+      state.unauthorized = true;
+      state.authError = null;
+      renderPage();
+    }
+  } catch (err) {
+    await handleError(err);
+  }
+});
+
+document.addEventListener("submit", async (event) => {
+  const form = event.target;
+
+  if (form.id === "host-form") {
+    event.preventDefault();
+    const f = new FormData(form);
+    const body = {
+      name: f.get("name"),
+      address: f.get("address"),
+      port: Number(f.get("port")),
+      username: f.get("username"),
+      groupName: f.get("groupName") || null,
+      authMethod: f.get("authMethod") || "key",
+    };
+    const keyValue = f.get("keyId");
+    if (keyValue === "generate") {
+      body.generateKey = true;
+    } else if (keyValue) {
+      body.keyId = keyValue;
+    }
+    try {
+      await api("/api/hosts", { method: "POST", body });
+      toast("Host added");
+      await loadAll();
+    } catch (err) {
+      await handleError(err);
+    }
+  } else if (form.id === "key-form") {
+    event.preventDefault();
+    const f = new FormData(form);
+    try {
+      const key = await api("/api/keys", {
+        method: "POST",
+        body: { name: f.get("name"), type: f.get("type") },
+      });
+      toast(`Key ready: ${short(key.publicKey, 32)}`);
+      await loadAll();
+    } catch (err) {
+      await handleError(err);
+    }
+  } else if (form.classList.contains("module-action-form")) {
+    event.preventDefault();
+    const moduleId = form.dataset.module;
+    const actionId = form.dataset.moduleAction;
+    const mod = state.modules.find((m) => m.id === moduleId);
+    const action = mod && (mod.actions || []).find((a) => a.id === actionId);
+    const input = {};
+    for (const [key, raw] of new FormData(form).entries()) {
+      if (raw === "") continue;
+      const field = action && (action.inputSchema || []).find((f) => f.name === key);
+      input[key] = field && field.type === "number" ? Number(raw) : raw;
+    }
+    await runModuleAction(moduleId, actionId, input);
+  } else if (form.classList.contains("kernel-form")) {
+    event.preventDefault();
+    const values = {};
+    form.querySelectorAll(".kernel-entry").forEach((row) => {
+      const key = row.getAttribute("data-key");
+      const input = row.querySelector(".kernel-val");
+      if (key && input) values[key] = input.value.trim();
+    });
+    await runModuleAction("kernel", "apply", { hostId: form.dataset.host, values });
+  } else if (form.classList.contains("kernel-group-form")) {
+    event.preventDefault();
+    const values = {};
+    form.querySelectorAll(".kernel-entry").forEach((row) => {
+      const key = row.getAttribute("data-key");
+      const input = row.querySelector(".kernel-val");
+      if (key && input) values[key] = input.value.trim();
+    });
+    await runModuleAction("kernel", "apply-group", { group: form.dataset.group, values });
+  } else if (form.classList.contains("wg-hooks-form")) {
+    event.preventDefault();
+    const f = new FormData(form);
+    const lines = (v) => String(v || "").split("\n").map((s) => s.trim()).filter(Boolean);
+    await runModuleAction("wireguard", "save-hooks", {
+      hostId: form.dataset.hostId,
+      interface: form.dataset.interface,
+      postUp: lines(f.get("postUp")),
+      postDown: lines(f.get("postDown")),
+    });
+  } else if (form.id === "config-form") {
+    event.preventDefault();
+    const raw = new FormData(form).get("config");
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (e) {
+      toast(`Invalid JSON: ${e.message}`, "error");
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      toast("Config must be a JSON object", "error");
+      return;
+    }
+    const body = { config: parsed.config && typeof parsed.config === "object" && !Array.isArray(parsed.config) ? parsed.config : {} };
+    if (Array.isArray(parsed.hosts)) body.hosts = parsed.hosts;
+    if (Array.isArray(parsed.keys)) body.keys = parsed.keys;
+    try {
+      await api("/api/config", { method: "PUT", body });
+      toast("Config saved");
+      await loadAll();
+    } catch (err) {
+      await handleError(err);
+    }
+  } else if (form.id === "export-form") {
+    event.preventDefault();
+    const f = new FormData(form);
+    const password = String(f.get("password") || "");
+    const confirm = String(f.get("confirm") || "");
+    if (password.length < 8) {
+      toast("Password must be at least 8 characters", "error");
+      return;
+    }
+    if (password !== confirm) {
+      toast("Passwords do not match", "error");
+      return;
+    }
+    try {
+      const { blob, filename } = await apiBlob("/api/export", { body: { password } });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast("Export downloaded");
+      form.reset();
+    } catch (err) {
+      await handleError(err);
+    }
+  } else if (form.id === "import-form") {
+    event.preventDefault();
+    const f = new FormData(form);
+    const file = f.get("file");
+    if (!file || !file.name) {
+      toast("Choose an export archive", "error");
+      return;
+    }
+    try {
+      const res = await apiForm("/api/import", f);
+      const skipped = (res.hostsSkipped || 0) + (res.keysSkipped || 0);
+      toast(`Imported ${res.hostsCreated} host(s), ${res.keysCreated} key(s)${skipped ? `; ${skipped} skipped` : ""}`, "ok");
+      form.reset();
+      await loadAll();
+    } catch (err) {
+      await handleError(err);
+    }
+  } else if (form.id === "token-form") {
+    event.preventDefault();
+    const value = el("token-input").value.trim();
+    if (!value) {
+      toast("Enter a token", "error");
+      return;
+    }
+    localStorage.setItem("homelab.token", value);
+    await loadAll();
+    if (!state.unauthorized) toast("Token updated");
+  } else if (form.id === "login-form") {
+    event.preventDefault();
+    const value = el("login-token").value.trim();
+    if (!value) {
+      toast("Enter a token", "error");
+      return;
+    }
+    localStorage.setItem("homelab.token", value);
+    await loadAll();
+  } else if (form.id === "credentials-form") {
+    event.preventDefault();
+    const f = new FormData(form);
+    const body = {};
+    if (f.get("clearSsh") === "on") body.sshPassword = "";
+    else if (f.get("sshPassword")) body.sshPassword = f.get("sshPassword");
+    if (f.get("clearSudo") === "on") body.sudoPassword = "";
+    else if (f.get("sudoPassword")) body.sudoPassword = f.get("sudoPassword");
+    if (Object.keys(body).length === 0) {
+      toast("Nothing to change");
+      return;
+    }
+    try {
+      await api(`/api/hosts/${form.dataset.id}/credentials`, { method: "PUT", body });
+      toast("Credentials saved");
+      await loadAll();
+    } catch (err) {
+      await handleError(err);
+    }
+  } else if (form.id === "rename-key-form") {
+    event.preventDefault();
+    const name = new FormData(form).get("name").trim();
+    if (!name) {
+      toast("Enter a name", "error");
+      return;
+    }
+    try {
+      await api(`/api/keys/${form.dataset.id}`, { method: "PATCH", body: { name } });
+      state.renameKeyId = null;
+      toast("Key renamed");
+      await loadAll();
+    } catch (err) {
+      await handleError(err);
+    }
+  }
+});
+
+document.addEventListener("change", (event) => {
+  if (event.target.id === "wg-topo") {
+    modUi("wireguard").topology = event.target.value;
+    localStorage.setItem("homelab.wgTopology", modUi("wireguard").topology);
+    renderPage();
+  }
+  if (event.target.id === "host-auth") {
+    const keySelect = el("host-key");
+    if (keySelect) keySelect.disabled = event.target.value === "password";
+  }
+  if (event.target.classList.contains("kernel-add-select")) {
+    const form = event.target.closest(".kernel-form, .kernel-group-form");
+    const box = form && form.querySelector(".kernel-custom-add");
+    if (box) box.hidden = event.target.value !== "__custom__";
+  }
+});
+
+window.addEventListener("hashchange", renderPage);

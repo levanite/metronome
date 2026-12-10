@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Homelab</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="login" class="login-screen" hidden></div>
+  <div class="app" id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark">&#9672;</span>
+        <span class="brand-name">homelab</span>
+        <span class="brand-ver" id="version"></span>
+      </div>
+      <nav class="nav">
+        <div class="nav-section" id="nav-main"></div>
+        <div class="nav-label">Modules</div>
+        <div class="nav-section" id="nav-modules"></div>
+        <div class="nav-label">Config</div>
+        <div class="nav-section" id="nav-config"></div>
+      </nav>
+      <div class="sidebar-footer" id="nav-footer"></div>
+    </aside>
+
+    <main class="main">
+      <header class="page-head">
+        <div>
+          <h1 id="page-title">Overview</h1>
+          <p class="muted" id="page-sub"></p>
+        </div>
+        <div class="head-right" id="head-right"></div>
+      </header>
+      <div class="view" id="view"></div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,191 @@
+import { modState, modUi } from "../state.js";
+import { esc, timeAgo } from "../util.js";
+import { section, panel, panelEmpty, splitList } from "../layout.js";
+
+export function viewKernel(mod) {
+  const ms = modState("kernel");
+  const updated = ms.updatedAt ? ` · updated ${timeAgo(ms.updatedAt)}` : "";
+  const header = section(mod.name, "", {
+    note: `Per-host values go to <span class="mono">/etc/sysctl.d/90-homelab-kernel.conf</span>. Group defaults go to the lower-priority <span class="mono">80-homelab-group.conf</span>.${esc(updated)}`,
+    action: `<button class="btn primary" data-action="module-run" data-module="kernel" data-module-action="discover" ${ms.loading ? "disabled" : ""}>${ms.loading ? "Scanning..." : "Re-scan"}</button>`,
+  });
+
+  if (ms.loading && !ms.data) return header + `<div class="card"><p class="muted">Scanning...</p></div>`;
+  if (ms.error && !ms.data) return header + `<div class="card"><div class="warnbox">${esc(ms.error)}</div></div>`;
+  if (!ms.data) return header + `<div class="card"><p class="empty">No data yet.</p></div>`;
+
+  const errBox = ms.error ? section("Last action", `<div class="warnbox">${esc(ms.error)}</div>`) : "";
+  return header + errBox + splitList(kernelListView(ms.data), kernelMain(ms.data));
+}
+
+// One list column: groups first, then hosts, separated by a labelled divider.
+function kernelListView(data) {
+  const ui = modUi("kernel");
+  const groups = (data.groups || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+  const hosts = data.hosts || [];
+  const groupRows = groups.length
+    ? groups.map((g) => kernelGroupRow(g, ui.selectedGroup)).join("")
+    : `<p class="empty small">No groups.</p>`;
+  const hostRows = hosts.length
+    ? hosts.map((h) => kernelHostRow(h, ui.selected)).join("")
+    : `<p class="empty small">No hosts.</p>`;
+
+  return section("", `<div class="list-head">Groups</div>
+    <div class="pick">${groupRows}</div>
+    <div class="list-head">Hosts</div>
+    <div class="pick">${hostRows}</div>`, { cls: "kernel-list" });
+}
+
+function kernelMain(data) {
+  const ui = modUi("kernel");
+  const catalog = data.catalog || [];
+  const group = (data.groups || []).find((g) => g.name === ui.selectedGroup);
+  if (group) return kernelGroupEditor(group, catalog);
+  const host = (data.hosts || []).find((h) => h.hostId === ui.selected);
+  if (host) return kernelEditor(host, catalog);
+  return panelEmpty("Select a host or group to edit its parameters.");
+}
+
+function kernelHostRow(h, selectedId) {
+  const selected = h.hostId === selectedId;
+  const count = (h.entries || []).length;
+  const meta = h.ok ? `${count} parameter${count === 1 ? "" : "s"}` : "scan failed";
+  const group = h.groupName ? `<span class="tag">${esc(h.groupName)}</span>` : "";
+  return `<button class="pick-item kernel-host ${selected ? "active" : ""}" data-kernel-host="${esc(h.hostId)}">
+    <div class="disk-host-row-top">
+      <span class="strong">${esc(h.hostName)}</span>
+      <span class="muted small mono">${h.ok ? count : "err"}</span>
+    </div>
+    <div class="disk-host-row-sub mono small">${esc(h.username)}@${esc(h.address)}</div>
+    <div class="disk-host-row-meta small ${h.ok ? "muted" : "bad"}">${meta} ${group}</div>
+  </button>`;
+}
+
+function kernelGroupRow(g, selectedName) {
+  const selected = g.name === selectedName;
+  const count = g.hostCount || 0;
+  const defaults = (g.entries || []).length;
+  return `<button class="pick-item kernel-host ${selected ? "active" : ""}" data-kernel-group="${esc(g.name)}">
+    <div class="disk-host-row-top">
+      <span class="strong">${esc(g.name)}</span>
+      <span class="muted small mono">${defaults}</span>
+    </div>
+    <div class="disk-host-row-sub mono small">${esc(g.file || "80-homelab-group.conf")}</div>
+    <div class="disk-host-row-meta small muted">${count} host${count === 1 ? "" : "s"} &middot; ${defaults} default${defaults === 1 ? "" : "s"}</div>
+  </button>`;
+}
+
+function kernelEditor(host, catalog) {
+  if (!host.ok) {
+    return panel(`<div class="panel-head"><div class="panel-title">${esc(host.hostName)}</div></div>
+      <div class="warnbox">${esc(host.error || "scan failed")}</div>`);
+  }
+
+  const info = new Map(catalog.map((p) => [p.key, p]));
+  const entries = host.entries || [];
+  const rows = entries.length
+    ? entries.map((e) => kernelEntryRow(e, info.get(e.key))).join("")
+    : `<p class="muted small kernel-empty">No parameters set.</p>`;
+
+  const groupNote = host.groupName
+    ? `<div class="muted small">group <span class="tag">${esc(host.groupName)}</span> &middot; ${(host.groupEntries || []).length} group default${(host.groupEntries || []).length === 1 ? "" : "s"}</div>`
+    : "";
+
+  const head = `<div class="panel-head">
+    <div class="grow">
+      <div class="panel-title">${esc(host.hostName)}</div>
+      <div class="muted small mono">${esc(host.dir)}/90-homelab-kernel.conf</div>
+      ${groupNote}
+    </div>
+  </div>`;
+
+  return panel(`${head}
+    <form class="kernel-form" data-host="${esc(host.hostId)}">
+      <div class="kernel-entries" id="kernel-entries">${rows}</div>
+      ${kernelAddControls(host.values || {}, catalog, true)}
+      <div class="form-actions action-row"><button class="btn primary" type="submit">Save</button></div>
+    </form>`);
+}
+
+function kernelGroupEditor(group, catalog) {
+  const info = new Map(catalog.map((p) => [p.key, p]));
+  const entries = group.entries || [];
+  const rows = entries.length
+    ? entries.map((e) => kernelEntryRow(e, info.get(e.key))).join("")
+    : `<p class="muted small kernel-empty">No group defaults.</p>`;
+  const values = Object.fromEntries(entries.map((e) => [e.key, e.value]));
+  const count = group.hostCount || 0;
+
+  const head = `<div class="panel-head">
+    <div class="grow">
+      <div class="panel-title">${esc(group.name)} <span class="tag">${count} host${count === 1 ? "" : "s"}</span></div>
+      <div class="muted small mono">${esc(group.file || "80-homelab-group.conf")}</div>
+      <div class="muted small">Lower priority than the per-host 90 file, so host values win.</div>
+    </div>
+  </div>`;
+
+  return panel(`${head}
+    ${kernelGroupResult(modUi("kernel").groupResult, group.name)}
+    <form class="kernel-group-form" data-group="${esc(group.name)}">
+      <div class="kernel-entries">${rows}</div>
+      ${kernelAddControls(values, catalog, false)}
+      <div class="form-actions action-row"><button class="btn primary" type="submit">Save group</button></div>
+    </form>`);
+}
+
+function kernelAddControls(values, catalog, withIds) {
+  const ids = withIds
+    ? { select: ' id="kernel-add-select"', custom: ' id="kernel-custom-add"', key: ' id="kernel-custom-key"', value: ' id="kernel-custom-value"' }
+    : { select: "", custom: "", key: "", value: "" };
+  return `<div class="kernel-add">
+      <select class="kernel-add-select"${ids.select}>
+        <option value="">Add a parameter…</option>
+        ${kernelOptions(values, catalog)}
+        <option value="__custom__">Custom parameter…</option>
+      </select>
+      <div class="kernel-custom-add"${ids.custom} hidden>
+        <input class="kernel-custom-key"${ids.key} placeholder="parameter name" spellcheck="false">
+        <input class="kernel-custom-value"${ids.value} placeholder="value" spellcheck="false">
+      </div>
+      <button class="btn" type="button" data-action="kernel-add">Add</button>
+    </div>`;
+}
+
+function kernelGroupResult(result, groupName) {
+  if (!result || result.group !== groupName) return "";
+  const hosts = result.hosts || [];
+  const rows = hosts.length
+    ? hosts.map((h) => `<div class="kv"><span>${esc(h.hostName)}</span><span class="${h.ok ? "muted" : "bad"}">${h.ok ? "saved" : esc(h.error || "failed")}</span></div>`).join("")
+    : `<p class="muted small">No hosts are in this group.</p>`;
+  return `<div class="kernel-group-result"><div class="muted small">Last save: ${esc(result.group)} &rarr; ${esc(result.file || "")}</div>${rows}</div>`;
+}
+
+function kernelEntryRow(entry, param) {
+  const info = param && param.description
+    ? `<span class="kernel-info" title="${esc(param.description)}">i</span>`
+    : "";
+  return `<div class="kernel-entry" data-key="${esc(entry.key)}">
+    <span class="kernel-key mono">${esc(entry.key)}</span>
+    <span class="kernel-info-cell">${info}</span>
+    <input class="kernel-val" value="${esc(entry.value)}" spellcheck="false" aria-label="${esc(entry.key)}">
+    <button class="btn xs ghost kernel-remove" type="button" data-action="kernel-remove" title="Remove">&times;</button>
+  </div>`;
+}
+
+function kernelOptions(values, catalog) {
+  const order = [];
+  const byCat = new Map();
+  for (const p of catalog) {
+    if (!byCat.has(p.category)) { byCat.set(p.category, []); order.push(p.category); }
+    byCat.get(p.category).push(p);
+  }
+  const vals = values || {};
+  return order.map((cat) => {
+    const opts = byCat.get(cat).map((p) => {
+      const current = vals[p.key];
+      const val = current !== undefined ? current : p.default;
+      return `<option value="${esc(p.key)}" data-value="${esc(val)}" data-desc="${esc(p.description || "")}">${esc(p.key)}</option>`;
+    }).join("");
+    return `<optgroup label="${esc(cat)}">${opts}</optgroup>`;
+  }).join("");
+}

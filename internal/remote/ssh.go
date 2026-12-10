@@ -1,0 +1,86 @@
+package remote
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type LoginResult struct {
+	OK     bool   `json:"ok"`
+	Output string `json:"output"`
+	Code   int    `json:"code,omitempty"`
+}
+
+// GenerateKeypair runs ssh-keygen in a temp dir, reads the result, then deletes
+// the on-disk copy. The caller must encrypt the private key; it is never
+// returned to a client.
+func GenerateKeypair(name, keyType string) (privateKey, publicKey string, err error) {
+	dir, err := os.MkdirTemp("", "homelab-key-")
+	if err != nil {
+		return "", "", err
+	}
+	defer os.RemoveAll(dir)
+
+	keyPath := filepath.Join(dir, "id")
+	args := []string{"-t", keyType, "-N", "", "-C", "homelab:" + name, "-f", keyPath}
+	if keyType == "rsa" {
+		args = append(args, "-b", "4096")
+	}
+	cmd := exec.Command("ssh-keygen", args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", "", errors.New(strings.TrimSpace(string(out)) + ": " + err.Error())
+	}
+
+	priv, err := os.ReadFile(keyPath)
+	if err != nil {
+		return "", "", err
+	}
+	pub, err := os.ReadFile(keyPath + ".pub")
+	if err != nil {
+		return "", "", err
+	}
+	return string(priv), strings.TrimSpace(string(pub)), nil
+}
+
+// TestLogin attempts a non-interactive SSH login with the given private key.
+func TestLogin(address string, port int, username, privateKey string) LoginResult {
+	dir, err := os.MkdirTemp("", "homelab-ssh-")
+	if err != nil {
+		return LoginResult{Output: err.Error()}
+	}
+	defer os.RemoveAll(dir)
+
+	keyPath := filepath.Join(dir, "id")
+	if err := os.WriteFile(keyPath, []byte(privateKey), 0o600); err != nil {
+		return LoginResult{Output: err.Error()}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	args := []string{
+		"-i", keyPath,
+		"-p", strconv.Itoa(port),
+		"-o", "BatchMode=yes",
+		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "ConnectTimeout=5",
+		username + "@" + address,
+		"true",
+	}
+	out, err := exec.CommandContext(ctx, "ssh", args...).CombinedOutput()
+	if err != nil {
+		code := 0
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code = exitErr.ExitCode()
+		}
+		return LoginResult{Output: strings.TrimSpace(string(out)), Code: code}
+	}
+	return LoginResult{OK: true, Output: strings.TrimSpace(string(out))}
+}

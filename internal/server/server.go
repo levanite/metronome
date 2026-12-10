@@ -1,0 +1,240 @@
+package server
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"path"
+	"strings"
+
+	"homelab/internal/apperr"
+	"homelab/internal/collector"
+	"homelab/internal/modules"
+	"homelab/internal/store"
+	"homelab/internal/vault"
+	"homelab/web"
+)
+
+type Options struct {
+	Store     *store.Store
+	Vault     *vault.Vault
+	Registry  *modules.Registry
+	Collector *collector.Collector
+	Caps      map[string]bool
+	Token     string
+	Version   string
+}
+
+type Server struct {
+	opts Options
+	mux  *http.ServeMux
+}
+
+func New(opts Options) *Server {
+	s := &Server{opts: opts, mux: http.NewServeMux()}
+	s.routes()
+	return s
+}
+
+func (s *Server) routes() {
+	s.mux.HandleFunc("GET /api/health", s.handle(s.health))
+	s.mux.HandleFunc("GET /api/capabilities", s.handle(s.capabilities))
+	s.mux.HandleFunc("GET /api/audit", s.handle(s.audit))
+
+	s.mux.HandleFunc("GET /api/hosts", s.handle(s.listHosts))
+	s.mux.HandleFunc("POST /api/hosts", s.handle(s.createHost))
+	s.mux.HandleFunc("GET /api/hosts/{id}", s.handle(s.getHost))
+	s.mux.HandleFunc("PATCH /api/hosts/{id}", s.handle(s.patchHost))
+	s.mux.HandleFunc("DELETE /api/hosts/{id}", s.handle(s.deleteHost))
+	s.mux.HandleFunc("POST /api/hosts/{id}/check", s.handle(s.checkHost))
+	s.mux.HandleFunc("POST /api/hosts/{id}/test-login", s.handle(s.testLogin))
+	s.mux.HandleFunc("PUT /api/hosts/{id}/credentials", s.handle(s.setCredentials))
+	s.mux.HandleFunc("POST /api/hosts/{id}/rotate-key", s.handle(s.rotateKey))
+
+	s.mux.HandleFunc("GET /api/keys", s.handle(s.listKeys))
+	s.mux.HandleFunc("POST /api/keys", s.handle(s.createKey))
+	s.mux.HandleFunc("PATCH /api/keys/{id}", s.handle(s.updateKey))
+	s.mux.HandleFunc("DELETE /api/keys/{id}", s.handle(s.deleteKey))
+
+	s.mux.HandleFunc("GET /api/modules", s.handle(s.listModules))
+	s.mux.HandleFunc("GET /api/config", s.handle(s.getConfig))
+	s.mux.HandleFunc("PUT /api/config", s.handle(s.putConfig))
+	s.mux.HandleFunc("POST /api/export", s.handleRaw(s.exportArchive))
+	s.mux.HandleFunc("POST /api/import", s.handle(s.importArchive))
+	s.mux.HandleFunc("GET /api/modules/{moduleId}/state", s.handle(s.moduleState))
+	s.mux.HandleFunc("POST /api/modules/{moduleId}/actions/{actionId}", s.handle(s.runAction))
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w)
+
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		if s.opts.Token != "" && r.URL.Path != "/api/health" && !authorized(r, s.opts.Token) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+		return
+	}
+
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		s.serveStatic(w, r)
+		return
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+}
+
+type apiFn func(r *http.Request) (int, any, error)
+
+func (s *Server) handle(fn apiFn) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		status, body, err := fn(r)
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		if status == 0 {
+			status = http.StatusOK
+		}
+		if status == http.StatusNoContent {
+			w.WriteHeader(status)
+			return
+		}
+		writeJSON(w, status, body)
+	}
+}
+
+// rawResponse is a non-JSON API result, used for file downloads.
+type rawResponse struct {
+	Status      int
+	ContentType string
+	Filename    string
+	Body        []byte
+}
+
+type rawFn func(r *http.Request) (*rawResponse, error)
+
+func (s *Server) handleRaw(fn rawFn) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		resp, err := fn(r)
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		if resp == nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+			return
+		}
+		status := resp.Status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		if resp.ContentType != "" {
+			w.Header().Set("content-type", resp.ContentType)
+		}
+		if resp.Filename != "" {
+			w.Header().Set("content-disposition", `attachment; filename="`+resp.Filename+`"`)
+		}
+		w.Header().Set("cache-control", "no-store")
+		w.WriteHeader(status)
+		_, _ = w.Write(resp.Body)
+	}
+}
+
+func writeAPIError(w http.ResponseWriter, err error) {
+	var ae *apperr.Error
+	switch {
+	case errors.As(err, &ae):
+		writeJSON(w, ae.Code, map[string]any{"error": ae.Msg})
+	case errors.Is(err, store.ErrConflict):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "already exists"})
+	default:
+		log.Printf("error: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("content-type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return apperr.New(400, "invalid JSON body")
+	}
+	return nil
+}
+
+func authorized(r *http.Request, token string) bool {
+	const prefix = "Bearer "
+	header := r.Header.Get("Authorization")
+	if !strings.HasPrefix(header, prefix) {
+		return false
+	}
+	provided := strings.TrimPrefix(header, prefix)
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(token)) == 1
+}
+
+func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if name == "" || name == "." {
+		name = "index.html"
+	}
+
+	data, err := fs.ReadFile(web.FS, name)
+	if err != nil {
+		data, err = fs.ReadFile(web.FS, "index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		name = "index.html"
+	}
+
+	w.Header().Set("content-type", contentType(name))
+	w.Header().Set("cache-control", "no-store")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write(data)
+}
+
+func contentType(name string) string {
+	switch path.Ext(name) {
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".js":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".png":
+		return "image/png"
+	case ".ico":
+		return "image/x-icon"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+const csp = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+func setSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("x-content-type-options", "nosniff")
+	w.Header().Set("x-frame-options", "DENY")
+	w.Header().Set("referrer-policy", "no-referrer")
+	w.Header().Set("content-security-policy", csp)
+}

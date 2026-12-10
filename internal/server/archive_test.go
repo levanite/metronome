@@ -1,0 +1,218 @@
+package server_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"homelab/internal/capabilities"
+	"homelab/internal/modules"
+	"homelab/internal/server"
+	"homelab/internal/store"
+	"homelab/internal/vault"
+)
+
+func newInstance(t *testing.T, passphrase string) (*store.Store, *vault.Vault, *httptest.Server) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(st, passphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := capabilities.Detect()
+	srv := server.New(server.Options{
+		Store:    st,
+		Vault:    v,
+		Registry: modules.Build(caps),
+		Caps:     caps,
+		Version:  "test",
+	})
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	return st, v, ts
+}
+
+func postJSONBlob(t *testing.T, ts *httptest.Server, path string, body any) (int, []byte) {
+	t.Helper()
+	payload, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.Post(ts.URL+path, "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.StatusCode, data
+}
+
+func postImport(t *testing.T, ts *httptest.Server, zipData []byte, password string, overwrite bool) (int, map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if err := mw.WriteField("password", password); err != nil {
+		t.Fatal(err)
+	}
+	if overwrite {
+		_ = mw.WriteField("overwriteConfig", "true")
+	}
+	fw, err := mw.CreateFormFile("file", "export.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(zipData); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := http.Post(ts.URL+"/api/import", mw.FormDataContentType(), &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(res.Body).Decode(&out)
+	return res.StatusCode, out
+}
+
+func TestExportImportMovesSecretsAndConfig(t *testing.T) {
+	st1, v1, ts1 := newInstance(t, "vault-one")
+
+	priv1, err := v1.Encrypt("PRIVATE-KEY-MATERIAL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := st1.CreateKey(store.KeyRecord{
+		Name: "k1", Type: "ed25519", PublicKey: "PUB1", Comment: "primary", PrivateKeyEnc: priv1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st1.CreateHost(store.Host{
+		Name: "edge", Address: "10.0.0.5", Port: 22, Username: "root",
+		AuthMethod: "key", KeyID: key.ID, Tags: []string{"a", "b"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshEnc, _ := v1.Encrypt("ssh-pass")
+	sudoEnc, _ := v1.Encrypt("sudo-pass")
+	if _, err := st1.SetCredentials(host.ID, &sshEnc, &sudoEnc); err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.SetModuleConfig(map[string]json.RawMessage{
+		"wireguard": json.RawMessage(`{"interface":"wg0"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, zipData := postJSONBlob(t, ts1, "/api/export", map[string]any{"password": "export-pass"})
+	if code != http.StatusOK {
+		t.Fatalf("export status = %d", code)
+	}
+	if !bytes.HasPrefix(zipData, []byte("PK")) {
+		t.Fatalf("export is not a zip")
+	}
+
+	// Import into a different instance with a different vault.
+	st2, v2, ts2 := newInstance(t, "vault-two")
+	code, out := postImport(t, ts2, zipData, "export-pass", true)
+	if code != http.StatusOK {
+		t.Fatalf("import status = %d (%v)", code, out)
+	}
+	if out["hostsCreated"].(float64) != 1 || out["keysCreated"].(float64) != 1 || out["configApplied"] != true {
+		t.Fatalf("unexpected import summary: %v", out)
+	}
+
+	hosts := st2.ListHosts()
+	if len(hosts) != 1 {
+		t.Fatalf("hosts in destination = %d", len(hosts))
+	}
+	got := hosts[0]
+	if got.Name != "edge" || got.Address != "10.0.0.5" || got.KeyID == "" {
+		t.Fatalf("host not restored: %+v", got)
+	}
+	if got.KeyID == key.ID {
+		t.Fatalf("key id should be remapped in the destination")
+	}
+
+	importedKey, ok := st2.GetKey(got.KeyID)
+	if !ok {
+		t.Fatalf("imported key missing")
+	}
+	priv2, err := v2.Decrypt(importedKey.PrivateKeyEnc)
+	if err != nil {
+		t.Fatalf("destination cannot decrypt imported key: %v", err)
+	}
+	if priv2 != "PRIVATE-KEY-MATERIAL" {
+		t.Fatalf("private key did not round-trip")
+	}
+	if importedKey.PublicKey != "PUB1" || importedKey.Comment != "primary" {
+		t.Fatalf("key metadata not restored: %+v", importedKey)
+	}
+
+	creds, ok := st2.GetCredentials(got.ID)
+	if !ok {
+		t.Fatalf("credentials missing")
+	}
+	if pw, err := v2.Decrypt(creds.SSHPasswordEnc); err != nil || pw != "ssh-pass" {
+		t.Fatalf("ssh password did not round-trip")
+	}
+	if pw, err := v2.Decrypt(creds.SudoPasswordEnc); err != nil || pw != "sudo-pass" {
+		t.Fatalf("sudo password did not round-trip")
+	}
+
+	cfg := st2.ModuleConfig()
+	if !strings.Contains(string(cfg["wireguard"]), "wg0") {
+		t.Fatalf("module config not restored: %s", cfg["wireguard"])
+	}
+
+	// Wrong password must be rejected and must not mutate the destination.
+	code, _ = postImport(t, ts2, zipData, "wrong-password", false)
+	if code != http.StatusBadRequest {
+		t.Fatalf("wrong password status = %d", code)
+	}
+	if len(st2.ListHosts()) != 1 {
+		t.Fatalf("failed import changed destination hosts")
+	}
+
+	// Re-import is idempotent: existing host name is skipped, public key reused.
+	code, out = postImport(t, ts2, zipData, "export-pass", false)
+	if code != http.StatusOK {
+		t.Fatalf("re-import status = %d", code)
+	}
+	if out["hostsCreated"].(float64) != 0 || out["hostsSkipped"].(float64) != 1 || out["keysSkipped"].(float64) != 1 {
+		t.Fatalf("re-import not idempotent: %v", out)
+	}
+}
+
+func TestExportRequiresStrongPassword(t *testing.T) {
+	_, _, ts := newInstance(t, "vault")
+	code, _ := postJSONBlob(t, ts, "/api/export", map[string]any{"password": "short"})
+	if code != http.StatusBadRequest {
+		t.Fatalf("weak password status = %d", code)
+	}
+}
+
+func TestImportRejectsNonArchive(t *testing.T) {
+	_, _, ts := newInstance(t, "vault")
+	code, _ := postImport(t, ts, []byte("not a zip"), "password", false)
+	if code != http.StatusBadRequest {
+		t.Fatalf("non-archive status = %d", code)
+	}
+}
