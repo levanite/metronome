@@ -155,7 +155,7 @@ func WireGuard() *Module {
 	return &Module{
 		ID:           "wireguard",
 		Name:         "WireGuard",
-		Description:  "Read-only discovery of existing WireGuard interfaces and peers.",
+		Description:  "Discover and provision WireGuard interfaces and peers.",
 		Category:     "network",
 		Requires:     []string{"ssh"},
 		ConfigSchema: []Field{},
@@ -192,6 +192,29 @@ func WireGuard() *Module {
 					{Name: "interface", Type: "string", Label: "Interface", Required: true},
 				},
 				Run: saveWGHooks,
+			},
+			{
+				ID:          "provision-target",
+				Name:        "Check provisioning target",
+				Description: "Inspect a host and test reachability to other hosts (read-only).",
+				ReadOnly:    true,
+				InputSchema: []Field{
+					{Name: "hostId", Type: "string", Label: "Host", Required: true},
+				},
+				Run: provisionTarget,
+			},
+			{
+				ID:          "provision",
+				Name:        "Provision host",
+				Description: "Create a new WireGuard interface and link it to selected hosts.",
+				InputSchema: []Field{
+					{Name: "hostId", Type: "string", Label: "Host", Required: true},
+					{Name: "interface", Type: "string", Label: "Interface", Required: true},
+					{Name: "address", Type: "string", Label: "Address (CIDR)", Required: true},
+					{Name: "listenPort", Type: "number", Label: "Listen port", Default: wgDefaultPort},
+					{Name: "linkTo", Type: "string", Label: "Link to host IDs"},
+				},
+				Run: provisionWG,
 			},
 		},
 	}
@@ -458,7 +481,8 @@ echo saved
 func splitSections(raw string) map[string]string {
 	markers := map[string]bool{
 		"@@NOWG": true, "@@WG": true, "@@IFACES": true, "@@CONF": true,
-		"@@ADDRS": true, "@@UNITS": true, "@@END": true,
+		"@@ADDRS": true, "@@UNITS": true, "@@QUICK": true, "@@CONFIGS": true,
+		"@@END": true,
 	}
 	out := map[string]string{}
 	var current string

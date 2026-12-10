@@ -24,6 +24,19 @@ covers conventions and work that is **planned but not built**.
   `store` interface as the seam for a future database.
 - Put shipped behavior in `docs/`. Pending work belongs here.
 
+### WireGuard provisioning
+
+- Creating an interface is additive: never overwrite an existing
+  `/etc/wireguard/*.conf` or key. Pick the next free `wg<number>`.
+- Generate the private key on the target with `wg genkey`, write it root-only
+  (0600), and load it from `PostUp`; never read or return it.
+- A new address must sit in a linked host's WireGuard subnet. Add the peer to
+  both sides; append to existing configs and apply with `wg set`, not a restart.
+- Test reachability from the target to each other host's management and local
+  IPs; use a reachable address as the peer endpoint.
+- `wg-quick up` brings the new interface up and systemd enables it when present.
+  If creation fails, remove the new config and key.
+
 ## Not built yet
 
 ### Convergence engine
@@ -124,15 +137,12 @@ Let the mobile app find the server on the LAN.
 
 ### WireGuard provisioning and node management
 
-Discovery, PostUp/PostDown editing, and private-key file checks work today.
-Still to build:
+Creating a new interface and linking it to existing managed hosts ships (see
+`docs/wireguard.md`). Remaining:
 
-- Add a managed host to the network. Detect existing WireGuard on the target
-  first; if present and on the same subnet, offer **join**; if the subnet
-  differs, disable join and offer creating a new network on the remote. Always
-  allow the create-new-network path.
-- Managed hosts only. No manual address entry; default to the next free IP in
-  the subnet, with a custom address allowed.
+- **Join** an existing local WireGuard interface on the target instead of always
+  creating a new one. Detect the interface and subnet first; disable join when
+  the subnet differs.
 - **Migrate**: once the tunnel is up, verify SSH over the new WG address before
   changing the host's management address. Roll back on failure.
 - Edit a managed node: change its WG address, rotate WireGuard keys, and remove
@@ -143,8 +153,8 @@ Still to build:
   config and offer rotation when they drift (same pattern for other modules).
 - A host whose management address is itself over WireGuard is unreachable once
   the tunnel is removed; removal must account for the management link.
-- Provisioning needs `wireguard-tools` on the target; install it through the
-  package abstraction below rather than an ad-hoc check.
+- Install `wireguard-tools` through the package abstraction below; provisioning
+  currently reports it missing instead of installing it.
 
 ### Package / install abstraction
 

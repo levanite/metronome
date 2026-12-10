@@ -29,7 +29,10 @@ type Action struct {
 	// runs periodically and caches, so pages can read a snapshot instead of
 	// scanning on load.
 	Background bool
-	Run        func(ctx *Context, input map[string]any) (any, error)
+	// ReadOnly marks an on-demand action that does not change state. The server
+	// skips the post-action snapshot refresh for these.
+	ReadOnly bool
+	Run      func(ctx *Context, input map[string]any) (any, error)
 }
 
 type Module struct {
@@ -142,6 +145,19 @@ func (r *Registry) IsBackgroundAction(moduleID, actionID string) bool {
 		for _, a := range m.Actions {
 			if a.ID == actionID {
 				return a.Background
+			}
+		}
+	}
+	return false
+}
+
+// IsReadOnlyAction reports whether a specific action leaves the store and hosts
+// unchanged.
+func (r *Registry) IsReadOnlyAction(moduleID, actionID string) bool {
+	if m, ok := r.byID[moduleID]; ok {
+		for _, a := range m.Actions {
+			if a.ID == actionID {
+				return a.ReadOnly
 			}
 		}
 	}

@@ -17,6 +17,7 @@ const MODULE_UI = {
         modUi("wireguard").selected = null;
         modUi("wireguard").editingHooks = false;
         modUi("wireguard").hookDraft = null;
+        modUi("wireguard").provision = null;
       }
     },
     onResult(prev, result, actionId) {

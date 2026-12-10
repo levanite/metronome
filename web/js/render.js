@@ -7,6 +7,7 @@ import { viewHosts } from "./views/hosts.js";
 import { viewSecrets } from "./views/secrets.js";
 import { viewSettings } from "./views/settings.js";
 import { MODULE_UI, moduleView, moduleGlyph } from "./registry.js";
+import { closeModal } from "./modal.js";
 
 let moduleLoader = null;
 export function setModuleLoader(fn) { moduleLoader = fn; }
@@ -160,6 +161,7 @@ function renderPage() {
 }
 
 function renderLogin(message) {
+  closeModal();
   el("app").hidden = true;
   const box = el("login");
   box.hidden = false;

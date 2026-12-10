@@ -729,6 +729,36 @@ table.peers th, table.peers td { font-size: 11px; padding: 5px 8px; }
 .wg-group.selected circle { stroke: var(--accent); stroke-width: 3; }
 .wg-node-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
 .wg-node-row .tag { justify-self: end; }
+.wg-nodes-panel { display: flex; flex-direction: column; }
+.wg-nodes-panel .pick { flex: 1; }
+.wg-nodes-panel .panel-empty { flex: 1; }
+.wg-node-list-foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
+.wg-provision-btn { width: 100%; }
+
+/* WireGuard provisioning --------------------------------------------------- */
+.provision-host { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+.provision-label { font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-3); }
+.provision-form { display: flex; flex-direction: column; gap: 12px; }
+.provision-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.provision-grid label, .provision-hooks label { display: flex; flex-direction: column; gap: 5px; color: var(--ink-2); font-size: 11.5px; }
+.provision-form input, .provision-form select, .provision-form textarea { width: 100%; }
+.provision-note { padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--card-2); font-size: 11.5px; }
+.provision-note.warn { border-color: var(--danger-line); background: var(--danger-bg); color: var(--state-down); }
+.provision-section-head { display: flex; align-items: center; gap: 8px; margin-top: 2px; font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-2); }
+.provision-section-head::before { content: ""; width: 12px; height: 2px; border-radius: 2px; background: var(--accent); }
+.provision-links { display: flex; flex-direction: column; gap: 4px; max-height: 280px; overflow: auto; padding-right: 4px; }
+.provision-link { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; align-items: start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); cursor: pointer; }
+.provision-link.off { opacity: 0.55; cursor: default; }
+.provision-link input { margin: 3px 0 0; }
+.provision-link-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.provision-link-main .mono { overflow-wrap: anywhere; }
+.provision-link-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.provision-link-head .strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provision-reach { flex: 0 0 auto; padding: 2px 6px; border-radius: var(--r-chip); background: var(--card-2); color: var(--ink-3); font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.04em; text-transform: uppercase; white-space: nowrap; }
+.provision-reach.good { color: var(--state-up); background: color-mix(in srgb, var(--state-up) 13%, var(--card)); }
+.provision-reach.bad { color: var(--state-down); background: color-mix(in srgb, var(--state-down) 13%, var(--card)); }
+.provision-hooks summary { cursor: pointer; color: var(--ink-2); font-size: 12px; }
+.provision-hooks textarea { margin-top: 8px; min-height: 64px; resize: vertical; font-family: var(--mono); font-size: 11px; }
 
 /* Storage ------------------------------------------------------------------ */
 .disk-list { padding: 12px; }
