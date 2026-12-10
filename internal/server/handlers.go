@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -826,12 +827,19 @@ func (s *Server) putConfig(r *http.Request) (int, any, error) {
 
 	var doc struct {
 		SchemaVersion int                        `json:"schemaVersion"`
+		Revision      int                        `json:"revision"`
 		Hosts         []configHostInput          `json:"hosts"`
 		Keys          []configKeyInput           `json:"keys"`
 		Config        map[string]json.RawMessage `json:"config"`
 	}
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return 0, nil, apperr.New(400, "invalid JSON body")
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return 0, nil, apperr.New(400, "invalid JSON body: %v", err)
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return 0, nil, apperr.New(400, "invalid JSON body: trailing data")
 	}
 	if doc.SchemaVersion != store.StateVersion {
 		return 0, nil, apperr.New(400, "schemaVersion must be %d", store.StateVersion)

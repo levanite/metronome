@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -34,10 +35,11 @@ type Options struct {
 }
 
 type Server struct {
-	opts        Options
-	mux         *http.ServeMux
-	maintenance atomic.Bool
-	hostLocks   keyedLocks
+	opts          Options
+	mux           *http.ServeMux
+	maintenance   atomic.Bool
+	maintenanceMu sync.Mutex
+	hostLocks     keyedLocks
 }
 
 // keyedLocks serializes work per host (rotation, provisioning, etc.) without
@@ -207,11 +209,23 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func decodeJSON(r *http.Request, dst any) error {
 	defer r.Body.Close()
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+	if err != nil {
+		return apperr.New(400, "cannot read request body")
+	}
+	if len(data) > 1<<20 {
+		return apperr.New(413, "request body is too large (max 1 MiB)")
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return apperr.New(400, "JSON body is required")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
+		return apperr.New(400, "invalid JSON body")
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return apperr.New(400, "invalid JSON body")
 	}
 	return nil

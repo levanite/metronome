@@ -58,8 +58,9 @@ A module declares the tools it needs, so unavailable ones are hidden. Built in:
 ## API
 
 JSON over `/api/*`. The main resources are `hosts`, `keys`, `modules`, `config`,
-`maintenance`, `export`/`import`, and `audit`; `health` and `capabilities` need no
-auth. Routes are defined in `internal/server/server.go`. `GET /api/config`
+`maintenance`, `export`/`import`, and `audit`; only `health` needs no auth, every
+other API route requires the token. Routes are defined in
+`internal/server/server.go`. `GET /api/config`
 returns `state.json` verbatim; `PUT /api/config` is accepted only in maintenance
 mode and validates the whole document.
 

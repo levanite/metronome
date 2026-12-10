@@ -15,8 +15,9 @@ type maintenanceFlag struct {
 	Active bool `json:"active"`
 }
 
-// readMaintenanceFlag treats an existing but unparsable flag as active so a
-// restart cannot silently resume writers during maintenance.
+// readMaintenanceFlag fails closed: any existing flag means maintenance unless
+// it was removed. A stale or manually edited file must not silently resume
+// writers on restart.
 func readMaintenanceFlag(path string) bool {
 	if path == "" {
 		return false
@@ -26,15 +27,18 @@ func readMaintenanceFlag(path string) bool {
 		return false
 	}
 	if err != nil {
-		log.Printf("maintenance flag: %v", err)
-		return false
+		log.Printf("maintenance flag: %v; treating maintenance as active", err)
+		return true
 	}
 	var f maintenanceFlag
 	if err := json.Unmarshal(data, &f); err != nil {
 		log.Printf("maintenance flag is invalid; treating it as active")
 		return true
 	}
-	return f.Active
+	if !f.Active {
+		log.Printf("maintenance flag is present but inactive; treating it as active (delete the file to resume)")
+	}
+	return true
 }
 
 func (s *Server) MaintenanceActive() bool {
@@ -73,6 +77,9 @@ func (s *Server) setMaintenance(r *http.Request) (int, any, error) {
 	if err := decodeJSON(r, &in); err != nil {
 		return 0, nil, err
 	}
+	// Serialize transitions so a failed enter cannot roll back a concurrent one.
+	s.maintenanceMu.Lock()
+	defer s.maintenanceMu.Unlock()
 	if in.Active == s.MaintenanceActive() {
 		return http.StatusOK, map[string]any{"active": in.Active}, nil
 	}
