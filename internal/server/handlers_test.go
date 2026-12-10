@@ -88,6 +88,55 @@ func TestPutConfigValidatesHostReferences(t *testing.T) {
 	}
 }
 
+func TestPutConfigRejectsUnsafeIDsAndDuplicateKeys(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Revision int `json:"revision"`
+	}
+	if err := json.Unmarshal(st.Document(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
+	s.maintenance.Store(true)
+
+	cases := []struct {
+		name  string
+		hosts string
+		keys  string
+	}{
+		{"unsafe host id", `[{"id":"\"><img src=x>","name":"a","address":"192.0.2.1","username":"root"}]`, `[]`},
+		{"duplicate key names", `[]`, `[{"id":"k1","name":"same","type":"ed25519","publicKey":"a"},{"id":"k2","name":"same","type":"ed25519","publicKey":"b"}]`},
+		{"bad key type", `[]`, `[{"id":"k1","name":"k","type":"banana!","publicKey":"a"}]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"schemaVersion":2,"revision":%d,"hosts":%s,"keys":%s,"config":{}}`, doc.Revision, tc.hosts, tc.keys)
+			req := httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(body))
+			if _, _, err := s.putConfig(req); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+}
+
+func TestPutConfigRejectsOversizeBody(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
+	s.maintenance.Store(true)
+	req := httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(strings.Repeat(" ", (1<<20)+1)))
+	_, _, err = s.putConfig(req)
+	apiErr, ok := err.(*apperr.Error)
+	if !ok || apiErr.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413, got %#v", err)
+	}
+}
+
 func TestDeleteKeyBlocksOnlyCredential(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {

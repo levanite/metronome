@@ -172,7 +172,12 @@ func (s *Server) buildExport() (exportBundle, error) {
 // importArchive restores an export into this instance. It re-encrypts imported
 // secrets with the local vault, creates new records (never overwrites existing
 // hosts by name), and optionally replaces the module config.
-func (s *Server) importArchive(r *http.Request) (int, any, error) {
+func (s *Server) importArchive(r *http.Request) (status int, body any, err error) {
+	defer func() {
+		if err != nil {
+			_ = s.opts.Store.Audit("archive.import_failed", "", err.Error(), "system")
+		}
+	}()
 	// Cap the whole request so a huge upload cannot exhaust the controller.
 	r.Body = io.NopCloser(io.LimitReader(r.Body, 40<<20))
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
@@ -193,7 +198,7 @@ func (s *Server) importArchive(r *http.Request) (int, any, error) {
 		return 0, nil, apperr.New(400, "archive too large")
 	}
 
-	password := r.FormValue("password")
+	password := r.PostFormValue("password")
 	if password == "" {
 		return 0, nil, apperr.New(400, "password is required")
 	}
@@ -210,6 +215,9 @@ func (s *Server) importArchive(r *http.Request) (int, any, error) {
 	if err := json.Unmarshal(payload, &bundle); err != nil || bundle.Format != archive.Format {
 		return 0, nil, apperr.New(400, "archive payload is invalid")
 	}
+	if bundle.Version != archive.Version {
+		return 0, nil, apperr.New(400, "archive version %d is not supported", bundle.Version)
+	}
 
 	// Map imported key ids to local ids. Identical public keys reuse an existing
 	// local key so repeated imports do not pile up duplicates.
@@ -218,32 +226,48 @@ func (s *Server) importArchive(r *http.Request) (int, any, error) {
 	for _, k := range s.opts.Store.ListKeys() {
 		existingByPub[k.PublicKey] = k.ID
 	}
+	createdKeys := []string{}
+	createdHosts := []string{}
+	rollback := func() {
+		for _, id := range createdHosts {
+			_, _ = s.opts.Store.DeleteHost(id)
+		}
+		for _, id := range createdKeys {
+			_, _ = s.opts.Store.DeleteKey(id)
+		}
+	}
+
 	keysCreated, keysSkipped := 0, 0
 	for _, k := range bundle.Keys {
-		if !validKeyName(strings.TrimSpace(k.Name)) {
-			keysSkipped++
-			continue
+		name := strings.TrimSpace(k.Name)
+		if !validKeyName(name) || !validKeyType(k.Type) || strings.TrimSpace(k.PublicKey) == "" || k.PrivateKey == "" {
+			rollback()
+			return 0, nil, apperr.New(400, "archive key %q is invalid", name)
 		}
-		if id, ok := existingByPub[k.PublicKey]; ok && k.PublicKey != "" {
+		if id, ok := existingByPub[k.PublicKey]; ok {
 			keyMap[k.ID] = id
 			keysSkipped++
 			continue
 		}
 		enc, err := s.opts.Vault.Encrypt(k.PrivateKey)
 		if err != nil {
-			return 0, nil, apperr.New(500, "cannot encrypt key %q", k.Name)
+			rollback()
+			return 0, nil, apperr.New(500, "cannot encrypt key %q", name)
 		}
 		pub, err := s.opts.Store.CreateKey(store.KeyRecord{
-			Name:          k.Name,
+			Name:          name,
 			Type:          k.Type,
 			PublicKey:     k.PublicKey,
 			Comment:       k.Comment,
 			PrivateKeyEnc: enc,
 		})
 		if err != nil {
+			rollback()
 			return 0, nil, err
 		}
 		keyMap[k.ID] = pub.ID
+		existingByPub[k.PublicKey] = pub.ID
+		createdKeys = append(createdKeys, pub.ID)
 		keysCreated++
 	}
 
@@ -257,30 +281,41 @@ func (s *Server) importArchive(r *http.Request) (int, any, error) {
 		name := strings.TrimSpace(h.Name)
 		address := strings.TrimSpace(h.Address)
 		username := strings.TrimSpace(h.Username)
-		if !hostNameRe.MatchString(name) {
-			hostsSkipped++
-			continue
+		if !hostNameRe.MatchString(name) || !validHostAddress(address) || !validSSHUser(username) {
+			rollback()
+			return 0, nil, apperr.New(400, "archive host %q is invalid", name)
 		}
 		if id, ok := existingHostIDs[strings.ToLower(name)]; ok {
 			hostMap[h.ID] = id
 			hostsSkipped++
 			continue
 		}
-		if !validHostAddress(address) || !validSSHUser(username) {
-			hostsSkipped++
-			continue
-		}
 		keyID := ""
 		if mapped, ok := keyMap[h.KeyID]; ok {
 			keyID = mapped
+		} else if _, ok := s.opts.Store.GetKey(h.KeyID); ok {
+			keyID = h.KeyID
 		}
 		auth := h.AuthMethod
-		if auth != "key" && auth != "password" {
+		if auth == "" {
 			auth = "key"
 		}
+		if auth != "key" && auth != "password" {
+			rollback()
+			return 0, nil, apperr.New(400, "archive host %q has invalid authMethod", name)
+		}
+
 		port := h.Port
-		if port < 1 || port > 65535 {
+		if port == 0 {
 			port = 22
+		}
+		if port < 1 || port > 65535 {
+			rollback()
+			return 0, nil, apperr.New(400, "archive host %q has an invalid port", name)
+		}
+		if len(h.GroupName) > 64 || len(h.Tags) > 1000 {
+			rollback()
+			return 0, nil, apperr.New(400, "archive host %q has oversized metadata", name)
 		}
 		host, err := s.opts.Store.CreateHost(store.Host{
 			Name:       name,
@@ -293,11 +328,12 @@ func (s *Server) importArchive(r *http.Request) (int, any, error) {
 			Tags:       h.Tags,
 		})
 		if err != nil {
-			// Name race or validation failure: skip rather than abort the import.
-			hostsSkipped++
-			continue
+			rollback()
+			return 0, nil, err
 		}
+		createdHosts = append(createdHosts, host.ID)
 		if err := s.importCredentials(host.ID, h.SSHPassword, h.SudoPassword); err != nil {
+			rollback()
 			return 0, nil, err
 		}
 		hostMap[h.ID] = host.ID
@@ -306,20 +342,33 @@ func (s *Server) importArchive(r *http.Request) (int, any, error) {
 	}
 
 	configApplied := false
-	overwrite := r.FormValue("overwriteConfig")
+	overwrite := r.PostFormValue("overwriteConfig")
 	if (overwrite == "true" || overwrite == "on" || overwrite == "1") && bundle.Config != nil {
+		localIDs := map[string]bool{}
+		for _, h := range s.opts.Store.ListHosts() {
+			localIDs[h.ID] = true
+		}
 		cfg := make(map[string]json.RawMessage, len(bundle.Config))
 		for name, raw := range bundle.Config {
-			if m, ok := s.opts.Registry.Get(name); ok && m.RemapHostIDs != nil {
+			m, known := s.opts.Registry.Get(name)
+			if known && m.RemapHostIDs != nil {
 				remapped, err := m.RemapHostIDs(raw, hostMap)
 				if err != nil {
+					rollback()
 					return 0, nil, apperr.New(400, "config %q: %v", name, err)
 				}
 				raw = remapped
 			}
+			if known && m.ValidateConfig != nil {
+				if err := m.ValidateConfig(localIDs, raw); err != nil {
+					rollback()
+					return 0, nil, err
+				}
+			}
 			cfg[name] = raw
 		}
 		if err := s.opts.Store.SetModuleConfig(cfg); err != nil {
+			rollback()
 			return 0, nil, err
 		}
 		configApplied = true

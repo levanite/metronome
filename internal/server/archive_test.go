@@ -118,7 +118,7 @@ func TestExportImportMovesSecretsAndConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st1.SetModuleConfig(map[string]json.RawMessage{
-		"wireguard": json.RawMessage(`{"interface":"wg0"}`),
+		"wireguard": json.RawMessage(`{"hooks":{"` + host.ID + `":{"wg0":{"postUp":["nft -f x"]}}}}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -255,6 +255,74 @@ func TestExportIncludesInstanceSecrets(t *testing.T) {
 	}
 	if bundle.Settings.VaultPassphrase != "test-passphrase" || bundle.Settings.APIToken != "tok-secret" {
 		t.Fatalf("unexpected settings: %+v", bundle.Settings)
+	}
+}
+
+func bundleZip(t *testing.T, bundle map[string]any, password string) []byte {
+	t.Helper()
+	payload, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := archive.Build(payload, password, "2026-01-01T00:00:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestImportRejectsUnsupportedVersion(t *testing.T) {
+	st, _, ts := newInstance(t, "vault")
+	zipData := bundleZip(t, map[string]any{
+		"format": archive.Format, "version": 999, "createdAt": "2026-01-01T00:00:00Z",
+		"hosts": []any{}, "keys": []any{}, "config": map[string]any{},
+	}, "export-pass")
+	code, _ := postImport(t, ts, zipData, "export-pass", false)
+	if code != http.StatusBadRequest {
+		t.Fatalf("status = %d", code)
+	}
+	if len(st.ListHosts()) != 0 {
+		t.Fatal("version-mismatched import mutated state")
+	}
+}
+
+func TestImportRejectsInvalidBundleKey(t *testing.T) {
+	st, _, ts := newInstance(t, "vault")
+	zipData := bundleZip(t, map[string]any{
+		"format": archive.Format, "version": archive.Version, "createdAt": "2026-01-01T00:00:00Z",
+		"hosts": []any{},
+		"keys": []any{map[string]any{
+			"id": "k1", "name": "bad", "type": "ed25519", "publicKey": "", "privateKey": "x",
+		}},
+		"config": map[string]any{},
+	}, "export-pass")
+	code, _ := postImport(t, ts, zipData, "export-pass", false)
+	if code != http.StatusBadRequest {
+		t.Fatalf("status = %d", code)
+	}
+	if len(st.ListKeys()) != 0 {
+		t.Fatal("invalid key was imported")
+	}
+}
+
+func TestImportRollsBackOnInvalidConfig(t *testing.T) {
+	st, _, ts := newInstance(t, "vault")
+	zipData := bundleZip(t, map[string]any{
+		"format": archive.Format, "version": archive.Version, "createdAt": "2026-01-01T00:00:00Z",
+		"hosts": []any{map[string]any{
+			"id": "h1", "name": "edge", "address": "10.0.0.5", "port": 22, "username": "root", "authMethod": "password",
+		}},
+		"keys": []any{},
+		"config": map[string]any{"wireguard": map[string]any{
+			"interfaces": map[string]any{"h1": map[string]any{"wg0": map[string]any{"addresses": 5}}},
+		}},
+	}, "export-pass")
+	code, out := postImport(t, ts, zipData, "export-pass", true)
+	if code != http.StatusBadRequest {
+		t.Fatalf("status = %d (%v)", code, out)
+	}
+	if len(st.ListHosts()) != 0 {
+		t.Fatal("failed import left a host behind")
 	}
 }
 
