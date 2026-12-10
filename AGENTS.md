@@ -15,7 +15,8 @@ covers conventions and work that is **planned but not built**.
   a tool is missing; do not add separate tool checks elsewhere.
 - Preserve the security invariants: private keys and host passwords are
   encrypted at rest and never returned; discovery never reads WireGuard private
-  or preshared keys, or disk serial numbers, WWNs, or keys.
+  or preshared keys, private-key file contents (metadata only), or disk serial
+  numbers, WWNs, or keys.
 - The UI is plain ES modules with no bundler. CSP blocks inline styles, so
   dynamic styles use `data-*` attributes and `paintDynamic()`. Routing is
   hash-based.
@@ -69,18 +70,38 @@ Surfaces insecure host settings and offers guided fixes.
 Manages firewall and NAT rules for WireGuard interfaces. WireGuard hook editing
 (`PostUp`/`PostDown`) already works; the firewall module does not exist yet.
 
-- Config keyed by host and interface is the source of truth.
+- Config keyed by host and interface is the source of truth:
+  `firewall.rules.<hostId>.<iface>` with `uplink`, `masquerade`, `forward`,
+  optional `input`, `inputPolicy`, `sshPort`, `inputRules`, `extraRules`, and
+  external `.nft` paths.
 - Render one namespaced table per interface at
-  `/etc/nftables.d/90-homelab-<iface>.nft`. Never edit `/etc/nftables.conf` or
-  flush unmanaged rules; delete only its own table.
-- Generate hooks through the existing WireGuard hook editor. Kernel forwarding
-  stays in the kernel module.
-- Preview before applying, validate with `nft -c`, and never restart WireGuard
-  automatically.
-- External `.nft` files are co-loaded from `PostUp` and never parsed or
-  rewritten. Including only works for fragments, not standalone tables.
-- Open questions: manage an input chain? Does Save also load the rules? Is scope
-  WireGuard interfaces only?
+  `/etc/nftables.d/90-homelab-<iface>.nft`: `table inet homelab_<iface>` with a
+  `forward` chain, a `postrouting` NAT chain, and an optional `input` chain.
+  Never edit `/etc/nftables.conf`, flush a ruleset, or touch other tables;
+  removal deletes only this table.
+- Generate hooks through the existing WireGuard hook editor:
+  `PostUp = nft -f <file>` and
+  `PostDown = nft delete table inet homelab_<iface> 2>/dev/null || true`.
+  Kernel forwarding stays in the kernel module.
+- External `.nft` files are co-loaded by recording the path and adding
+  `nft -f <path>` to `PostUp`; never parse, rewrite, or flush them. An
+  `include` inside the managed file only works for table fragments, not
+  standalone tables.
+- Requires `nft` on the target; install it through the package abstraction below.
+- Preview before applying, validate with `nft -c -f`, and never restart
+  WireGuard automatically.
+- Input chain off by default. If enabled, default to policy `accept` and always
+  allow established/related plus the host's SSH port; `drop` is an explicit
+  opt-in with a warning.
+- UI: a Firewall module with a host list, interface selector, rule editor,
+  generated nft + hook preview, and explicit Save / Load now. WireGuard's node
+  panel links **Edit routing / firewall** to it with host and interface
+  preselected.
+- Phases: discovery (nft, interfaces, managed/external files) -> renderer and
+  preview -> validate/write/load -> drift.
+- Open questions: co-load vs include vs leave the external file untouched;
+  whether to manage an input chain; does Save also load the rules; is scope
+  WireGuard interfaces only.
 
 ### Two builds: minimal and full
 
@@ -101,9 +122,36 @@ Let the mobile app find the server on the LAN.
   QR pairing as a fallback for blocked multicast, and fingerprint verification
   because mDNS can be spoofed.
 
-### WireGuard gaps
+### WireGuard provisioning and node management
 
-No interface or peer creation, and no key rotation.
+Discovery, PostUp/PostDown editing, and private-key file checks work today.
+Still to build:
+
+- Add a managed host to the network. Detect existing WireGuard on the target
+  first; if present and on the same subnet, offer **join**; if the subnet
+  differs, disable join and offer creating a new network on the remote. Always
+  allow the create-new-network path.
+- Managed hosts only. No manual address entry; default to the next free IP in
+  the subnet, with a custom address allowed.
+- **Migrate**: once the tunnel is up, verify SSH over the new WG address before
+  changing the host's management address. Roll back on failure.
+- Edit a managed node: change its WG address, rotate WireGuard keys, and remove
+  it. SSH key rotation stays under Secrets.
+- Remove offers two scopes: remove from other peers only (restorable) and full
+  removal from everywhere (warn that it cannot be undone).
+- Config is the source of truth: compare each host's WireGuard public key with
+  config and offer rotation when they drift (same pattern for other modules).
+- A host whose management address is itself over WireGuard is unreachable once
+  the tunnel is removed; removal must account for the management link.
+- Provisioning needs `wireguard-tools` on the target; install it through the
+  package abstraction below rather than an ad-hoc check.
+
+### Package / install abstraction
+
+Modules that require tools on managed hosts should declare packages and share
+one installer: detect the package manager (apt, dnf, yum, apk, pacman), check
+what is missing, install only that, and return clear errors. Do not add
+per-module install scripts or duplicate checks.
 
 ### UI follow-ups
 

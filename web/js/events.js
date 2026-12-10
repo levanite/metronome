@@ -10,6 +10,8 @@ document.addEventListener("click", async (event) => {
   const nodeEl = event.target.closest("[data-node]");
   if (nodeEl) {
     modUi("wireguard").selected = nodeEl.getAttribute("data-node");
+    modUi("wireguard").editingHooks = false;
+    modUi("wireguard").hookDraft = null;
     renderPage();
     return;
   }
@@ -58,11 +60,9 @@ document.addEventListener("click", async (event) => {
       await api(`/api/keys/${id}`, { method: "DELETE" });
       toast("Secret deleted");
       await loadAll();
-    } else if (action === "copy-key") {
-      const key = state.keys.find((k) => k.id === id);
-      if (!key) return;
-      const ok = await copyText(key.publicKey);
-      toast(ok ? "Public key copied" : "Copy failed", ok ? "ok" : "error");
+    } else if (action === "copy-value") {
+      const ok = await copyText(button.dataset.value || "");
+      toast(ok ? "Copied" : "Copy failed", ok ? "ok" : "error");
     } else if (action === "select-secret-host") {
       state.secHostId = id;
       state.renameKeyId = null;
@@ -116,22 +116,32 @@ document.addEventListener("click", async (event) => {
       const empty = container.querySelector(".kernel-empty");
       if (empty) empty.remove();
       const info = desc ? `<span class="kernel-info" title="${esc(desc)}">i</span>` : "";
-      container.insertAdjacentHTML("beforeend", `<div class="kernel-entry" data-key="${esc(key)}"><span class="kernel-key mono">${esc(key)}</span><span class="kernel-info-cell">${info}</span><input class="kernel-val" value="${esc(value)}" spellcheck="false"><button class="btn xs ghost kernel-remove" type="button" data-action="kernel-remove" title="Remove">&times;</button></div>`);
+      container.insertAdjacentHTML("beforeend", `<div class="kernel-entry" data-key="${esc(key)}"><span class="kernel-key mono">${esc(key)}</span><span class="kernel-info-cell">${info}</span><input class="kernel-val" value="${esc(value)}" spellcheck="false" aria-label="${esc(key)}"><button class="btn xs ghost kernel-remove" type="button" data-action="kernel-remove" title="Remove">&times;</button></div>`);
       select.value = "";
-      const box = form.querySelector(".kernel-custom-add");
-      if (box) box.hidden = true;
+      const custom = form.querySelector(".kernel-custom-add");
+      if (custom) {
+        custom.hidden = true;
+        form.querySelectorAll(".kernel-custom-key, .kernel-custom-value").forEach((input) => { input.value = ""; });
+      }
+      const preview = form.querySelector(".kernel-add-preview");
+      if (preview) { preview.hidden = true; preview.textContent = ""; }
+      button.disabled = true;
     } else if (action === "kernel-remove") {
       const row = button.closest(".kernel-entry");
       if (row) row.remove();
     } else if (action === "wg-clear") {
       modUi("wireguard").selected = null;
       modUi("wireguard").editingHooks = false;
+      modUi("wireguard").hookDraft = null;
       renderPage();
     } else if (action === "wg-edit-hooks") {
       modUi("wireguard").editingHooks = true;
+      modUi("wireguard").hookDraft = null;
       renderPage();
+      el("view").querySelector(".wg-hooks-form")?.scrollIntoView({ block: "nearest" });
     } else if (action === "wg-cancel-hooks") {
       modUi("wireguard").editingHooks = false;
+      modUi("wireguard").hookDraft = null;
       renderPage();
     } else if (action === "settings-tab") {
       state.settingsTab = button.dataset.tab;
@@ -231,12 +241,16 @@ document.addEventListener("submit", async (event) => {
     event.preventDefault();
     const f = new FormData(form);
     const lines = (v) => String(v || "").split("\n").map((s) => s.trim()).filter(Boolean);
+    const draft = { postUp: lines(f.get("postUp")), postDown: lines(f.get("postDown")) };
+    modUi("wireguard").hookDraft = draft;
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
     await runModuleAction("wireguard", "save-hooks", {
       hostId: form.dataset.hostId,
       interface: form.dataset.interface,
-      postUp: lines(f.get("postUp")),
-      postDown: lines(f.get("postDown")),
-    });
+      postUp: draft.postUp,
+      postDown: draft.postDown,
+    }, { startRender: false });
   } else if (form.id === "config-form") {
     event.preventDefault();
     const raw = new FormData(form).get("config");
@@ -374,9 +388,43 @@ document.addEventListener("change", (event) => {
   }
   if (event.target.classList.contains("kernel-add-select")) {
     const form = event.target.closest(".kernel-form, .kernel-group-form");
-    const box = form && form.querySelector(".kernel-custom-add");
-    if (box) box.hidden = event.target.value !== "__custom__";
+    if (!form) return;
+    const isCustom = event.target.value === "__custom__";
+    const custom = form.querySelector(".kernel-custom-add");
+    const preview = form.querySelector(".kernel-add-preview");
+    const add = form.querySelector(".kernel-add-btn");
+    if (custom) custom.hidden = !isCustom;
+    if (preview) {
+      const opt = event.target.options[event.target.selectedIndex];
+      const show = Boolean(event.target.value) && !isCustom;
+      preview.hidden = !show;
+      preview.textContent = show
+        ? `${event.target.value} = ${(opt && opt.dataset.value) || ""}${opt && opt.dataset.desc ? ` — ${opt.dataset.desc}` : ""}`
+        : "";
+    }
+    if (add) add.disabled = !event.target.value;
+    if (isCustom) form.querySelector(".kernel-custom-key")?.focus();
   }
+});
+
+document.addEventListener("input", (event) => {
+  if (!event.target.matches(".wg-hooks-form textarea")) return;
+  const form = event.target.closest(".wg-hooks-form");
+  const count = form && form.querySelector(`[data-hook-count="${event.target.name}"]`);
+  if (!count) return;
+  const n = event.target.value.split("\n").map((s) => s.trim()).filter(Boolean).length;
+  count.textContent = `${n} line${n === 1 ? "" : "s"}`;
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  const target = event.target;
+  if (!target.classList.contains("kernel-custom-key") && !target.classList.contains("kernel-custom-value")) return;
+  const form = target.closest(".kernel-form, .kernel-group-form");
+  const add = form && form.querySelector(".kernel-add-btn");
+  if (!add) return;
+  event.preventDefault();
+  add.click();
 });
 
 window.addEventListener("hashchange", renderPage);

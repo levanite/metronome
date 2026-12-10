@@ -130,11 +130,42 @@ function diskEntry({ disk, group }) {
       <span class="disk-health ${/FAILED/i.test(s.health || "") ? "bad" : available ? "good" : ""}">${esc(health)}</span>
     </summary>
     <div class="disk-body">
-      ${groupLine(group)}
-      ${smartGrid(disk)}
+      ${group.kind === "disk" ? "" : groupLine(group)}
+      ${diskFacts(disk)}
+      ${diskSmart(disk)}
       ${fsTable(group.filesystems)}
     </div>
   </details>`;
+}
+
+function diskFacts(disk) {
+  const s = disk.smart || {};
+  const items = [];
+  if (s.powerOnHours != null) items.push(["Power-on", `${Number(s.powerOnHours).toLocaleString()} h`]);
+  if (disk.rotational != null) items.push(["Rotation", disk.rotational ? "HDD" : "SSD"]);
+  if (!items.length) return "";
+  return `<div class="disk-facts">${items.map(([k, v]) => `<div class="disk-fact"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`).join("")}</div>`;
+}
+
+function diskSmart(disk) {
+  const s = disk.smart || {};
+  if (!s.available) return "";
+  const counters = [
+    ["Reallocated", s.reallocated],
+    ["Pending", s.pending],
+    ["Uncorrectable", s.uncorrectable],
+    ["Media errors", s.mediaErrors],
+    ["CRC errors", s.crcErrors],
+    ["Error log", s.errorLogCount],
+  ].filter(([, v]) => v != null);
+  if (!counters.length && !s.selfTest) return "";
+  const bad = counters.filter(([, v]) => Number(v) > 0);
+  const alert = bad.length
+    ? `<div class="disk-alert">${bad.map(([k, v]) => `${esc(k)} ${Number(v).toLocaleString()}`).join(" · ")}</div>`
+    : "";
+  const rows = counters.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><span class="mono${Number(v) > 0 ? " bad" : ""}">${Number(v).toLocaleString()}</span></div>`).join("");
+  const selfTest = s.selfTest ? `<div class="kv"><span>Self-test</span><span>${esc(s.selfTest)}</span></div>` : "";
+  return `${alert}<details class="disk-sub"><summary>SMART details</summary><div class="disk-smart">${rows}${selfTest}</div></details>`;
 }
 
 function groupLine(g) {
@@ -149,34 +180,26 @@ function groupLine(g) {
   </div>`;
 }
 
-function smartGrid(disk) {
-  const s = disk.smart || {};
-  const num = (v) => (v != null ? Number(v).toLocaleString() : "-");
-  const rows = [
-    ["Temperature", s.temperatureC != null ? `${s.temperatureC}°C` : "-"],
-    ["Power-on hours", num(s.powerOnHours)],
-    ["Error log", num(s.errorLogCount)],
-    ["Self-test", s.selfTest || "-"],
-    ["Reallocated", num(s.reallocated)],
-    ["Pending", num(s.pending)],
-    ["Uncorrectable", num(s.uncorrectable)],
-    ["Media errors", num(s.mediaErrors)],
-    ["CRC errors", num(s.crcErrors)],
-    ["Rotation", disk.rotational ? "HDD" : "SSD"],
-  ];
-  return `<div class="disk-smart">${rows.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><span class="mono">${esc(v)}</span></div>`).join("")}</div>`;
-}
-
 function fsTable(list) {
   if (!list || !list.length) return `<p class="muted small">No filesystem.</p>`;
-  const rows = list.map((f) => `<tr>
-      <td class="mono">${esc(f.mount)}</td>
-      <td>${esc(f.fsType)}<span class="sub">${esc(f.device)}</span></td>
-      <td class="num">${fmtBytes(f.usedBytes)} / ${fmtBytes(f.totalBytes)}</td>
-      <td class="num ${f.usePercent >= 90 ? "bad" : ""}">${f.usePercent}%</td>
-      <td class="small">${fsHealth(f)}</td>
-    </tr>`).join("");
-  return `<table class="disk-table"><thead><tr><th>Mount</th><th>FS · device</th><th>Used</th><th>Use</th><th>Health</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const rows = list.map((f) => {
+    const pct = Math.max(0, Math.min(100, Number(f.usePercent) || 0));
+    const tone = pct >= 90 ? "bad" : pct >= 75 ? "warn" : "";
+    const meta = fsHealth(f);
+    return `<tr>
+      <td>
+        <div class="disk-fs-mount mono">${esc(f.mount)}</div>
+        ${meta ? `<div class="disk-fs-meta muted small${f.btrfsErrors > 0 ? " bad" : ""}">${meta}</div>` : ""}
+      </td>
+      <td><div>${esc(f.fsType)}</div><div class="sub mono">${esc(f.device)}</div></td>
+      <td class="num">${fmtBytes(f.usedBytes)} <span class="muted">/ ${fmtBytes(f.totalBytes)}</span></td>
+      <td class="num">
+        <div class="disk-bar disk-bar-sm"><div class="disk-bar-fill ${tone}" data-w="${pct}"></div></div>
+        <span${tone === "bad" ? ' class="bad"' : ""}>${pct}%</span>
+      </td>
+    </tr>`;
+  }).join("");
+  return `<table class="disk-table"><thead><tr><th>Mount</th><th>Filesystem</th><th>Used</th><th>Use</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 function fsHealth(f) {
@@ -185,7 +208,7 @@ function fsHealth(f) {
   if (f.btrfsErrors > 0) parts.push(`${f.btrfsErrors} btrfs errors`);
   if (f.lastChecked) parts.push(`checked ${f.lastChecked}`);
   if (f.mountCount) parts.push(`${f.mountCount} mounts`);
-  return parts.length ? esc(parts.join(" · ")) : "-";
+  return parts.length ? esc(parts.join(" · ")) : "";
 }
 
 function healthClass(health) {

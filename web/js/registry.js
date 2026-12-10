@@ -16,11 +16,13 @@ const MODULE_UI = {
       if (actionId === "discover") {
         modUi("wireguard").selected = null;
         modUi("wireguard").editingHooks = false;
+        modUi("wireguard").hookDraft = null;
       }
     },
     onResult(prev, result, actionId) {
       if (actionId === "save-hooks" && result && result.host && prev && Array.isArray(prev.hosts)) {
         modUi("wireguard").editingHooks = false;
+        modUi("wireguard").hookDraft = null;
         return { ...prev, hosts: prev.hosts.map((h) => (h.hostId === result.host.hostId ? result.host : h)) };
       }
       return result;
