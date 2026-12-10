@@ -35,10 +35,14 @@ func keyB64(publicKey string) string {
 	return base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(publicKey)))
 }
 
+func keyIDB64(publicKey string) string {
+	return base64.StdEncoding.EncodeToString([]byte(keyIdentity(publicKey)))
+}
+
 func authKeyAddScript(publicKey string) string {
 	return fmt.Sprintf(`set -e
 KEY=$(printf '%%s' '%s' | base64 -d)
-ID=$(printf '%%s\n' "$KEY" | awk '{print $1" "$2}')
+ID=$(printf '%%s' '%s' | base64 -d)
 AK="$HOME/.ssh/authorized_keys"
 mkdir -p "$HOME/.ssh"
 chmod 700 "$HOME/.ssh"
@@ -47,17 +51,17 @@ chmod 600 "$AK"
 if ! awk -v id="$ID" '($1" "$2)==id{f=1} END{exit f?0:1}' "$AK"; then
   printf '%%s\n' "$KEY" >> "$AK"
 fi
-`, keyB64(publicKey))
+`, keyB64(publicKey), keyIDB64(publicKey))
 }
 
 func authKeyRemoveScript(publicKey string) string {
 	return fmt.Sprintf(`set -e
 KEY=$(printf '%%s' '%s' | base64 -d)
-ID=$(printf '%%s\n' "$KEY" | awk '{print $1" "$2}')
+ID=$(printf '%%s' '%s' | base64 -d)
 AK="$HOME/.ssh/authorized_keys"
 [ -f "$AK" ] || exit 0
 awk -v id="$ID" '($1" "$2)!=id' "$AK" > "$AK.homelab-tmp"
 mv "$AK.homelab-tmp" "$AK"
 chmod 600 "$AK"
-`, keyB64(publicKey))
+`, keyB64(publicKey), keyIDB64(publicKey))
 }

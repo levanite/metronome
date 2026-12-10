@@ -30,3 +30,16 @@ func TestAuthKeyScriptsEmbedKey(t *testing.T) {
 		t.Fatal("remove script missing key or path")
 	}
 }
+
+func TestAuthKeyScriptsEmbedIdentity(t *testing.T) {
+	pub := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc homelab:x"
+	id := keyIDB64(pub)
+	if id == "" {
+		t.Fatal("identity is empty")
+	}
+	for _, script := range []string{authKeyAddScript(pub), authKeyRemoveScript(pub)} {
+		if !strings.Contains(script, id) {
+			t.Fatal("script does not embed the key identity")
+		}
+	}
+}

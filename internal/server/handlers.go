@@ -17,6 +17,31 @@ import (
 
 var hostNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
+var (
+	sshUserRe    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
+	sshAddressRe = regexp.MustCompile(`^[A-Za-z0-9._:%\[\]][A-Za-z0-9._:%\[\]%-]{0,254}$`)
+)
+
+// validSSHUser and validHostAddress keep user-supplied fields from being parsed
+// as ssh options (for example a username like "-oProxyCommand=...").
+func validSSHUser(s string) bool     { return sshUserRe.MatchString(s) }
+func validHostAddress(s string) bool { return sshAddressRe.MatchString(s) }
+
+// validKeyName rejects control characters and overlong names. A key name becomes
+// an ssh-keygen comment, so an embedded newline could inject an extra
+// authorized_keys line when the key is installed.
+func validKeyName(name string) bool {
+	if name == "" || len(name) > 100 {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) health(*http.Request) (int, any, error) {
 	return http.StatusOK, map[string]any{"status": "ok", "name": "homelab", "version": s.opts.Version}, nil
 }
@@ -77,9 +102,15 @@ func (s *Server) createHost(r *http.Request) (int, any, error) {
 	if address == "" {
 		return 0, nil, apperr.New(400, "address is required")
 	}
+	if !validHostAddress(address) {
+		return 0, nil, apperr.New(400, "address is invalid")
+	}
 	username := strings.TrimSpace(in.Username)
 	if username == "" {
 		return 0, nil, apperr.New(400, "username is required")
+	}
+	if !validSSHUser(username) {
+		return 0, nil, apperr.New(400, "username is invalid")
 	}
 
 	port := 22
@@ -216,6 +247,9 @@ func (s *Server) patchHost(r *http.Request) (int, any, error) {
 		if address == "" {
 			return 0, nil, apperr.New(400, "address is required")
 		}
+		if !validHostAddress(address) {
+			return 0, nil, apperr.New(400, "address is invalid")
+		}
 		p.Address = &address
 	}
 	if in.Port != nil {
@@ -228,6 +262,9 @@ func (s *Server) patchHost(r *http.Request) (int, any, error) {
 		username := strings.TrimSpace(*in.Username)
 		if username == "" {
 			return 0, nil, apperr.New(400, "username is required")
+		}
+		if !validSSHUser(username) {
+			return 0, nil, apperr.New(400, "username is invalid")
 		}
 		p.Username = &username
 	}
@@ -523,8 +560,8 @@ func (s *Server) createKey(r *http.Request) (int, any, error) {
 	}
 
 	name := strings.TrimSpace(in.Name)
-	if name == "" {
-		return 0, nil, apperr.New(400, "name is required")
+	if !validKeyName(name) {
+		return 0, nil, apperr.New(400, "name must be 1-100 printable characters")
 	}
 	keyType := in.Type
 	if keyType == "" {
@@ -572,11 +609,8 @@ func (s *Server) updateKey(r *http.Request) (int, any, error) {
 		return 0, nil, apperr.New(400, "name is required")
 	}
 	name := strings.TrimSpace(*in.Name)
-	if name == "" {
-		return 0, nil, apperr.New(400, "name is required")
-	}
-	if len(name) > 100 {
-		return 0, nil, apperr.New(400, "name is too long")
+	if !validKeyName(name) {
+		return 0, nil, apperr.New(400, "name must be 1-100 printable characters")
 	}
 	for _, k := range s.opts.Store.ListKeys() {
 		if k.ID != id && strings.EqualFold(k.Name, name) {
@@ -690,8 +724,23 @@ func (s *Server) putConfig(r *http.Request) (int, any, error) {
 				return 0, nil, apperr.New(400, "host %q: invalid name", p.ID)
 			}
 		}
-		if p.Address != nil && strings.TrimSpace(*p.Address) == "" {
-			return 0, nil, apperr.New(400, "host %q: address is required", p.ID)
+		if p.Address != nil {
+			address := strings.TrimSpace(*p.Address)
+			if address == "" {
+				return 0, nil, apperr.New(400, "host %q: address is required", p.ID)
+			}
+			if !validHostAddress(address) {
+				return 0, nil, apperr.New(400, "host %q: address is invalid", p.ID)
+			}
+		}
+		if p.Username != nil {
+			username := strings.TrimSpace(*p.Username)
+			if username == "" {
+				return 0, nil, apperr.New(400, "host %q: username is required", p.ID)
+			}
+			if !validSSHUser(username) {
+				return 0, nil, apperr.New(400, "host %q: username is invalid", p.ID)
+			}
 		}
 		if p.Port != nil && (*p.Port < 1 || *p.Port > 65535) {
 			return 0, nil, apperr.New(400, "host %q: port must be 1-65535", p.ID)
@@ -734,8 +783,14 @@ func (s *Server) putConfig(r *http.Request) (int, any, error) {
 		if p.PublicKey != nil && *p.PublicKey != key.PublicKey {
 			return 0, nil, apperr.New(400, "key %q: publicKey is managed by rotation and cannot be edited", p.ID)
 		}
-		if p.Name != nil && strings.TrimSpace(*p.Name) == "" {
-			return 0, nil, apperr.New(400, "key %q: name is required", p.ID)
+		if p.Name != nil {
+			name := strings.TrimSpace(*p.Name)
+			if name == "" {
+				return 0, nil, apperr.New(400, "key %q: name is required", p.ID)
+			}
+			if !validKeyName(name) {
+				return 0, nil, apperr.New(400, "key %q: name must be 1-100 printable characters", p.ID)
+			}
 		}
 	}
 

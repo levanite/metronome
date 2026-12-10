@@ -57,6 +57,12 @@ func TestRedactNeverExposesSecrets(t *testing.T) {
 	}
 }
 
+func TestWGScriptRunsInterfaceDiscovery(t *testing.T) {
+	if strings.Contains(wgScript, `echo "$WG" show interfaces`) {
+		t.Fatal("interface discovery must run wg, not echo the command")
+	}
+}
+
 func hostWith(name string, ifaces ...WGInterface) HostResult {
 	return HostResult{HostName: name, OK: true, WGAvailable: true, Interfaces: ifaces}
 }

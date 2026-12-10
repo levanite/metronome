@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"homelab/internal/apperr"
@@ -140,30 +139,10 @@ func Kernel() *Module {
 
 func discoverKernel(ctx *Context, input map[string]any) (any, error) {
 	hostID, _ := input["hostId"].(string)
-	hosts := ctx.Store.ListHosts()
-	if hostID != "" {
-		filtered := make([]store.Host, 0, 1)
-		for _, h := range hosts {
-			if h.ID == hostID {
-				filtered = append(filtered, h)
-			}
-		}
-		hosts = filtered
-	}
-
-	results := make([]KernelHost, len(hosts))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 6)
-	for i, h := range hosts {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(i int, h store.Host) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			results[i] = scanKernelHost(h, ctx.Store, ctx.Vault)
-		}(i, h)
-	}
-	wg.Wait()
+	hosts := selectHosts(ctx.Store, hostID)
+	results := scanHosts(hosts, 6, func(h store.Host) KernelHost {
+		return scanKernelHost(h, ctx.Store, ctx.Vault)
+	})
 
 	return KernelDiscovery{
 		ReadOnly:  true,
@@ -359,19 +338,9 @@ func applyKernelGroup(ctx *Context, input map[string]any) (any, error) {
 		}
 	}
 
-	results := make([]KernelGroupApply, len(hosts))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 6)
-	for i, h := range hosts {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(i int, h store.Host) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			results[i] = applyKernelGroupHost(h, values, ctx.Store, ctx.Vault)
-		}(i, h)
-	}
-	wg.Wait()
+	results := scanHosts(hosts, 6, func(h store.Host) KernelGroupApply {
+		return applyKernelGroupHost(h, values, ctx.Store, ctx.Vault)
+	})
 
 	_ = ctx.Store.Audit("kernel.group.apply", group, kernelGroupFile, "system")
 	return map[string]any{

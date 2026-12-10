@@ -23,8 +23,8 @@ sleep 1
 echo "--- UI markers ---"
 curl -fsS "$BASE/" | grep -oE '<title>[^<]*</title>|id="nav-(modules|config|footer)"' | sort -u
 
-echo "--- /app.js served (renderNav occurrences) ---"
-curl -fsS "$BASE/app.js" | grep -c 'renderNav'
+echo "--- /app.js served (main entry occurrences) ---"
+curl -fsS "$BASE/app.js" | grep -c 'js/main.js'
 
 echo "--- health ---"
 curl -fsS "$BASE/api/health"; echo
