@@ -702,6 +702,11 @@ func (s *Server) putConfig(r *http.Request) (int, any, error) {
 			if !json.Valid(raw) {
 				return 0, nil, apperr.New(400, "config %q is not valid JSON", name)
 			}
+			if m, ok := s.opts.Registry.Get(name); ok && m.ValidateConfig != nil {
+				if err := m.ValidateConfig(s.opts.Store, raw); err != nil {
+					return 0, nil, err
+				}
+			}
 			total += len(name) + len(raw)
 		}
 		if total > 256*1024 {

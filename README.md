@@ -55,7 +55,9 @@ A module declares the tools it needs, so unavailable ones are hidden. Built in:
 
 JSON over `/api/*`. The main resources are `hosts`, `keys`, `modules`, `config`,
 `export`/`import`, and `audit`; `health` and `capabilities` need no auth. Routes
-are defined in `internal/server/server.go`.
+are defined in `internal/server/server.go`. `PUT /api/config` validates known
+module configs (`probe`, `kernel`, `wireguard`) and rejects unknown fields or
+invalid values; unknown module keys are preserved.
 
 ## Docs
 

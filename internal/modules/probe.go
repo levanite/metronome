@@ -45,6 +45,17 @@ func probeTimeout(st *store.Store) time.Duration {
 	return d
 }
 
+func validateProbeConfig(_ *store.Store, raw json.RawMessage) error {
+	var cfg probeConfig
+	if err := decodeConfig(raw, &cfg); err != nil {
+		return apperr.New(400, "probe: %v", err)
+	}
+	if cfg.TimeoutMs < 0 || cfg.TimeoutMs > 60000 {
+		return apperr.New(400, "probe: timeoutMs must be between 0 and 60000")
+	}
+	return nil
+}
+
 // Probe is the first concrete module: it checks host reachability over TCP.
 func Probe() *Module {
 	return &Module{
@@ -55,6 +66,7 @@ func Probe() *Module {
 		ConfigSchema: []Field{
 			{Name: "timeoutMs", Type: "number", Label: "Timeout (ms)", Default: 3000},
 		},
+		ValidateConfig: validateProbeConfig,
 		Actions: []Action{
 			{
 				ID:          "check",

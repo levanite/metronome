@@ -1,6 +1,8 @@
 package modules
 
 import (
+	"encoding/json"
+
 	"homelab/internal/apperr"
 	"homelab/internal/store"
 	"homelab/internal/vault"
@@ -36,13 +38,14 @@ type Action struct {
 }
 
 type Module struct {
-	ID           string
-	Name         string
-	Description  string
-	Category     string
-	Requires     []string
-	ConfigSchema []Field
-	Actions      []Action
+	ID             string
+	Name           string
+	Description    string
+	Category       string
+	Requires       []string
+	ConfigSchema   []Field
+	ValidateConfig func(st *store.Store, raw json.RawMessage) error
+	Actions        []Action
 }
 
 type ActionInfo struct {

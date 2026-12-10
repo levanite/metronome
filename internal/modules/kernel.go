@@ -104,12 +104,13 @@ type KernelDiscovery struct {
 
 func Kernel() *Module {
 	return &Module{
-		ID:           "kernel",
-		Name:         "Kernel parameters",
-		Description:  "Set sysctl kernel parameters on a host.",
-		Category:     "system",
-		Requires:     []string{"ssh"},
-		ConfigSchema: []Field{},
+		ID:             "kernel",
+		Name:           "Kernel parameters",
+		Description:    "Set sysctl kernel parameters on a host.",
+		Category:       "system",
+		Requires:       []string{"ssh"},
+		ConfigSchema:   []Field{},
+		ValidateConfig: validateKernelConfig,
 		Actions: []Action{
 			{
 				ID:          "discover",
@@ -430,6 +431,34 @@ func saveKernelHostValues(st *store.Store, hostID string, values map[string]stri
 		kc.Hosts[hostID] = values
 	}
 	return saveKernelConfig(st, kc)
+}
+
+func validateKernelConfig(_ *store.Store, raw json.RawMessage) error {
+	var cfg kernelConfig
+	if err := decodeConfig(raw, &cfg); err != nil {
+		return apperr.New(400, "kernel: %v", err)
+	}
+	for group, values := range cfg.Groups {
+		if !kernelGroupRe.MatchString(group) {
+			return apperr.New(400, "kernel: invalid group name %q", group)
+		}
+		for key, value := range values {
+			if err := validateSysctl(key, value); err != nil {
+				return apperr.New(400, "kernel group %q: %v", group, err)
+			}
+		}
+	}
+	for hostID, values := range cfg.Hosts {
+		if hostID == "" {
+			return apperr.New(400, "kernel: host id is required")
+		}
+		for key, value := range values {
+			if err := validateSysctl(key, value); err != nil {
+				return apperr.New(400, "kernel host %q: %v", hostID, err)
+			}
+		}
+	}
+	return nil
 }
 
 func buildKernelGroups(st *store.Store) []KernelGroup {
