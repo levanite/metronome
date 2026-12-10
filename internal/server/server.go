@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"homelab/internal/apperr"
@@ -36,6 +37,29 @@ type Server struct {
 	opts        Options
 	mux         *http.ServeMux
 	maintenance atomic.Bool
+	hostLocks   keyedLocks
+}
+
+// keyedLocks serializes work per host (rotation, provisioning, etc.) without
+// blocking unrelated hosts.
+type keyedLocks struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+func (l *keyedLocks) lock(key string) func() {
+	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = map[string]*sync.Mutex{}
+	}
+	mu := l.locks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		l.locks[key] = mu
+	}
+	l.mu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 func New(opts Options) *Server {

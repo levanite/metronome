@@ -47,8 +47,10 @@ A module declares the tools it needs, so unavailable ones are hidden. Built in:
   AES-256-GCM) and never returned by the API.
 - Key rotation installs only the public key and verifies login before replacing
   the old key.
-- Deleting a host or key requires a typed confirmation. A key is not deleted
-  while it is the only credential for a host without an SSH password.
+- Deleting a host or key requires a typed confirmation. A key is revoked from
+  the hosts that reference it before deletion, and deletion is blocked if that
+  revocation fails or it is the only credential for a host without an SSH
+  password.
 - Discovery modules never read key material, serial numbers, or WWNs.
 - Auth is a single bearer token.
 - The server binds to localhost and sends strict CSP and frame headers.
