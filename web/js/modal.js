@@ -4,8 +4,9 @@ import { esc } from "./util.js";
 // One shared modal. Callers own their content and close callback; the manager
 // owns the shell, backdrop, Escape handling, and route-change cleanup.
 let current = null;
+let closeTimer = null;
 
-function render() {
+function render(animate = false) {
   const root = el("modal-root");
   if (!root) return;
   if (!current) {
@@ -15,7 +16,8 @@ function render() {
   }
   document.body.classList.add("modal-open");
   const size = current.size === "lg" ? " lg" : "";
-  root.innerHTML = `<div class="modal-overlay">
+  const enter = animate ? " modal-enter" : "";
+  root.innerHTML = `<div class="modal-overlay${enter}">
     <div class="modal-backdrop" data-modal-close></div>
     <div class="modal-card${size}" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div class="modal-head">
@@ -42,15 +44,33 @@ function openModal(next) {
     current.onClose = next.onClose;
     return;
   }
+  clearTimeout(closeTimer);
+  closeTimer = null;
+  const wasOpen = Boolean(current);
   current = next;
-  render();
+  render(!wasOpen);
 }
 
 function closeModal() {
   const closed = current;
+  if (!closed) return;
   current = null;
-  render();
-  if (closed && closed.onClose) closed.onClose();
+  if (closed.onClose) closed.onClose();
+
+  const root = el("modal-root");
+  const overlay = root && root.querySelector(".modal-overlay");
+  const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!overlay || reduceMotion) {
+    render();
+    return;
+  }
+  // Keep the shell mounted briefly so the exit animation can play, then clear.
+  overlay.classList.add("modal-leave");
+  clearTimeout(closeTimer);
+  closeTimer = setTimeout(() => {
+    closeTimer = null;
+    if (!current) render();
+  }, 160);
 }
 
 function modalOpen(owner) {

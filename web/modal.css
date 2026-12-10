@@ -18,6 +18,23 @@ body.modal-open { overflow: hidden; }
 .modal-body { display: flex; flex-direction: column; gap: 12px; }
 .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
 
+/* Entrance and exit. js/modal.js adds the classes only on real open/close, not
+   when an open modal's body is rebuilt (e.g. a form field change). */
+@keyframes modal-overlay-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes modal-overlay-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes modal-card-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes modal-card-out {
+  from { opacity: 1; transform: none; }
+  to   { opacity: 0; transform: translateY(6px) scale(0.99); }
+}
+.modal-overlay.modal-enter { animation: modal-overlay-in 160ms ease-out both; }
+.modal-overlay.modal-enter .modal-card { animation: modal-card-in 190ms cubic-bezier(0.2, 0.7, 0.3, 1) both; }
+.modal-overlay.modal-leave { animation: modal-overlay-out 140ms ease-in both; pointer-events: none; }
+.modal-overlay.modal-leave .modal-card { animation: modal-card-out 140ms ease-in both; }
+
 @media (max-width: 600px) {
   .modal-overlay { padding: 12px; }
   .modal-card { padding: 16px; }
