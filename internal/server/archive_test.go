@@ -265,3 +265,102 @@ func TestImportRejectsNonArchive(t *testing.T) {
 		t.Fatalf("non-archive status = %d", code)
 	}
 }
+
+func TestImportRemapsHostIDsInModuleConfig(t *testing.T) {
+	st1, _, ts1 := newInstance(t, "vault-one")
+
+	hostA, err := st1.CreateHost(store.Host{
+		Name: "a", Address: "10.0.0.1", Port: 22, Username: "root", AuthMethod: "key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostB, err := st1.CreateHost(store.Host{
+		Name: "b", Address: "10.0.0.2", Port: 22, Username: "root", AuthMethod: "key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pub := strings.Repeat("A", 43) + "="
+	cfg := st1.ModuleConfig()
+	cfg["kernel"] = json.RawMessage(`{"hosts":{"` + hostA.ID + `":{"vm.swappiness":"10"},"missing":{"vm.swappiness":"1"}}}`)
+	cfg["wireguard"] = json.RawMessage(`{"hooks":{"` + hostA.ID + `":{"wg0":{"postUp":["nft -f x"]}}},"interfaces":{"` + hostA.ID + `":{"wg0":{"addresses":["10.10.0.1/24"],"peers":[{"hostId":"` + hostB.ID + `","publicKey":"` + pub + `","allowedIPs":["10.10.0.2/32"]},{"hostId":"missing","publicKey":"` + pub + `","allowedIPs":["10.10.0.3/32"]}]}}}}`)
+	if err := st1.SetModuleConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	code, zipData := postJSONBlob(t, ts1, "/api/export", map[string]any{"password": "export-pass"})
+	if code != http.StatusOK {
+		t.Fatalf("export status = %d", code)
+	}
+
+	st2, _, ts2 := newInstance(t, "vault-two")
+	// "a" already exists here, so the import must map old A to this host.
+	existingA, err := st2.CreateHost(store.Host{
+		Name: "a", Address: "10.9.9.1", Port: 22, Username: "root", AuthMethod: "key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := postImport(t, ts2, zipData, "export-pass", true)
+	if code != http.StatusOK {
+		t.Fatalf("import status = %d (%v)", code, out)
+	}
+
+	var newB store.Host
+	for _, h := range st2.ListHosts() {
+		if h.Name == "b" {
+			newB = h
+		}
+	}
+	if newB.ID == "" {
+		t.Fatal("host b was not imported")
+	}
+
+	cfg2 := st2.ModuleConfig()
+	var kernel struct {
+		Hosts map[string]map[string]string `json:"hosts"`
+	}
+	if err := json.Unmarshal(cfg2["kernel"], &kernel); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := kernel.Hosts[existingA.ID]; !ok {
+		t.Fatalf("kernel config not remapped to existing host: %v", kernel.Hosts)
+	}
+	if _, ok := kernel.Hosts[hostA.ID]; ok {
+		t.Fatalf("kernel config still has the old host id: %v", kernel.Hosts)
+	}
+	if _, ok := kernel.Hosts["missing"]; ok {
+		t.Fatalf("kernel config kept an entry for a host that was not imported")
+	}
+
+	var wg struct {
+		Hooks      map[string]map[string]json.RawMessage `json:"hooks"`
+		Interfaces map[string]map[string]struct {
+			Peers []struct {
+				HostID string `json:"hostId"`
+			} `json:"peers"`
+		} `json:"interfaces"`
+	}
+	if err := json.Unmarshal(cfg2["wireguard"], &wg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := wg.Hooks[existingA.ID]; !ok {
+		t.Fatalf("wireguard hooks not remapped: %v", wg.Hooks)
+	}
+	if _, ok := wg.Interfaces[existingA.ID]; !ok {
+		t.Fatalf("wireguard interfaces not remapped: %v", wg.Interfaces)
+	}
+	peers := wg.Interfaces[existingA.ID]["wg0"].Peers
+	if len(peers) != 2 {
+		t.Fatalf("peers = %+v", peers)
+	}
+	if peers[0].HostID != newB.ID {
+		t.Fatalf("peer host id = %q, want %q", peers[0].HostID, newB.ID)
+	}
+	if peers[1].HostID != "" {
+		t.Fatalf("peer link to a skipped host should be cleared, got %q", peers[1].HostID)
+	}
+}

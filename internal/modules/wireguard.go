@@ -161,6 +161,7 @@ func WireGuard() *Module {
 		Requires:       []string{"ssh"},
 		ConfigSchema:   []Field{},
 		ValidateConfig: validateWireGuardConfig,
+		RemapHostIDs:   remapWireGuardHostIDs,
 		Actions: []Action{
 			{
 				ID:          "discover",
@@ -533,6 +534,130 @@ func validateHookLines(lines []string) error {
 		}
 	}
 	return nil
+}
+
+// remapWireGuardHostIDs rewrites host-id keys and peer references after an
+// import. Interfaces for hosts that were not imported are dropped; peer links
+// to such hosts are cleared but the peer itself is kept.
+func remapWireGuardHostIDs(raw json.RawMessage, ids map[string]string) (json.RawMessage, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return nil, err
+	}
+	if hooksRaw, ok := top["hooks"]; ok {
+		var hooks map[string]json.RawMessage
+		if err := json.Unmarshal(hooksRaw, &hooks); err != nil {
+			return nil, err
+		}
+		remapped := make(map[string]json.RawMessage, len(hooks))
+		for oldID, value := range hooks {
+			newID, ok := ids[oldID]
+			if !ok {
+				continue
+			}
+			if _, exists := remapped[newID]; !exists {
+				remapped[newID] = value
+			}
+		}
+		if len(remapped) == 0 {
+			delete(top, "hooks")
+		} else {
+			encoded, err := json.Marshal(remapped)
+			if err != nil {
+				return nil, err
+			}
+			top["hooks"] = encoded
+		}
+	}
+	if ifacesRaw, ok := top["interfaces"]; ok {
+		var ifaces map[string]json.RawMessage
+		if err := json.Unmarshal(ifacesRaw, &ifaces); err != nil {
+			return nil, err
+		}
+		remapped := make(map[string]json.RawMessage, len(ifaces))
+		for oldID, value := range ifaces {
+			newID, ok := ids[oldID]
+			if !ok {
+				continue
+			}
+			if _, exists := remapped[newID]; exists {
+				continue
+			}
+			var list map[string]json.RawMessage
+			if err := json.Unmarshal(value, &list); err != nil {
+				return nil, err
+			}
+			updated := make(map[string]json.RawMessage, len(list))
+			for name, ifaceRaw := range list {
+				remappedIface, err := remapWireGuardPeers(ifaceRaw, ids)
+				if err != nil {
+					return nil, err
+				}
+				updated[name] = remappedIface
+			}
+			encoded, err := json.Marshal(updated)
+			if err != nil {
+				return nil, err
+			}
+			remapped[newID] = encoded
+		}
+		if len(remapped) == 0 {
+			delete(top, "interfaces")
+		} else {
+			encoded, err := json.Marshal(remapped)
+			if err != nil {
+				return nil, err
+			}
+			top["interfaces"] = encoded
+		}
+	}
+	return json.Marshal(top)
+}
+
+// remapWireGuardPeers rewrites peer host references in one interface without
+// dropping fields this build does not know about.
+func remapWireGuardPeers(raw json.RawMessage, ids map[string]string) (json.RawMessage, error) {
+	var iface map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &iface); err != nil {
+		return nil, err
+	}
+	peersRaw, ok := iface["peers"]
+	if !ok {
+		return raw, nil
+	}
+	var peers []map[string]json.RawMessage
+	if err := json.Unmarshal(peersRaw, &peers); err != nil {
+		return nil, err
+	}
+	for i := range peers {
+		idRaw, ok := peers[i]["hostId"]
+		if !ok {
+			continue
+		}
+		var peerHost string
+		if err := json.Unmarshal(idRaw, &peerHost); err != nil {
+			return nil, err
+		}
+		if peerHost == "" {
+			continue
+		}
+		if mapped, ok := ids[peerHost]; ok {
+			encoded, err := json.Marshal(mapped)
+			if err != nil {
+				return nil, err
+			}
+			peers[i]["hostId"] = encoded
+		} else {
+			delete(peers[i], "hostId")
+			delete(peers[i], "interface")
+		}
+	}
+	encoded, err := json.Marshal(peers)
+	if err != nil {
+		return nil, err
+	}
+	iface["peers"] = encoded
+	return json.Marshal(iface)
 }
 
 // wgHooksScriptAt rewrites only PostUp/PostDown lines in the interface config.

@@ -247,16 +247,22 @@ func (s *Server) importArchive(r *http.Request) (int, any, error) {
 		keysCreated++
 	}
 
-	existingHosts := make(map[string]bool)
+	existingHostIDs := make(map[string]string)
 	for _, h := range s.opts.Store.ListHosts() {
-		existingHosts[strings.ToLower(h.Name)] = true
+		existingHostIDs[strings.ToLower(h.Name)] = h.ID
 	}
+	hostMap := make(map[string]string, len(bundle.Hosts))
 	hostsCreated, hostsSkipped := 0, 0
 	for _, h := range bundle.Hosts {
 		name := strings.TrimSpace(h.Name)
 		address := strings.TrimSpace(h.Address)
 		username := strings.TrimSpace(h.Username)
-		if !hostNameRe.MatchString(name) || existingHosts[strings.ToLower(name)] {
+		if !hostNameRe.MatchString(name) {
+			hostsSkipped++
+			continue
+		}
+		if id, ok := existingHostIDs[strings.ToLower(name)]; ok {
+			hostMap[h.ID] = id
 			hostsSkipped++
 			continue
 		}
@@ -294,14 +300,26 @@ func (s *Server) importArchive(r *http.Request) (int, any, error) {
 		if err := s.importCredentials(host.ID, h.SSHPassword, h.SudoPassword); err != nil {
 			return 0, nil, err
 		}
-		existingHosts[strings.ToLower(name)] = true
+		hostMap[h.ID] = host.ID
+		existingHostIDs[strings.ToLower(name)] = host.ID
 		hostsCreated++
 	}
 
 	configApplied := false
 	overwrite := r.FormValue("overwriteConfig")
 	if (overwrite == "true" || overwrite == "on" || overwrite == "1") && bundle.Config != nil {
-		if err := s.opts.Store.SetModuleConfig(bundle.Config); err != nil {
+		cfg := make(map[string]json.RawMessage, len(bundle.Config))
+		for name, raw := range bundle.Config {
+			if m, ok := s.opts.Registry.Get(name); ok && m.RemapHostIDs != nil {
+				remapped, err := m.RemapHostIDs(raw, hostMap)
+				if err != nil {
+					return 0, nil, apperr.New(400, "config %q: %v", name, err)
+				}
+				raw = remapped
+			}
+			cfg[name] = raw
+		}
+		if err := s.opts.Store.SetModuleConfig(cfg); err != nil {
 			return 0, nil, err
 		}
 		configApplied = true

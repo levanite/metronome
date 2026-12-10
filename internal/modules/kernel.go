@@ -111,6 +111,7 @@ func Kernel() *Module {
 		Requires:       []string{"ssh"},
 		ConfigSchema:   []Field{},
 		ValidateConfig: validateKernelConfig,
+		RemapHostIDs:   remapKernelHostIDs,
 		Actions: []Action{
 			{
 				ID:          "discover",
@@ -459,6 +460,44 @@ func validateKernelConfig(_ *store.Store, raw json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+// remapKernelHostIDs rewrites kernel.hosts keys after an import. Entries whose
+// host was not imported are dropped.
+func remapKernelHostIDs(raw json.RawMessage, ids map[string]string) (json.RawMessage, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return nil, err
+	}
+	hostsRaw, ok := top["hosts"]
+	if !ok {
+		return raw, nil
+	}
+	var hosts map[string]json.RawMessage
+	if err := json.Unmarshal(hostsRaw, &hosts); err != nil {
+		return nil, err
+	}
+	remapped := make(map[string]json.RawMessage, len(hosts))
+	for oldID, values := range hosts {
+		newID, ok := ids[oldID]
+		if !ok {
+			continue
+		}
+		// Keep the first entry on a collision rather than overwriting.
+		if _, exists := remapped[newID]; !exists {
+			remapped[newID] = values
+		}
+	}
+	if len(remapped) == 0 {
+		delete(top, "hosts")
+	} else {
+		encoded, err := json.Marshal(remapped)
+		if err != nil {
+			return nil, err
+		}
+		top["hosts"] = encoded
+	}
+	return json.Marshal(top)
 }
 
 func buildKernelGroups(st *store.Store) []KernelGroup {

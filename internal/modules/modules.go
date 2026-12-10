@@ -45,7 +45,11 @@ type Module struct {
 	Requires       []string
 	ConfigSchema   []Field
 	ValidateConfig func(st *store.Store, raw json.RawMessage) error
-	Actions        []Action
+	// RemapHostIDs rewrites host-id keys in imported module config. Entries for
+	// ids absent from the map are dropped so a restore cannot point at hosts that
+	// were not imported.
+	RemapHostIDs func(raw json.RawMessage, ids map[string]string) (json.RawMessage, error)
+	Actions      []Action
 }
 
 type ActionInfo struct {
