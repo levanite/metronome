@@ -1,8 +1,10 @@
-import { modState, modUi } from "../state.js";
+import { state, modState, modUi } from "../state.js";
 import { esc, short, timeAgo, copyButton } from "../util.js";
 import { section, panel, panelEmpty, splitSide } from "../layout.js";
+import { openModal, closeModal, modalOpen } from "../modal.js";
 
 function viewWireGuard(mod) {
+  syncProvisionModal(modUi("wireguard").provision, state.hosts);
   const ms = modState("wireguard");
   const updated = ms.updatedAt ? ` · updated ${timeAgo(ms.updatedAt)}` : "";
   let body = section(mod.name, "", {
@@ -144,14 +146,15 @@ function ipSortKey(ip) {
 
 function wgNodeList(topo) {
   const nodes = (topo.nodes || []).slice().sort((a, b) => ipSortKey(wgNodeAddress(a)).localeCompare(ipSortKey(wgNodeAddress(b))));
-  if (!nodes.length) return panelEmpty("No nodes discovered yet.");
+  const foot = `<div class="wg-node-list-foot"><button class="btn primary wg-provision-btn" data-action="wg-provision-open">Provision host</button></div>`;
+  if (!nodes.length) return panel(`<div class="panel-empty"><p class="muted">No nodes discovered yet.</p></div>${foot}`, "wg-nodes-panel");
   const rows = nodes.map((n) => `<button class="pick-item wg-node-row" data-node="${esc(n.id)}">
       <span class="strong">${esc(n.label || n.hostName || n.id)}</span>
       <span class="muted small mono">${esc(wgNodeAddress(n) || "-")}</span>
       ${n.external ? `<span class="tag">external</span>` : ""}
     </button>`).join("");
   return panel(`<div class="panel-head"><div class="panel-title">Nodes</div><span class="muted small">${nodes.length}</span></div>
-    <div class="pick wg-node-list">${rows}</div>`);
+    <div class="pick wg-node-list">${rows}</div>${foot}`, "wg-nodes-panel");
 }
 
 function wgPanel(topo, hosts) {
@@ -337,6 +340,103 @@ function wgKeySource(ifc) {
     ${wgFieldHtml("Access", wgKeyStatus(kf))}
     <p class="hint wg-note">Loaded by <span class="mono">${esc(ifc.keyHook)}</span>. Only file metadata is checked; the key is never read.</p>`;
   return wgSection("Private key source", body);
+}
+
+function syncProvisionModal(p, hosts) {
+  if (!p || !p.open) {
+    if (modalOpen("wireguard")) closeModal();
+    return;
+  }
+  const options = (hosts || []).map((h) => `<option value="${esc(h.id)}" ${p.hostId === h.id ? "selected" : ""}>${esc(h.name)}</option>`).join("");
+  let body = `<p class="hint">Choose a host to inspect its WireGuard state and test reachability from it.</p>`;
+  if (p.hostId && p.loading) {
+    body = `<p class="muted">Inspecting the host and testing reachability...</p>`;
+  } else if (p.target) {
+    body = wgProvisionForm(p, p.target);
+  }
+  openModal({
+    owner: "wireguard",
+    size: "lg",
+    title: "Provision WireGuard host",
+    subtitle: "Create a new interface and link it to selected hosts.",
+    body: `${p.error ? `<div class="warnbox">${esc(p.error)}</div>` : ""}
+      <label class="provision-host">
+        <span class="provision-label">Host</span>
+        <select id="wg-provision-host">
+          <option value="">Select a host…</option>
+          ${options}
+        </select>
+      </label>
+      ${body}`,
+    onClose: () => { modUi("wireguard").provision = null; },
+  });
+}
+
+function wgProvisionForm(p, target) {
+  const canProvision = target.wgAvailable && target.wgQuickAvailable;
+  const existing = (target.existingConfigs || []).length
+    ? `<div class="provision-note warn">Existing configs: <span class="mono">${target.existingConfigs.map(esc).join(", ")}</span>. Choose another interface; nothing is overwritten.</div>`
+    : "";
+  const active = (target.interfaces || []).length
+    ? `<div class="provision-note">Active interfaces: <span class="mono">${target.interfaces.map((i) => `${esc(i.name)}${(i.addresses || []).length ? ` (${i.addresses.map(esc).join(", ")})` : ""}`).join(" · ")}</span></div>`
+    : "";
+  const missing = !target.wgAvailable
+    ? `<div class="warnbox">WireGuard tools are not installed on this host. Install wireguard-tools first.</div>`
+    : !target.wgQuickAvailable
+      ? `<div class="warnbox">wg-quick is not installed on this host.</div>`
+      : "";
+  const discoverError = target.error && target.wgAvailable ? `<div class="warnbox">${esc(target.error)}</div>` : "";
+  const linkRows = (target.links || []).length
+    ? target.links.map((l) => {
+        const checked = (p.linkTo || []).includes(l.hostId);
+        const reachable = (l.reachable || []).filter((r) => r.ok).map((r) => r.ip);
+        let status = "Unreachable";
+        let tone = "bad";
+        if (!l.hasWireGuard) {
+          status = l.error || "No active WireGuard";
+          tone = "";
+        } else if (target.reachabilityError) {
+          status = "Reachability unknown";
+          tone = "";
+        } else if (reachable.length) {
+          status = `Reachable via ${reachable.join(", ")}`;
+          tone = "good";
+        }
+        const ips = [l.address, ...(l.localIPs || [])].filter(Boolean).join(" · ");
+        const wg = (l.wgAddresses || []).join(", ");
+        return `<label class="provision-link ${l.hasWireGuard ? "" : "off"}">
+          <input type="checkbox" data-provision-link="${esc(l.hostId)}" ${checked ? "checked" : ""} ${l.hasWireGuard ? "" : "disabled"}>
+          <span class="provision-link-main">
+            <span class="strong">${esc(l.hostName)}</span>
+            <span class="muted small mono">${esc([ips, wg ? `wg ${wg}` : ""].filter(Boolean).join(" · "))}</span>
+          </span>
+          <span class="provision-reach ${tone}">${esc(status)}</span>
+        </label>`;
+      }).join("")
+    : `<p class="muted small">No other hosts configured.</p>`;
+  const iface = p.interface ?? target.suggestedInterface ?? "";
+  const address = p.address ?? target.suggestedAddress ?? "";
+  const port = p.listenPort ?? target.suggestedPort ?? 51820;
+  return `<form id="wg-provision-form" class="provision-form">
+    ${existing}${active}${missing}${discoverError}
+    <div class="provision-grid">
+      <label>Interface<input name="interface" value="${esc(iface)}" spellcheck="false" placeholder="wg0"></label>
+      <label>Address (CIDR)<input name="address" value="${esc(address)}" spellcheck="false" placeholder="10.1.0.6/24"></label>
+      <label>Listen port<input name="listenPort" type="number" min="1" max="65535" value="${esc(port)}"></label>
+    </div>
+    <p class="hint">The address must use the same subnet as a linked host. A key is generated on the target and loaded from PostUp; it is never read here.</p>
+    <div class="provision-section-head">Link to</div>
+    <div class="provision-links">${linkRows}</div>
+    <details class="provision-hooks">
+      <summary>PostUp / PostDown hooks (optional)</summary>
+      <label>PostUp<textarea name="postUp" rows="3" spellcheck="false" placeholder="nft -f /etc/nftables.d/90-homelab.conf">${esc(p.postUp || "")}</textarea></label>
+      <label>PostDown<textarea name="postDown" rows="3" spellcheck="false" placeholder="nft delete table inet homelab">${esc(p.postDown || "")}</textarea></label>
+    </details>
+    <div class="modal-actions">
+      <button class="btn primary" type="submit" ${canProvision && !p.submitting ? "" : "disabled"}>${p.submitting ? "Provisioning..." : "Provision host"}</button>
+      <button class="btn ghost" type="button" data-modal-close>Cancel</button>
+    </div>
+  </form>`;
 }
 
 export { viewWireGuard };

@@ -6,6 +6,48 @@ import { loadAll, handleError, runModuleAction } from "./actions.js";
 import { renderPage } from "./render.js";
 import { setBase, setMode } from "./theme.js";
 
+const splitLines = (value) => String(value || "").split("\n").map((s) => s.trim()).filter(Boolean);
+
+async function checkProvisionTarget(hostId) {
+  const p = modUi("wireguard").provision;
+  if (!p) return;
+  const token = (p.checkToken || 0) + 1;
+  p.checkToken = token;
+  p.hostId = hostId;
+  p.target = null;
+  p.error = null;
+  p.loading = Boolean(hostId);
+  p.interface = "";
+  p.address = "";
+  p.listenPort = "51820";
+  p.linkTo = [];
+  p.postUp = "";
+  p.postDown = "";
+  p.submitting = false;
+  renderPage();
+  if (!hostId) return;
+  try {
+    const res = await api("/api/modules/wireguard/actions/provision-target", { method: "POST", body: { hostId } });
+    if (modUi("wireguard").provision !== p || p.checkToken !== token) return;
+    const target = res.result || {};
+    p.target = target;
+    p.interface = target.suggestedInterface || "wg0";
+    p.address = target.suggestedAddress || "";
+    p.listenPort = String(target.suggestedPort || 51820);
+    p.loading = false;
+    renderPage();
+  } catch (err) {
+    if (modUi("wireguard").provision !== p || p.checkToken !== token) return;
+    p.loading = false;
+    if (err.code === "unauthorized") {
+      await handleError(err);
+      return;
+    }
+    p.error = err.message;
+    renderPage();
+  }
+}
+
 document.addEventListener("click", async (event) => {
   const nodeEl = event.target.closest("[data-node]");
   if (nodeEl) {
@@ -143,6 +185,22 @@ document.addEventListener("click", async (event) => {
       modUi("wireguard").editingHooks = false;
       modUi("wireguard").hookDraft = null;
       renderPage();
+    } else if (action === "wg-provision-open") {
+      modUi("wireguard").provision = {
+        open: true,
+        hostId: "",
+        loading: false,
+        target: null,
+        error: null,
+        submitting: false,
+        interface: "",
+        address: "",
+        listenPort: "51820",
+        linkTo: [],
+        postUp: "",
+        postDown: "",
+      };
+      renderPage();
     } else if (action === "settings-tab") {
       state.settingsTab = button.dataset.tab;
       renderPage();
@@ -240,8 +298,7 @@ document.addEventListener("submit", async (event) => {
   } else if (form.classList.contains("wg-hooks-form")) {
     event.preventDefault();
     const f = new FormData(form);
-    const lines = (v) => String(v || "").split("\n").map((s) => s.trim()).filter(Boolean);
-    const draft = { postUp: lines(f.get("postUp")), postDown: lines(f.get("postDown")) };
+    const draft = { postUp: splitLines(f.get("postUp")), postDown: splitLines(f.get("postDown")) };
     modUi("wireguard").hookDraft = draft;
     const submit = form.querySelector('button[type="submit"]');
     if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
@@ -251,6 +308,62 @@ document.addEventListener("submit", async (event) => {
       postUp: draft.postUp,
       postDown: draft.postDown,
     }, { startRender: false });
+  } else if (form.id === "wg-provision-form") {
+    event.preventDefault();
+    const p = modUi("wireguard").provision;
+    if (!p || !p.target) return;
+    const f = new FormData(form);
+    const linkTo = Array.from(form.querySelectorAll("[data-provision-link]:checked")).map((n) => n.getAttribute("data-provision-link"));
+    const input = {
+      hostId: p.hostId,
+      interface: String(f.get("interface") || "").trim(),
+      address: String(f.get("address") || "").trim(),
+      listenPort: Number(f.get("listenPort") || 51820),
+      linkTo,
+      postUp: splitLines(f.get("postUp")),
+      postDown: splitLines(f.get("postDown")),
+    };
+    if (!input.interface || !input.address) {
+      toast("Enter an interface and address", "error");
+      return;
+    }
+    Object.assign(p, {
+      interface: String(f.get("interface") || ""),
+      address: String(f.get("address") || ""),
+      listenPort: String(f.get("listenPort") || ""),
+      linkTo,
+      postUp: String(f.get("postUp") || ""),
+      postDown: String(f.get("postDown") || ""),
+      submitting: true,
+      error: null,
+    });
+    renderPage();
+    try {
+      const res = await api("/api/modules/wireguard/actions/provision", { method: "POST", body: input });
+      const links = (res.result && res.result.links) || [];
+      const failed = links.filter((l) => l.ok === false);
+      const warned = links.filter((l) => l.ok && l.warning);
+      if (modUi("wireguard").provision === p) {
+        modUi("wireguard").provision = null;
+        renderPage();
+      }
+      const failedNames = failed.map((l) => l.hostName || l.hostId).join(", ");
+      const warnedNames = warned.map((l) => l.hostName || l.hostId).join(", ");
+      toast(`Provisioned ${res.result.interface}${failed.length ? `; failed: ${failedNames}` : ""}${warned.length ? `; warnings: ${warnedNames}` : ""}`, failed.length ? "error" : warned.length ? "info" : "ok");
+      await runModuleAction("wireguard", "discover");
+    } catch (err) {
+      if (err.code === "unauthorized") {
+        await handleError(err);
+        return;
+      }
+      if (modUi("wireguard").provision !== p) {
+        toast(err.message, "error");
+        return;
+      }
+      p.submitting = false;
+      p.error = err.message;
+      renderPage();
+    }
   } else if (form.id === "config-form") {
     event.preventDefault();
     const raw = new FormData(form).get("config");
@@ -382,6 +495,19 @@ document.addEventListener("change", (event) => {
     localStorage.setItem("homelab.wgTopology", modUi("wireguard").topology);
     renderPage();
   }
+  if (event.target.id === "wg-provision-host") {
+    checkProvisionTarget(event.target.value);
+  }
+  if (event.target.matches("[data-provision-link]")) {
+    const p = modUi("wireguard").provision;
+    if (p) {
+      const id = event.target.getAttribute("data-provision-link");
+      const set = new Set(p.linkTo || []);
+      if (event.target.checked) set.add(id);
+      else set.delete(id);
+      p.linkTo = [...set];
+    }
+  }
   if (event.target.id === "host-auth") {
     const keySelect = el("host-key");
     if (keySelect) keySelect.disabled = event.target.value === "password";
@@ -408,12 +534,20 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("input", (event) => {
-  if (!event.target.matches(".wg-hooks-form textarea")) return;
-  const form = event.target.closest(".wg-hooks-form");
-  const count = form && form.querySelector(`[data-hook-count="${event.target.name}"]`);
-  if (!count) return;
-  const n = event.target.value.split("\n").map((s) => s.trim()).filter(Boolean).length;
-  count.textContent = `${n} line${n === 1 ? "" : "s"}`;
+  if (event.target.closest("#wg-provision-form")) {
+    const p = modUi("wireguard").provision;
+    const name = event.target.name;
+    if (p && ["interface", "address", "listenPort", "postUp", "postDown"].includes(name)) {
+      p[name] = event.target.value;
+    }
+  }
+  if (event.target.matches(".wg-hooks-form textarea")) {
+    const form = event.target.closest(".wg-hooks-form");
+    const count = form && form.querySelector(`[data-hook-count="${event.target.name}"]`);
+    if (!count) return;
+    const n = event.target.value.split("\n").map((s) => s.trim()).filter(Boolean).length;
+    count.textContent = `${n} line${n === 1 ? "" : "s"}`;
+  }
 });
 
 document.addEventListener("keydown", (event) => {
