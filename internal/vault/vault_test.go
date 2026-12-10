@@ -53,14 +53,53 @@ func TestTamperedCiphertextFails(t *testing.T) {
 	}
 }
 
-func TestWrongPassphraseFails(t *testing.T) {
+func TestWrongPassphraseRejectedAtStartup(t *testing.T) {
 	v, st := newVault(t, "pw")
-	blob, _ := v.Encrypt("secret")
-	other, err := vault.New(st, "different")
+	if _, err := v.Encrypt("secret"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vault.New(st, "different"); err == nil {
+		t.Fatal("expected the wrong passphrase to be rejected")
+	}
+}
+
+func TestMalformedNonceReturnsError(t *testing.T) {
+	v, _ := newVault(t, "pw")
+	blob, err := v.Encrypt("secret")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := other.Decrypt(blob); err == nil {
-		t.Fatal("expected wrong-passphrase error")
+	parts := strings.Split(blob, ":")
+	parts[1] = base64.StdEncoding.EncodeToString([]byte("short"))
+	if _, err := v.Decrypt(strings.Join(parts, ":")); err == nil {
+		t.Fatal("expected malformed nonce to be rejected")
+	}
+	parts[1] = base64.StdEncoding.EncodeToString(make([]byte, 12))
+	parts[2] = base64.StdEncoding.EncodeToString([]byte("short"))
+	if _, err := v.Decrypt(strings.Join(parts, ":")); err == nil {
+		t.Fatal("expected truncated ciphertext to be rejected")
+	}
+}
+
+func TestLegacyVaultWithoutVerifierMigrates(t *testing.T) {
+	v, st := newVault(t, "pw")
+	blob, err := v.Encrypt("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetVaultVerifier(""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateKey(store.KeyRecord{Name: "legacy", Type: "ed25519", PublicKey: "ssh-ed25519 AAAA", PrivateKeyEnc: blob}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vault.New(st, "wrong"); err == nil {
+		t.Fatal("expected legacy vault to reject the wrong passphrase")
+	}
+	if _, err := vault.New(st, "pw"); err != nil {
+		t.Fatalf("legacy vault should migrate with the right passphrase: %v", err)
+	}
+	if st.VaultVerifier() == "" {
+		t.Fatal("verifier was not written")
 	}
 }
