@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -153,12 +154,13 @@ type Discovery struct {
 
 func WireGuard() *Module {
 	return &Module{
-		ID:           "wireguard",
-		Name:         "WireGuard",
-		Description:  "Discover and provision WireGuard interfaces and peers.",
-		Category:     "network",
-		Requires:     []string{"ssh"},
-		ConfigSchema: []Field{},
+		ID:             "wireguard",
+		Name:           "WireGuard",
+		Description:    "Discover and provision WireGuard interfaces and peers.",
+		Category:       "network",
+		Requires:       []string{"ssh"},
+		ConfigSchema:   []Field{},
+		ValidateConfig: validateWireGuardConfig,
 		Actions: []Action{
 			{
 				ID:          "discover",
@@ -321,7 +323,112 @@ func discoverHost(host store.Host, st *store.Store, v *vault.Vault) HostResult {
 var wgIfaceRe = regexp.MustCompile(`^[A-Za-z0-9_=+.-]{1,15}$`)
 
 type wireguardConfig struct {
-	Hooks map[string]map[string]WGHooks `json:"hooks,omitempty"`
+	Hooks      map[string]map[string]WGHooks            `json:"hooks,omitempty"`
+	Interfaces map[string]map[string]wgDesiredInterface `json:"interfaces,omitempty"`
+}
+
+// wgDesiredInterface is the desired state for one interface. Private key
+// material is never stored, only the path to a key file.
+type wgDesiredInterface struct {
+	PublicKey          string          `json:"publicKey,omitempty"`
+	Addresses          []string        `json:"addresses,omitempty"`
+	ListenPort         int             `json:"listenPort,omitempty"`
+	PrivateKeyFile     string          `json:"privateKeyFile,omitempty"`
+	PreservePrivateKey bool            `json:"preservePrivateKey,omitempty"`
+	PostUp             []string        `json:"postUp,omitempty"`
+	PostDown           []string        `json:"postDown,omitempty"`
+	Peers              []wgDesiredPeer `json:"peers,omitempty"`
+}
+
+// wgDesiredPeer is one peer block. HostID/Interface are set for managed peers;
+// external peers only have publicKey and allowedIPs.
+type wgDesiredPeer struct {
+	HostID              string   `json:"hostId,omitempty"`
+	Interface           string   `json:"interface,omitempty"`
+	PublicKey           string   `json:"publicKey"`
+	AllowedIPs          []string `json:"allowedIPs,omitempty"`
+	Endpoint            string   `json:"endpoint,omitempty"`
+	PersistentKeepalive int      `json:"persistentKeepalive,omitempty"`
+}
+
+func validateWireGuardConfig(_ *store.Store, raw json.RawMessage) error {
+	var cfg wireguardConfig
+	if err := decodeConfig(raw, &cfg); err != nil {
+		return apperr.New(400, "wireguard: %v", err)
+	}
+	for hostID, ifaces := range cfg.Hooks {
+		if hostID == "" {
+			return apperr.New(400, "wireguard: hook host id is required")
+		}
+		for iface, hooks := range ifaces {
+			if !wgIfaceRe.MatchString(iface) {
+				return apperr.New(400, "wireguard hooks %s/%s: invalid interface name", hostID, iface)
+			}
+			if err := validateHookLines(hooks.PostUp); err != nil {
+				return apperr.New(400, "wireguard hooks %s/%s: %v", hostID, iface, err)
+			}
+			if err := validateHookLines(hooks.PostDown); err != nil {
+				return apperr.New(400, "wireguard hooks %s/%s: %v", hostID, iface, err)
+			}
+		}
+	}
+	for hostID, ifaces := range cfg.Interfaces {
+		if hostID == "" {
+			return apperr.New(400, "wireguard: interface host id is required")
+		}
+		for iface, i := range ifaces {
+			prefix := fmt.Sprintf("wireguard interface %s/%s", hostID, iface)
+			if !wgIfaceRe.MatchString(iface) {
+				return apperr.New(400, "%s: invalid interface name", prefix)
+			}
+			if i.PublicKey != "" && !wgPubKeyRe.MatchString(i.PublicKey) {
+				return apperr.New(400, "%s: invalid publicKey", prefix)
+			}
+			if i.ListenPort < 0 || i.ListenPort > 65535 {
+				return apperr.New(400, "%s: listenPort must be 0-65535", prefix)
+			}
+			for _, addr := range i.Addresses {
+				if _, _, err := net.ParseCIDR(addr); err != nil {
+					return apperr.New(400, "%s: invalid address %q", prefix, addr)
+				}
+			}
+			if i.PrivateKeyFile != "" && (!filepath.IsAbs(i.PrivateKeyFile) || strings.ContainsAny(i.PrivateKeyFile, "\r\n")) {
+				return apperr.New(400, "%s: privateKeyFile must be an absolute path", prefix)
+			}
+			if err := validateHookLines(i.PostUp); err != nil {
+				return apperr.New(400, "%s: %v", prefix, err)
+			}
+			if err := validateHookLines(i.PostDown); err != nil {
+				return apperr.New(400, "%s: %v", prefix, err)
+			}
+			for _, peer := range i.Peers {
+				if !wgPubKeyRe.MatchString(peer.PublicKey) {
+					return apperr.New(400, "%s: invalid peer publicKey", prefix)
+				}
+				if peer.Interface != "" && !wgIfaceRe.MatchString(peer.Interface) {
+					return apperr.New(400, "%s: invalid peer interface", prefix)
+				}
+				for _, addr := range peer.AllowedIPs {
+					if _, _, err := net.ParseCIDR(addr); err != nil {
+						return apperr.New(400, "%s: invalid allowedIPs entry %q", prefix, addr)
+					}
+				}
+				if peer.Endpoint != "" {
+					host, port, err := net.SplitHostPort(peer.Endpoint)
+					if err != nil || host == "" {
+						return apperr.New(400, "%s: invalid peer endpoint %q", prefix, peer.Endpoint)
+					}
+					if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+						return apperr.New(400, "%s: invalid peer endpoint port", prefix)
+					}
+				}
+				if peer.PersistentKeepalive < 0 || peer.PersistentKeepalive > 65535 {
+					return apperr.New(400, "%s: persistentKeepalive must be 0-65535", prefix)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func loadWGHooksConfig(st *store.Store) map[string]map[string]WGHooks {

@@ -1,12 +1,49 @@
 package server
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"homelab/internal/modules"
 	"homelab/internal/store"
 )
+
+func TestPutConfigValidatesModuleSettings(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
+
+	cases := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{"valid probe", `{"config":{"probe":{"timeoutMs":500}},"hosts":[],"keys":[]}`, false},
+		{"bad probe value", `{"config":{"probe":{"timeoutMs":-1}},"hosts":[],"keys":[]}`, true},
+		{"probe typo", `{"config":{"probe":{"timeout":500}},"hosts":[],"keys":[]}`, true},
+		{"bad kernel key", `{"config":{"kernel":{"hosts":{"h1":{"bad key":"1"}}}},"hosts":[],"keys":[]}`, true},
+		{"bad wireguard field", `{"config":{"wireguard":{"nope":1}},"hosts":[],"keys":[]}`, true},
+		{"unknown module allowed", `{"config":{"future":{"x":1}},"hosts":[],"keys":[]}`, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(tc.body))
+			_, _, err := s.putConfig(req)
+			if tc.wantErr && err == nil {
+				t.Fatal("expected validation error")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
 
 func TestValidSSHInput(t *testing.T) {
 	for _, name := range []string{"root", "pi", "user-name", "user.name", "_svc"} {
