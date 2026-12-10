@@ -5,23 +5,31 @@ import/export.
 
 An export contains every host, every SSH key (including private keys), SSH and
 sudo passwords, the per-module config, and the instance's vault passphrase and
-API token. The last two live under `settings` inside the encrypted payload, so
-they are only as safe as the archive password. Treat the file as a credential.
+API token.
 
-The download is a ZIP with a plaintext `manifest.json` and a `payload.enc` that
-holds the data encrypted with AES-256-GCM. The key comes from a password
+The download is a ZIP that mirrors the data directory:
+
+- `state.json`, `hosts.json`, `keys.json`, and `modules/*.json` are the
+declarative config in plaintext. They contain no private keys or passwords.
+- `payload.enc` holds the private keys, SSH/sudo passwords, and instance
+settings, encrypted with AES-256-GCM. The key comes from a password
 (PBKDF2-SHA256, 310k iterations), sent once per request and never stored.
+- `manifest.json` identifies the archive and needs no password.
 
-On import, the whole bundle is validated first (format, version, keys, hosts, and
-known module config). Secrets are re-encrypted with the destination vault,
-objects get new IDs, existing keys are reused, and hosts with the same name are
-skipped. A failed import rolls back hosts and keys created by that request.
-Host-keyed module config (`kernel.hosts`, WireGuard hooks/interfaces) is remapped
-to the destination host IDs; entries for hosts that were not imported are
-dropped, and peer links to those hosts are cleared. Importing the same archive
-twice is safe. Import does not change the destination instance's
-`HOMELAB_PASSPHRASE` or `HOMELAB_TOKEN`; the exported `settings` are for restoring
-the same deployment manually.
+Treat the archive as a credential: the plaintext files include host addresses and
+usernames, and the payload contains private key material and passwords.
+
+On import, the encrypted payload is authoritative; the plaintext files are a
+readable snapshot for manual recovery. The whole bundle is validated first
+(format, version, keys, hosts, and known module config). Secrets are re-encrypted
+with the destination vault, objects get new IDs, existing keys are reused, and
+hosts with the same name are skipped. A failed import rolls back hosts and keys
+created by that request. Host-keyed module config (`kernel.hosts`, WireGuard
+hooks/interfaces) is remapped to the destination host IDs; entries for hosts that
+were not imported are dropped, and peer links to those hosts are cleared.
+Importing the same archive twice is safe. Import does not change the destination
+instance's `HOMELAB_PASSPHRASE` or `HOMELAB_TOKEN`; the exported `settings` are
+for restoring the same deployment manually.
 
 Because exports include private keys, only export from a real instance when you
 mean to download those credentials.

@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -241,6 +242,22 @@ func TestExportIncludesInstanceSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	entries := zipEntries(t, zipData)
+	for _, want := range []string{"manifest.json", "payload.enc", "state.json", "hosts.json", "keys.json"} {
+		if _, ok := entries[want]; !ok {
+			t.Fatalf("export missing %s", want)
+		}
+	}
+	var manifest struct {
+		SchemaVersion int `json:"schemaVersion"`
+	}
+	if err := json.Unmarshal(entries["state.json"], &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.SchemaVersion != store.StateVersion {
+		t.Fatalf("state.json schemaVersion = %d", manifest.SchemaVersion)
+	}
 	var bundle struct {
 		Settings *struct {
 			VaultPassphrase string `json:"vaultPassphrase"`
@@ -258,13 +275,35 @@ func TestExportIncludesInstanceSecrets(t *testing.T) {
 	}
 }
 
+func zipEntries(t *testing.T, data []byte) map[string][]byte {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[f.Name] = body
+	}
+	return out
+}
+
 func bundleZip(t *testing.T, bundle map[string]any, password string) []byte {
 	t.Helper()
 	payload, err := json.Marshal(bundle)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := archive.Build(payload, password, "2026-01-01T00:00:00Z")
+	data, err := archive.Build(payload, password, "2026-01-01T00:00:00Z", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

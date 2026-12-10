@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -60,9 +61,10 @@ type exportKey struct {
 	CreatedAt  string `json:"createdAt,omitempty"`
 }
 
-// exportArchive builds an encrypted ZIP of the full instance, including private
-// keys and SSH/sudo passwords. The password is supplied per request and never
-// stored or logged.
+// exportArchive builds an encrypted ZIP of the full instance. It contains the
+// declarative config files in their folders (state.json, hosts.json, keys.json,
+// modules/*.json) plus payload.enc, which holds private keys, SSH/sudo
+// passwords, and instance settings encrypted with the request password.
 func (s *Server) exportArchive(r *http.Request) (*rawResponse, error) {
 	var in struct {
 		Password string `json:"password"`
@@ -82,7 +84,19 @@ func (s *Server) exportArchive(r *http.Request) (*rawResponse, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := archive.Build(payload, in.Password, bundle.CreatedAt)
+
+	declarative := s.opts.Store.DeclarativeFiles()
+	paths := make([]string, 0, len(declarative))
+	for p := range declarative {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	files := make([]archive.File, 0, len(paths))
+	for _, p := range paths {
+		files = append(files, archive.File{Name: p, Data: declarative[p]})
+	}
+
+	data, err := archive.Build(payload, in.Password, bundle.CreatedAt, files)
 	if err != nil {
 		return nil, apperr.New(500, "build archive: %v", err)
 	}

@@ -3,12 +3,13 @@ package archive
 import (
 	"archive/zip"
 	"bytes"
+	"io"
 	"testing"
 )
 
 func TestRoundTrip(t *testing.T) {
 	payload := []byte(`{"hosts":[{"name":"a"}],"keys":[{"privateKey":"secret"}],"config":{}}`)
-	zipData, err := Build(payload, "correct horse battery", "2026-01-02T03:04:05Z")
+	zipData, err := Build(payload, "correct horse battery", "2026-01-02T03:04:05Z", nil)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -29,12 +30,64 @@ func TestRoundTrip(t *testing.T) {
 }
 
 func TestWrongPassword(t *testing.T) {
-	zipData, err := Build([]byte("data"), "password-one", "now")
+	zipData, err := Build([]byte("data"), "password-one", "now", nil)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
 	if _, _, err := Extract(zipData, "password-two"); err != ErrWrongPassword {
 		t.Fatalf("want ErrWrongPassword, got %v", err)
+	}
+}
+
+func TestBuildIncludesConfigFiles(t *testing.T) {
+	zipData, err := Build([]byte("payload"), "password-one", "now", []File{
+		{Name: "state.json", Data: []byte(`{"schemaVersion":3}`)},
+		{Name: "hosts.json", Data: []byte(`[]`)},
+		{Name: "modules/wireguard.json", Data: []byte(`{"interfaces":{}}`)},
+	})
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string][]byte{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries[f.Name] = data
+	}
+	for name, want := range map[string]string{
+		"state.json":             `{"schemaVersion":3}`,
+		"hosts.json":             `[]`,
+		"modules/wireguard.json": `{"interfaces":{}}`,
+	} {
+		got, ok := entries[name]
+		if !ok {
+			t.Fatalf("missing entry %q", name)
+		}
+		if string(got) != want {
+			t.Fatalf("entry %q = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestBuildRejectsUnsafeFileNames(t *testing.T) {
+	for _, name := range []string{"../evil.json", "/abs.json", "a/../../b.json", "modules/..", ""} {
+		if _, err := Build([]byte("x"), "password-one", "now", []File{{Name: name, Data: []byte(`{}`)}}); err == nil {
+			t.Fatalf("expected %q to be rejected", name)
+		}
+	}
+	if _, err := Build([]byte("x"), "password-one", "now", []File{{Name: manifestName, Data: []byte(`{}`)}}); err == nil {
+		t.Fatal("expected reserved entry name to be rejected")
 	}
 }
 

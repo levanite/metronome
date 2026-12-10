@@ -14,7 +14,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"path"
+	"strings"
 	"time"
 )
 
@@ -48,9 +51,18 @@ type Manifest struct {
 	Payload    string `json:"payload"`
 }
 
-// Build encrypts payload and returns a ZIP archive containing the manifest and
-// the encrypted payload. This is the file offered for download.
-func Build(payload []byte, password, createdAt string) ([]byte, error) {
+// File is a plaintext config file stored in the archive beside the encrypted
+// payload. Name is a slash-separated path relative to the data directory, such
+// as hosts.json or modules/wireguard.json.
+type File struct {
+	Name string
+	Data []byte
+}
+
+// Build encrypts payload and returns a ZIP archive containing the manifest, the
+// encrypted payload, and any plaintext config files. This is the file offered
+// for download.
+func Build(payload []byte, password, createdAt string, files []File) ([]byte, error) {
 	enc, err := Encrypt(payload, password)
 	if err != nil {
 		return nil, err
@@ -72,6 +84,19 @@ func Build(payload []byte, password, createdAt string) ([]byte, error) {
 	if err := writeEntry(zw, manifestName, mb, zip.Deflate); err != nil {
 		return nil, err
 	}
+	seen := map[string]bool{manifestName: true, payloadName: true}
+	for _, f := range files {
+		if !validEntryName(f.Name) {
+			return nil, fmt.Errorf("archive: invalid file name %q", f.Name)
+		}
+		if seen[f.Name] {
+			return nil, fmt.Errorf("archive: duplicate file %q", f.Name)
+		}
+		seen[f.Name] = true
+		if err := writeEntry(zw, f.Name, f.Data, zip.Deflate); err != nil {
+			return nil, err
+		}
+	}
 	// Ciphertext is incompressible, so store it as-is.
 	if err := writeEntry(zw, payloadName, enc, zip.Store); err != nil {
 		return nil, err
@@ -80,6 +105,14 @@ func Build(payload []byte, password, createdAt string) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func validEntryName(name string) bool {
+	if name == "" || path.IsAbs(name) || strings.Contains(name, "\\") {
+		return false
+	}
+	clean := path.Clean(name)
+	return clean == name && clean != "." && clean != ".." && !strings.HasPrefix(clean, "../")
 }
 
 // Extract validates the archive, decrypts it with password, and returns the

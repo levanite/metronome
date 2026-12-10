@@ -886,7 +886,26 @@ func (s *Store) Document() json.RawMessage {
 func (s *Store) ConfigFiles() (int, map[string]json.RawMessage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	files := make(map[string]json.RawMessage, len(s.state.Config)+2)
+	files := s.declarativeFilesLocked()
+	delete(files, stateFile)
+	return s.state.Revision, files
+}
+
+// DeclarativeFiles returns every declarative file, including the state.json
+// manifest, for exports and backups. It contains no secrets.
+func (s *Store) DeclarativeFiles() map[string]json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.declarativeFilesLocked()
+}
+
+func (s *Store) declarativeFilesLocked() map[string]json.RawMessage {
+	files := make(map[string]json.RawMessage, len(s.state.Config)+3)
+	manifest, _ := json.MarshalIndent(manifestState{
+		SchemaVersion: s.state.SchemaVersion,
+		Revision:      s.state.Revision,
+	}, "", "  ")
+	files[stateFile] = manifest
 	hosts, _ := json.MarshalIndent(s.state.Hosts, "", "  ")
 	files[hostsFile] = hosts
 	keys, _ := json.MarshalIndent(s.state.Keys, "", "  ")
@@ -894,7 +913,7 @@ func (s *Store) ConfigFiles() (int, map[string]json.RawMessage) {
 	for name, raw := range s.state.Config {
 		files[path.Join(modulesDir, name+".json")] = prettyJSON(raw)
 	}
-	return s.state.Revision, files
+	return files
 }
 
 // ApplyDocument replaces the declarative state with a validated document. The
