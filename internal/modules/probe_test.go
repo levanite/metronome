@@ -3,11 +3,22 @@ package modules
 import (
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"homelab/internal/store"
 )
+
+func TestParseOSReleaseCapsValues(t *testing.T) {
+	id, name := parseOSRelease("ID=" + strings.Repeat("a", 500) + "\nNAME=\"" + strings.Repeat("b", 500) + "\x01\"\n")
+	if len(id) != 64 || len(name) != 128 {
+		t.Fatalf("lengths id=%d name=%d", len(id), len(name))
+	}
+	if strings.ContainsRune(name, 0x01) {
+		t.Fatal("control character survived")
+	}
+}
 
 func TestParseOSRelease(t *testing.T) {
 	cases := []struct {

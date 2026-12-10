@@ -94,6 +94,38 @@ func TestMergeDesiredPeersKeepsExisting(t *testing.T) {
 	}
 }
 
+func TestWGExternalizeRefusesDifferentKey(t *testing.T) {
+	dir := t.TempDir()
+	inline := strings.Repeat("A", 43) + "="
+	existing := strings.Repeat("C", 43) + "="
+	conf := "[Interface]\nPrivateKey = " + inline + "\nAddress = 10.0.0.1/24\n"
+	confPath := filepath.Join(dir, "wg0.conf")
+	if err := os.WriteFile(confPath, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "wg0.key")
+	if err := os.WriteFile(keyPath, []byte(existing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	script := wgExternalizeScript(dir, "wg0", keyPath)
+	out, err := exec.Command("sh", "-c", script).CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected refusal, output: %s", out)
+	}
+	if !strings.Contains(string(out), "refusing to overwrite") {
+		t.Fatalf("missing refusal message: %s", out)
+	}
+	gotKey, _ := os.ReadFile(keyPath)
+	if strings.TrimSpace(string(gotKey)) != existing {
+		t.Fatalf("existing key was overwritten: %q", gotKey)
+	}
+	gotConf, _ := os.ReadFile(confPath)
+	if !strings.Contains(string(gotConf), "PrivateKey = "+inline) {
+		t.Fatalf("config was not restored: %s", gotConf)
+	}
+}
+
 func TestWGInterfaceKeyMode(t *testing.T) {
 	if mode, _, _ := wgInterfaceKeyMode(WGInterface{}); mode != "inline" {
 		t.Fatalf("empty key mode = %q", mode)

@@ -50,6 +50,43 @@ func GenerateKeypair(name, keyType string) (privateKey, publicKey string, err er
 }
 
 // TestLogin attempts a non-interactive SSH login with the given private key.
+func TestLoginPassword(address string, port int, username, password string) LoginResult {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	args := []string{
+		"-F", "/dev/null",
+		"-p", strconv.Itoa(port),
+		"-o", "BatchMode=yes",
+		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "ConnectTimeout=5",
+		"-o", "PreferredAuthentications=password",
+		"-o", "PubkeyAuthentication=no",
+		"-o", "IdentitiesOnly=yes",
+		"-o", "IdentityAgent=none",
+		"-o", "ForwardAgent=no",
+		"-o", "LogLevel=ERROR",
+		"--",
+		username + "@" + address,
+		"true",
+	}
+	cmd := exec.CommandContext(ctx, "sshpass", append([]string{"-e", "ssh"}, args...)...)
+	cmd.Env = childEnv("SSHPASS=" + password)
+	out, err := cmd.CombinedOutput()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return LoginResult{Output: "login timed out", Code: -1}
+	}
+	if err != nil {
+		code := 0
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			code = exitErr.ExitCode()
+		}
+		return LoginResult{Output: strings.TrimSpace(string(out)), Code: code}
+	}
+	return LoginResult{OK: true, Output: strings.TrimSpace(string(out))}
+}
+
 func TestLogin(address string, port int, username, privateKey string) LoginResult {
 	dir, err := os.MkdirTemp("", "homelab-ssh-")
 	if err != nil {
@@ -83,6 +120,9 @@ func TestLogin(address string, port int, username, privateKey string) LoginResul
 	cmd := exec.CommandContext(ctx, "ssh", args...)
 	cmd.Env = childEnv()
 	out, err := cmd.CombinedOutput()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return LoginResult{Output: "login timed out", Code: -1}
+	}
 	if err != nil {
 		code := 0
 		var exitErr *exec.ExitError

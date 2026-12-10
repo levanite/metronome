@@ -137,6 +137,44 @@ func TestPutConfigRejectsOversizeBody(t *testing.T) {
 	}
 }
 
+func TestCreateHostRejectsOversizedMetadata(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
+	cases := []string{
+		`{"name":"a","address":"192.0.2.1","username":"root","groupName":"` + strings.Repeat("g", 65) + `"}`,
+		`{"name":"a","address":"192.0.2.1","username":"root","tags":["` + strings.Repeat("t", 257) + `"]}`,
+	}
+	for _, body := range cases {
+		req := httptest.NewRequest(http.MethodPost, "/api/hosts", strings.NewReader(body))
+		if _, _, err := s.createHost(req); err == nil {
+			t.Fatal("expected oversized metadata to be rejected")
+		}
+	}
+}
+
+func TestPutConfigRequiresFullDocument(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{opts: Options{Store: st, Registry: modules.Build(map[string]bool{})}}
+	s.maintenance.Store(true)
+	for _, body := range []string{
+		`{"schemaVersion":2,"hosts":[],"keys":[]}`,
+		`{"schemaVersion":2,"hosts":null,"keys":[],"config":{}}`,
+		`{"schemaVersion":2,"hosts":[],"keys":null,"config":{}}`,
+		`{"schemaVersion":2,"hosts":[],"keys":[],"config":null}`,
+	} {
+		req := httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(body))
+		if _, _, err := s.putConfig(req); err == nil {
+			t.Fatalf("expected %s to be rejected", body)
+		}
+	}
+}
+
 func TestDeleteKeyBlocksOnlyCredential(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {

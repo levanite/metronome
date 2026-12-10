@@ -81,6 +81,20 @@ func validHostAddress(s string) bool {
 }
 func validKeyType(s string) bool { return keyTypeRe.MatchString(strings.TrimSpace(s)) }
 
+func validGroupName(s string) bool { return len(s) <= 64 }
+
+func validTags(tags []string) bool {
+	if len(tags) > 1000 {
+		return false
+	}
+	for _, tag := range tags {
+		if len(tag) > 256 {
+			return false
+		}
+	}
+	return true
+}
+
 // validKeyName rejects control characters and overlong names. A key name becomes
 // an ssh-keygen comment, so an embedded newline could inject an extra
 // authorized_keys line when the key is installed.
@@ -231,9 +245,15 @@ func (s *Server) createHost(r *http.Request) (int, any, error) {
 	if in.GroupName != nil {
 		group = *in.GroupName
 	}
+	if !validGroupName(group) {
+		return 0, nil, apperr.New(400, "groupName must be at most 64 characters")
+	}
 	tags := []string{}
 	if in.Tags != nil {
 		tags = *in.Tags
+	}
+	if !validTags(tags) {
+		return 0, nil, apperr.New(400, "tags are too many or too long")
 	}
 
 	host, err := s.opts.Store.CreateHost(store.Host{
@@ -342,9 +362,15 @@ func (s *Server) patchHost(r *http.Request) (int, any, error) {
 		p.KeyID = in.KeyID
 	}
 	if in.GroupName != nil {
+		if !validGroupName(*in.GroupName) {
+			return 0, nil, apperr.New(400, "groupName must be at most 64 characters")
+		}
 		p.GroupName = in.GroupName
 	}
 	if in.Tags != nil {
+		if !validTags(*in.Tags) {
+			return 0, nil, apperr.New(400, "tags are too many or too long")
+		}
 		p.Tags = in.Tags
 	}
 
@@ -409,7 +435,16 @@ func (s *Server) testLogin(r *http.Request) (int, any, error) {
 		return 0, nil, apperr.New(404, "host not found")
 	}
 	if host.KeyID == "" {
-		return 0, nil, apperr.New(400, "host has no SSH key assigned")
+		creds, _ := s.opts.Store.GetCredentials(host.ID)
+		if creds.SSHPasswordEnc == "" {
+			return 0, nil, apperr.New(400, "host has no SSH key or password assigned")
+		}
+		password, err := s.opts.Vault.Decrypt(creds.SSHPasswordEnc)
+		if err != nil {
+			return 0, nil, apperr.New(500, "cannot decrypt SSH password")
+		}
+		_ = s.opts.Store.Audit("host.password_accessed", host.Name, "test-login", "system")
+		return http.StatusOK, remote.TestLoginPassword(host.Address, host.Port, host.Username, password), nil
 	}
 	key, ok := s.opts.Store.GetKey(host.KeyID)
 	if !ok {
@@ -834,6 +869,19 @@ func (s *Server) putConfig(r *http.Request) (int, any, error) {
 	}
 	if len(body) > 1<<20 {
 		return 0, nil, apperr.New(413, "config body is too large (max 1 MiB)")
+	}
+	var rawDoc map[string]json.RawMessage
+	if err := json.Unmarshal(body, &rawDoc); err != nil {
+		return 0, nil, apperr.New(400, "invalid JSON body")
+	}
+	for _, field := range []string{"schemaVersion", "hosts", "keys", "config"} {
+		raw, ok := rawDoc[field]
+		if !ok {
+			return 0, nil, apperr.New(400, "config must include %q; PUT replaces the whole document", field)
+		}
+		if string(bytes.TrimSpace(raw)) == "null" {
+			return 0, nil, apperr.New(400, "%q cannot be null; use [] or {}", field)
+		}
 	}
 
 	var doc struct {

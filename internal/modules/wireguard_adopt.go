@@ -488,9 +488,18 @@ BAK="$FILE.bak"
 cp -p "$FILE" "$BAK"
 trap 'if [ -e "$BAK" ]; then mv "$BAK" "$FILE"; fi' EXIT
 umask 077
-sed -n 's/^[[:space:]]*PrivateKey[[:space:]]*=[[:space:]]*//p' "$FILE" | awk '{print $1; exit}' > "$KEY"
-[ -s "$KEY" ] || { echo "cannot read inline private key" >&2; exit 1; }
-chmod 600 "$KEY"
+INLINE=$(sed -n 's/^[[:space:]]*PrivateKey[[:space:]]*=[[:space:]]*//p' "$FILE" | awk '{print $1; exit}')
+[ -n "$INLINE" ] || { echo "cannot read inline private key" >&2; exit 1; }
+if [ -e "$KEY" ]; then
+  EXISTING=$(cat "$KEY" 2>/dev/null || true)
+  if [ "$EXISTING" != "$INLINE" ]; then
+    echo "key file $KEY already exists with a different key; refusing to overwrite" >&2
+    exit 1
+  fi
+else
+  printf '%%s\n' "$INLINE" > "$KEY"
+  chmod 600 "$KEY"
+fi
 grep -vE '^[[:space:]]*PrivateKey[[:space:]]*=' "$FILE" > "$TMP"
 if ! grep -qE '^[[:space:]]*PostUp[[:space:]]*=.*private-key[[:space:]]' "$TMP"; then
   awk -v hook="PostUp = wg set %%i private-key $KEY" '
