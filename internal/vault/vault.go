@@ -15,14 +15,12 @@ import (
 )
 
 // Encrypt-at-rest for secrets held by the controller. Uses stdlib primitives
-// (PBKDF2-SHA256 KDF + AES-256-GCM). This is an interim container format; SOPS
-// or age import-export may be added later.
+// (PBKDF2-SHA256 KDF + AES-256-GCM). The salt lives in vault.json; ciphertext
+// lives in vault.json as well. This is an interim container format; SOPS or age
+// import-export may be added later.
 //
 // Format: v1:<nonce-b64>:<sealed-b64>   (sealed includes the GCM tag)
-const (
-	saltMetaKey = "vault_salt"
-	iterations  = 210_000
-)
+const iterations = 210_000
 
 type Vault struct {
 	key []byte
@@ -33,13 +31,13 @@ func New(st *store.Store, passphrase string) (*Vault, error) {
 		return nil, errors.New("vault passphrase is required")
 	}
 
-	saltHex := st.GetMeta(saltMetaKey)
+	saltHex := st.VaultSalt()
 	salt := make([]byte, 16)
 	if saltHex == "" {
 		if _, err := rand.Read(salt); err != nil {
 			return nil, err
 		}
-		if err := st.SetMeta(saltMetaKey, hex.EncodeToString(salt)); err != nil {
+		if err := st.SetVaultSalt(hex.EncodeToString(salt)); err != nil {
 			return nil, err
 		}
 	} else {

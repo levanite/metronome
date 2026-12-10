@@ -62,6 +62,7 @@ invalid values; unknown module keys are preserved.
 ## Docs
 
 - `ui.md`: UI design and implementation.
+- `storage.md`: state, vault, and runtime files.
 - `wireguard.md`, `disks.md`, `kernel.md`: modules.
 - `backup.md`: import and export.
 - `AGENTS.md`: repo conventions and planned work.
