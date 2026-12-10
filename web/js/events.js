@@ -5,6 +5,7 @@ import { api, apiBlob, apiForm } from "./api.js";
 import { loadAll, handleError, runModuleAction } from "./actions.js";
 import { renderPage } from "./render.js";
 import { setBase, setMode } from "./theme.js";
+import { confirmModal } from "./modal.js";
 
 const splitLines = (value) => String(value || "").split("\n").map((s) => s.trim()).filter(Boolean);
 
@@ -90,7 +91,16 @@ document.addEventListener("click", async (event) => {
       toast(`Check: ${r.status}${r.latencyMs != null ? ` (${r.latencyMs}ms)` : ""}`);
       await loadAll();
     } else if (action === "delete-host") {
-      if (!confirm("Delete this host?")) return;
+      const host = state.hosts.find((h) => h.id === id);
+      const name = host ? host.name : "";
+      const ok = await confirmModal({
+        title: "Delete host",
+        message: `Delete <strong>${esc(name || "this host")}</strong>?`,
+        detail: "This removes the host, its stored credentials and runtime status, and module config entries that reference it. This cannot be undone.",
+        confirmLabel: "Delete host",
+        requireText: name,
+      });
+      if (!ok) return;
       await api(`/api/hosts/${id}`, { method: "DELETE" });
       toast("Host deleted");
       await loadAll();
@@ -98,9 +108,22 @@ document.addEventListener("click", async (event) => {
       const r = await api(`/api/hosts/${id}/test-login`, { method: "POST" });
       toast(r.ok ? "Login OK" : `Login failed: ${r.output || r.code}`, r.ok ? "ok" : "error");
     } else if (action === "delete-key") {
-      if (!confirm("Delete this secret?")) return;
+      const key = state.keys.find((k) => k.id === id);
+      const name = key ? key.name : "";
+      const users = state.hosts.filter((h) => h.keyId === id);
+      const usage = users.length
+        ? `Assigned to ${users.length} host${users.length === 1 ? "" : "s"}: ${users.map((h) => h.name).join(", ")}. `
+        : "Not assigned to any host. ";
+      const ok = await confirmModal({
+        title: "Delete SSH key",
+        message: `Delete <strong>${esc(name || "this key")}</strong>?`,
+        detail: `${usage}The controller will refuse if this is a host's only credential. Deleting a key does not remove it from hosts' authorized_keys files.`,
+        confirmLabel: "Delete key",
+        requireText: name,
+      });
+      if (!ok) return;
       await api(`/api/keys/${id}`, { method: "DELETE" });
-      toast("Secret deleted");
+      toast("Key deleted");
       await loadAll();
     } else if (action === "copy-value") {
       const ok = await copyText(button.dataset.value || "");

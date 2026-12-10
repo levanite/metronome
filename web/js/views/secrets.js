@@ -75,6 +75,7 @@ function secPanel(host) {
        <div class="sec-actions">
          <button class="btn xs ghost" data-action="rename-key" data-id="${key.id}">Rename</button>
          <button class="btn xs ghost" data-action="rotate-key" data-id="${host.id}">Rotate key</button>
+         <button class="btn xs danger" data-action="delete-key" data-id="${key.id}">Delete key</button>
        </div>
        ${keyUsers > 1 ? `<p class="hint">This key is assigned to ${keyUsers} hosts; renaming affects all of them.</p>` : ""}`
     : `<p class="muted small">No SSH key assigned.</p>

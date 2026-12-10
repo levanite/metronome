@@ -53,6 +53,10 @@ token works like a password.
 Secrets are host-centric: pick a host, then copy its public key, set SSH and sudo
 passwords, or rotate its key. Values are encrypted and never returned.
 
+Deleting a host or a key opens a confirmation modal that requires typing the
+resource name. The server also refuses to delete a key while it is the only
+credential for a host that has no SSH password.
+
 ## Modules
 
 All modules render through one pipeline (`js/registry.js`), with custom views
