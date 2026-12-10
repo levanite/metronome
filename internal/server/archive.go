@@ -206,6 +206,10 @@ func (s *Server) importArchive(r *http.Request) (int, any, error) {
 	}
 	keysCreated, keysSkipped := 0, 0
 	for _, k := range bundle.Keys {
+		if !validKeyName(strings.TrimSpace(k.Name)) {
+			keysSkipped++
+			continue
+		}
 		if id, ok := existingByPub[k.PublicKey]; ok && k.PublicKey != "" {
 			keyMap[k.ID] = id
 			keysSkipped++
@@ -235,7 +239,14 @@ func (s *Server) importArchive(r *http.Request) (int, any, error) {
 	}
 	hostsCreated, hostsSkipped := 0, 0
 	for _, h := range bundle.Hosts {
-		if h.Name == "" || existingHosts[strings.ToLower(h.Name)] {
+		name := strings.TrimSpace(h.Name)
+		address := strings.TrimSpace(h.Address)
+		username := strings.TrimSpace(h.Username)
+		if !hostNameRe.MatchString(name) || existingHosts[strings.ToLower(name)] {
+			hostsSkipped++
+			continue
+		}
+		if !validHostAddress(address) || !validSSHUser(username) {
 			hostsSkipped++
 			continue
 		}
@@ -252,10 +263,10 @@ func (s *Server) importArchive(r *http.Request) (int, any, error) {
 			port = 22
 		}
 		host, err := s.opts.Store.CreateHost(store.Host{
-			Name:       h.Name,
-			Address:    h.Address,
+			Name:       name,
+			Address:    address,
 			Port:       port,
-			Username:   h.Username,
+			Username:   username,
 			AuthMethod: auth,
 			KeyID:      keyID,
 			GroupName:  h.GroupName,
@@ -269,7 +280,7 @@ func (s *Server) importArchive(r *http.Request) (int, any, error) {
 		if err := s.importCredentials(host.ID, h.SSHPassword, h.SudoPassword); err != nil {
 			return 0, nil, err
 		}
-		existingHosts[strings.ToLower(h.Name)] = true
+		existingHosts[strings.ToLower(name)] = true
 		hostsCreated++
 	}
 

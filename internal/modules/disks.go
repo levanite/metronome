@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"homelab/internal/remote"
@@ -154,30 +153,10 @@ func Disks() *Module {
 				Background: true,
 				Run: func(ctx *Context, input map[string]any) (any, error) {
 					hostID, _ := input["hostId"].(string)
-					hosts := ctx.Store.ListHosts()
-					if hostID != "" {
-						filtered := make([]store.Host, 0, 1)
-						for _, h := range hosts {
-							if h.ID == hostID {
-								filtered = append(filtered, h)
-							}
-						}
-						hosts = filtered
-					}
-
-					results := make([]DiskHost, len(hosts))
-					var wg sync.WaitGroup
-					sem := make(chan struct{}, 4)
-					for i, h := range hosts {
-						wg.Add(1)
-						sem <- struct{}{}
-						go func(i int, h store.Host) {
-							defer wg.Done()
-							defer func() { <-sem }()
-							results[i] = scanHostDisks(h, ctx.Store, ctx.Vault)
-						}(i, h)
-					}
-					wg.Wait()
+					hosts := selectHosts(ctx.Store, hostID)
+					results := scanHosts(hosts, 4, func(h store.Host) DiskHost {
+						return scanHostDisks(h, ctx.Store, ctx.Vault)
+					})
 
 					disc := DiskDiscovery{
 						ReadOnly: true,

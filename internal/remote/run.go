@@ -75,7 +75,7 @@ func runWithTimeout(t Target, script string, useSudo bool, timeout time.Duration
 		}
 
 		args := append([]string{"-i", keyPath, "-o", "BatchMode=yes"}, base...)
-		args = append(args, t.Username+"@"+t.Address, remoteCmd)
+		args = append(args, "--", t.Username+"@"+t.Address, remoteCmd)
 		cmd = exec.CommandContext(ctx, "ssh", args...)
 	} else {
 		// Password auth via sshpass; the password travels in SSHPASS, not argv.
@@ -83,7 +83,7 @@ func runWithTimeout(t Target, script string, useSudo bool, timeout time.Duration
 			"-o", "PreferredAuthentications=password",
 			"-o", "PubkeyAuthentication=no",
 		}, base...)
-		args = append(args, t.Username+"@"+t.Address, remoteCmd)
+		args = append(args, "--", t.Username+"@"+t.Address, remoteCmd)
 		cmd = exec.CommandContext(ctx, "sshpass", append([]string{"-e", "ssh"}, args...)...)
 		cmd.Env = append(os.Environ(), "SSHPASS="+t.Password)
 	}
@@ -104,7 +104,7 @@ func runWithTimeout(t Target, script string, useSudo bool, timeout time.Duration
 }
 
 func buildRemoteCommand(t Target, script string, useSudo bool) string {
-	quoted := shellQuote(script)
+	quoted := ShellQuote(script)
 	if !useSudo || t.Username == "root" {
 		return "sh -c " + quoted
 	}
@@ -114,7 +114,7 @@ func buildRemoteCommand(t Target, script string, useSudo bool) string {
 	return "sudo -n sh -c " + quoted
 }
 
-// shellQuote wraps a script in single quotes, escaping any embedded quotes.
-func shellQuote(s string) string {
+// ShellQuote wraps a script in single quotes, escaping any embedded quotes.
+func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

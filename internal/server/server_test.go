@@ -313,6 +313,20 @@ func TestAuthToken(t *testing.T) {
 	}
 }
 
+func TestHostInputRejectsSSHOptionInjection(t *testing.T) {
+	ts, _ := newTestServer(t, "")
+	cases := []map[string]any{
+		{"name": "bad-user", "address": "127.0.0.1", "username": "-oProxyCommand=id"},
+		{"name": "bad-addr", "address": "-oProxyCommand=id", "username": "root"},
+	}
+	for _, body := range cases {
+		status, resp := call(t, ts, "POST", "/api/hosts", body, "")
+		if status != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %v, got %d %v", body, status, resp)
+		}
+	}
+}
+
 func TestTestLoginDecryptsAndAudits(t *testing.T) {
 	ts, _ := newTestServer(t, "")
 

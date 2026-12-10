@@ -70,6 +70,7 @@ func TestLogin(address string, port int, username, privateKey string) LoginResul
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "ConnectTimeout=5",
+		"--",
 		username + "@" + address,
 		"true",
 	}

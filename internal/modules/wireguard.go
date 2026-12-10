@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"homelab/internal/apperr"
 	"homelab/internal/remote"
@@ -28,7 +27,7 @@ const wgScript = `if command -v wg >/dev/null 2>&1; then WG=wg; elif [ -x /usr/b
 echo @@WG
 "$WG" show all 2>&1 || true
 echo @@IFACES
-echo "$WG" show interfaces 2>&1 || true
+"$WG" show interfaces 2>&1 || true
 echo @@CONF
 for i in $("$WG" show interfaces 2>/dev/null); do
   f="/etc/wireguard/$i.conf"
@@ -171,30 +170,10 @@ func WireGuard() *Module {
 				Background: true,
 				Run: func(ctx *Context, input map[string]any) (any, error) {
 					hostID, _ := input["hostId"].(string)
-					hosts := ctx.Store.ListHosts()
-					if hostID != "" {
-						filtered := make([]store.Host, 0, 1)
-						for _, h := range hosts {
-							if h.ID == hostID {
-								filtered = append(filtered, h)
-							}
-						}
-						hosts = filtered
-					}
-
-					results := make([]HostResult, len(hosts))
-					var wg sync.WaitGroup
-					sem := make(chan struct{}, 6)
-					for i, h := range hosts {
-						wg.Add(1)
-						sem <- struct{}{}
-						go func(i int, h store.Host) {
-							defer wg.Done()
-							defer func() { <-sem }()
-							results[i] = discoverHost(h, ctx.Store, ctx.Vault)
-						}(i, h)
-					}
-					wg.Wait()
+					hosts := selectHosts(ctx.Store, hostID)
+					results := scanHosts(hosts, 6, func(h store.Host) HostResult {
+						return discoverHost(h, ctx.Store, ctx.Vault)
+					})
 
 					return Discovery{
 						ReadOnly: true,
@@ -890,10 +869,6 @@ func isPlainKeyPath(p string) bool {
 	return !strings.ContainsAny(p, " \t\r\n\"'$`<>|&;()*?[]{}!\\")
 }
 
-func shellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 // statKeyFiles returns permission metadata for key files. It never reads the
 // file contents.
 func statKeyFiles(target remote.Target, paths []string) map[string]WGKeyFile {
@@ -914,7 +889,7 @@ func statKeyFiles(target remote.Target, paths []string) map[string]WGKeyFile {
 func statKeyFilesScript(paths []string) string {
 	quoted := make([]string, len(paths))
 	for i, p := range paths {
-		quoted[i] = shellSingleQuote(p)
+		quoted[i] = remote.ShellQuote(p)
 	}
 	return fmt.Sprintf(`for p in %s; do
   printf '@@KEY %%s\n' "$p"
