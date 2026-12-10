@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -356,9 +357,30 @@ func discoverHost(host store.Host, st *store.Store, v *vault.Vault) HostResult {
 // disallow any interface name that could escape /etc/wireguard.
 var wgIfaceRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_=+.-]{0,14}$`)
 
-type wireguardConfig struct {
-	Hooks      map[string]map[string]WGHooks            `json:"hooks,omitempty"`
-	Interfaces map[string]map[string]wgDesiredInterface `json:"interfaces,omitempty"`
+// wireguardConfig is keyed by "<hostId>/<iface>". Each entry is the desired
+// state for that interface, including its hooks.
+type wireguardConfig map[string]wgDesiredInterface
+
+// wgConfigKey builds the flat config key for a host interface.
+func wgConfigKey(hostID, iface string) string {
+	return hostID + "/" + iface
+}
+
+// splitWGConfigKey splits a flat key into host id and interface.
+func splitWGConfigKey(key string) (string, string, bool) {
+	hostID, iface, ok := strings.Cut(key, "/")
+	if !ok || hostID == "" || iface == "" || !wgIfaceRe.MatchString(iface) {
+		return "", "", false
+	}
+	return hostID, iface, true
+}
+
+// wgHasDesiredState reports whether an entry carries anything beyond hooks. A
+// hooks-only entry is kept so saved hooks survive, but adoption still fills in
+// the interface state from discovery.
+func wgHasDesiredState(i wgDesiredInterface) bool {
+	return i.PublicKey != "" || len(i.Addresses) > 0 || i.ListenPort != 0 ||
+		i.PrivateKeyFile != "" || i.PreservePrivateKey || len(i.Peers) > 0
 }
 
 // wgDesiredInterface is the desired state for one interface. Private key
@@ -386,110 +408,101 @@ type wgDesiredPeer struct {
 }
 
 func validateWireGuardConfig(hostIDs map[string]bool, raw json.RawMessage) error {
-	var cfg wireguardConfig
-	if err := decodeConfig(raw, &cfg); err != nil {
+	cfg, err := decodeWireGuardConfig(raw)
+	if err != nil {
 		return apperr.New(400, "wireguard: %v", err)
 	}
-	for hostID, ifaces := range cfg.Hooks {
-		if hostID == "" {
-			return apperr.New(400, "wireguard: hook host id is required")
+	for key, i := range cfg {
+		hostID, iface, ok := splitWGConfigKey(key)
+		if !ok {
+			return apperr.New(400, "wireguard: invalid interface key %q (want \"<hostId>/<iface>\")", key)
 		}
 		if !hostIDs[hostID] {
 			return apperr.New(400, "wireguard: unknown host id %q", hostID)
 		}
-		for iface, hooks := range ifaces {
-			if !wgIfaceRe.MatchString(iface) {
-				return apperr.New(400, "wireguard hooks %s/%s: invalid interface name", hostID, iface)
-			}
-			if err := validateHookLines(hooks.PostUp); err != nil {
-				return apperr.New(400, "wireguard hooks %s/%s: %v", hostID, iface, err)
-			}
-			if err := validateHookLines(hooks.PostDown); err != nil {
-				return apperr.New(400, "wireguard hooks %s/%s: %v", hostID, iface, err)
+		prefix := fmt.Sprintf("wireguard interface %s/%s", hostID, iface)
+		if i.PublicKey != "" && !wgPubKeyRe.MatchString(i.PublicKey) {
+			return apperr.New(400, "%s: invalid publicKey", prefix)
+		}
+		if i.ListenPort < 0 || i.ListenPort > 65535 {
+			return apperr.New(400, "%s: listenPort must be 0-65535", prefix)
+		}
+		for _, addr := range i.Addresses {
+			if _, _, err := net.ParseCIDR(addr); err != nil {
+				return apperr.New(400, "%s: invalid address %q", prefix, addr)
 			}
 		}
-	}
-	for hostID, ifaces := range cfg.Interfaces {
-		if hostID == "" {
-			return apperr.New(400, "wireguard: interface host id is required")
+		if i.PrivateKeyFile != "" && (!filepath.IsAbs(i.PrivateKeyFile) || strings.ContainsAny(i.PrivateKeyFile, "\r\n")) {
+			return apperr.New(400, "%s: privateKeyFile must be an absolute path", prefix)
 		}
-		if !hostIDs[hostID] {
-			return apperr.New(400, "wireguard: unknown host id %q", hostID)
+		if err := validateHookLines(i.PostUp); err != nil {
+			return apperr.New(400, "%s: %v", prefix, err)
 		}
-		for iface, i := range ifaces {
-			prefix := fmt.Sprintf("wireguard interface %s/%s", hostID, iface)
-			if !wgIfaceRe.MatchString(iface) {
-				return apperr.New(400, "%s: invalid interface name", prefix)
+		if err := validateHookLines(i.PostDown); err != nil {
+			return apperr.New(400, "%s: %v", prefix, err)
+		}
+		for _, peer := range i.Peers {
+			if !wgPubKeyRe.MatchString(peer.PublicKey) {
+				return apperr.New(400, "%s: invalid peer publicKey", prefix)
 			}
-			if i.PublicKey != "" && !wgPubKeyRe.MatchString(i.PublicKey) {
-				return apperr.New(400, "%s: invalid publicKey", prefix)
+			if peer.HostID != "" && !hostIDs[peer.HostID] {
+				return apperr.New(400, "%s: unknown peer host id %q", prefix, peer.HostID)
 			}
-			if i.ListenPort < 0 || i.ListenPort > 65535 {
-				return apperr.New(400, "%s: listenPort must be 0-65535", prefix)
+			if peer.Interface != "" && !wgIfaceRe.MatchString(peer.Interface) {
+				return apperr.New(400, "%s: invalid peer interface", prefix)
 			}
-			for _, addr := range i.Addresses {
+			for _, addr := range peer.AllowedIPs {
 				if _, _, err := net.ParseCIDR(addr); err != nil {
-					return apperr.New(400, "%s: invalid address %q", prefix, addr)
+					return apperr.New(400, "%s: invalid allowedIPs entry %q", prefix, addr)
 				}
 			}
-			if i.PrivateKeyFile != "" && (!filepath.IsAbs(i.PrivateKeyFile) || strings.ContainsAny(i.PrivateKeyFile, "\r\n")) {
-				return apperr.New(400, "%s: privateKeyFile must be an absolute path", prefix)
+			if peer.Endpoint != "" {
+				host, port, err := net.SplitHostPort(peer.Endpoint)
+				if err != nil || host == "" {
+					return apperr.New(400, "%s: invalid peer endpoint %q", prefix, peer.Endpoint)
+				}
+				if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+					return apperr.New(400, "%s: invalid peer endpoint port", prefix)
+				}
 			}
-			if err := validateHookLines(i.PostUp); err != nil {
-				return apperr.New(400, "%s: %v", prefix, err)
-			}
-			if err := validateHookLines(i.PostDown); err != nil {
-				return apperr.New(400, "%s: %v", prefix, err)
-			}
-			for _, peer := range i.Peers {
-				if !wgPubKeyRe.MatchString(peer.PublicKey) {
-					return apperr.New(400, "%s: invalid peer publicKey", prefix)
-				}
-				if peer.HostID != "" && !hostIDs[peer.HostID] {
-					return apperr.New(400, "%s: unknown peer host id %q", prefix, peer.HostID)
-				}
-				if peer.Interface != "" && !wgIfaceRe.MatchString(peer.Interface) {
-					return apperr.New(400, "%s: invalid peer interface", prefix)
-				}
-				for _, addr := range peer.AllowedIPs {
-					if _, _, err := net.ParseCIDR(addr); err != nil {
-						return apperr.New(400, "%s: invalid allowedIPs entry %q", prefix, addr)
-					}
-				}
-				if peer.Endpoint != "" {
-					host, port, err := net.SplitHostPort(peer.Endpoint)
-					if err != nil || host == "" {
-						return apperr.New(400, "%s: invalid peer endpoint %q", prefix, peer.Endpoint)
-					}
-					if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
-						return apperr.New(400, "%s: invalid peer endpoint port", prefix)
-					}
-				}
-				if peer.PersistentKeepalive < 0 || peer.PersistentKeepalive > 65535 {
-					return apperr.New(400, "%s: persistentKeepalive must be 0-65535", prefix)
-				}
+			if peer.PersistentKeepalive < 0 || peer.PersistentKeepalive > 65535 {
+				return apperr.New(400, "%s: persistentKeepalive must be 0-65535", prefix)
 			}
 		}
 	}
 	return nil
 }
 
+// decodeWireGuardConfig parses the flat "<hostId>/<iface>" shape. Unknown or
+// legacy keys are rejected so an old {hooks, interfaces} document must be
+// converted before use.
+func decodeWireGuardConfig(raw json.RawMessage) (wireguardConfig, error) {
+	cfg := wireguardConfig{}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return cfg, nil
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &top); err != nil {
+		return nil, err
+	}
+	for key, entryRaw := range top {
+		if _, _, ok := splitWGConfigKey(key); !ok {
+			return nil, fmt.Errorf("invalid interface key %q (want \"<hostId>/<iface>\")", key)
+		}
+		var entry wgDesiredInterface
+		if err := decodeConfig(entryRaw, &entry); err != nil {
+			return nil, fmt.Errorf("%s: %w", key, err)
+		}
+		cfg[key] = entry
+	}
+	return cfg, nil
+}
+
 func parseWireGuardConfig(raw json.RawMessage) wireguardConfig {
-	cfg := wireguardConfig{
-		Hooks:      map[string]map[string]WGHooks{},
-		Interfaces: map[string]map[string]wgDesiredInterface{},
-	}
-	if len(raw) == 0 {
-		return cfg
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return wireguardConfig{Hooks: map[string]map[string]WGHooks{}, Interfaces: map[string]map[string]wgDesiredInterface{}}
-	}
-	if cfg.Hooks == nil {
-		cfg.Hooks = map[string]map[string]WGHooks{}
-	}
-	if cfg.Interfaces == nil {
-		cfg.Interfaces = map[string]map[string]wgDesiredInterface{}
+	cfg, err := decodeWireGuardConfig(raw)
+	if err != nil {
+		return wireguardConfig{}
 	}
 	return cfg
 }
@@ -508,26 +521,6 @@ func saveWireGuardConfig(st *store.Store, cfg wireguardConfig) error {
 	}
 	return st.UpdateModuleConfig("wireguard", func(json.RawMessage) (json.RawMessage, error) {
 		return raw, nil
-	})
-}
-
-func loadWGHooksConfig(st *store.Store) map[string]map[string]WGHooks {
-	return loadWireGuardConfig(st).Hooks
-}
-
-func saveWGHooksConfig(st *store.Store, hooks map[string]map[string]WGHooks) error {
-	ids := HostIDs(st)
-	return st.UpdateModuleConfig("wireguard", func(raw json.RawMessage) (json.RawMessage, error) {
-		cfg := parseWireGuardConfig(raw)
-		cfg.Hooks = hooks
-		out, err := json.Marshal(cfg)
-		if err != nil {
-			return nil, err
-		}
-		if err := validateWireGuardConfig(ids, out); err != nil {
-			return nil, err
-		}
-		return out, nil
 	})
 }
 
@@ -560,17 +553,11 @@ func saveWGHooks(ctx *Context, input map[string]any) (any, error) {
 	ids := HostIDs(ctx.Store)
 	if err := ctx.Store.UpdateModuleConfig("wireguard", func(raw json.RawMessage) (json.RawMessage, error) {
 		cfg := parseWireGuardConfig(raw)
-		if cfg.Hooks[hostID] == nil {
-			cfg.Hooks[hostID] = map[string]WGHooks{}
-		}
-		cfg.Hooks[hostID][iface] = hooks
-		if cfg.Interfaces[hostID] != nil {
-			if desired, ok := cfg.Interfaces[hostID][iface]; ok {
-				desired.PostUp = hooks.PostUp
-				desired.PostDown = hooks.PostDown
-				cfg.Interfaces[hostID][iface] = desired
-			}
-		}
+		key := wgConfigKey(hostID, iface)
+		desired := cfg[key]
+		desired.PostUp = hooks.PostUp
+		desired.PostDown = hooks.PostDown
+		cfg[key] = desired
 		out, err := json.Marshal(cfg)
 		if err != nil {
 			return nil, err
@@ -639,124 +626,39 @@ func validateHookLines(lines []string) error {
 // import. Interfaces for hosts that were not imported are dropped; peer links
 // to such hosts are cleared but the peer itself is kept.
 func remapWireGuardHostIDs(raw json.RawMessage, ids map[string]string) (json.RawMessage, error) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil {
-		return nil, err
-	}
-	if hooksRaw, ok := top["hooks"]; ok {
-		var hooks map[string]json.RawMessage
-		if err := json.Unmarshal(hooksRaw, &hooks); err != nil {
-			return nil, err
-		}
-		remapped := make(map[string]json.RawMessage, len(hooks))
-		for oldID, value := range hooks {
-			newID, ok := ids[oldID]
-			if !ok {
-				continue
-			}
-			if _, exists := remapped[newID]; !exists {
-				remapped[newID] = value
-			}
-		}
-		if len(remapped) == 0 {
-			delete(top, "hooks")
-		} else {
-			encoded, err := json.Marshal(remapped)
-			if err != nil {
-				return nil, err
-			}
-			top["hooks"] = encoded
-		}
-	}
-	if ifacesRaw, ok := top["interfaces"]; ok {
-		var ifaces map[string]json.RawMessage
-		if err := json.Unmarshal(ifacesRaw, &ifaces); err != nil {
-			return nil, err
-		}
-		remapped := make(map[string]json.RawMessage, len(ifaces))
-		for oldID, value := range ifaces {
-			newID, ok := ids[oldID]
-			if !ok {
-				continue
-			}
-			if _, exists := remapped[newID]; exists {
-				continue
-			}
-			var list map[string]json.RawMessage
-			if err := json.Unmarshal(value, &list); err != nil {
-				return nil, err
-			}
-			updated := make(map[string]json.RawMessage, len(list))
-			for name, ifaceRaw := range list {
-				remappedIface, err := remapWireGuardPeers(ifaceRaw, ids)
-				if err != nil {
-					return nil, err
-				}
-				updated[name] = remappedIface
-			}
-			encoded, err := json.Marshal(updated)
-			if err != nil {
-				return nil, err
-			}
-			remapped[newID] = encoded
-		}
-		if len(remapped) == 0 {
-			delete(top, "interfaces")
-		} else {
-			encoded, err := json.Marshal(remapped)
-			if err != nil {
-				return nil, err
-			}
-			top["interfaces"] = encoded
-		}
-	}
-	return json.Marshal(top)
-}
-
-// remapWireGuardPeers rewrites peer host references in one interface without
-// dropping fields this build does not know about.
-func remapWireGuardPeers(raw json.RawMessage, ids map[string]string) (json.RawMessage, error) {
-	var iface map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &iface); err != nil {
-		return nil, err
-	}
-	peersRaw, ok := iface["peers"]
-	if !ok {
-		return raw, nil
-	}
-	var peers []map[string]json.RawMessage
-	if err := json.Unmarshal(peersRaw, &peers); err != nil {
-		return nil, err
-	}
-	for i := range peers {
-		idRaw, ok := peers[i]["hostId"]
-		if !ok {
-			continue
-		}
-		var peerHost string
-		if err := json.Unmarshal(idRaw, &peerHost); err != nil {
-			return nil, err
-		}
-		if peerHost == "" {
-			continue
-		}
-		if mapped, ok := ids[peerHost]; ok {
-			encoded, err := json.Marshal(mapped)
-			if err != nil {
-				return nil, err
-			}
-			peers[i]["hostId"] = encoded
-		} else {
-			delete(peers[i], "hostId")
-			delete(peers[i], "interface")
-		}
-	}
-	encoded, err := json.Marshal(peers)
+	cfg, err := decodeWireGuardConfig(raw)
 	if err != nil {
 		return nil, err
 	}
-	iface["peers"] = encoded
-	return json.Marshal(iface)
+	out := make(map[string]wgDesiredInterface, len(cfg))
+	for key, entry := range cfg {
+		hostID, iface, ok := splitWGConfigKey(key)
+		if !ok {
+			continue
+		}
+		newID, ok := ids[hostID]
+		if !ok {
+			continue
+		}
+		for i := range entry.Peers {
+			peerHost := entry.Peers[i].HostID
+			if peerHost == "" {
+				continue
+			}
+			if mapped, ok := ids[peerHost]; ok {
+				entry.Peers[i].HostID = mapped
+			} else {
+				entry.Peers[i].HostID = ""
+				entry.Peers[i].Interface = ""
+			}
+		}
+		newKey := wgConfigKey(newID, iface)
+		if _, exists := out[newKey]; exists {
+			continue
+		}
+		out[newKey] = entry
+	}
+	return json.Marshal(out)
 }
 
 // wgHooksScriptAt rewrites only PostUp/PostDown lines in the interface config.

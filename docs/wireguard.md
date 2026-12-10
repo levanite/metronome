@@ -60,29 +60,35 @@ the new config and key are removed.
 
 ## Desired state
 
-Provisioning and adoption write interfaces into the definitive config under
-`wireguard.interfaces.<hostId>.<iface>`:
+Provisioning and adoption write interfaces into the definitive config keyed by
+`"<hostId>/<iface>"`:
 
 ```json
 {
-  "addresses": ["10.10.0.1/24"],
-  "listenPort": 51820,
-  "privateKeyFile": "/etc/wireguard/wg0.key",
-  "preservePrivateKey": false,
-  "postUp": ["nft -f /etc/nftables.d/90-homelab-wg0.nft"],
-  "postDown": ["nft delete table inet homelab_wg0 2>/dev/null || true"],
-  "peers": [
-    {
-      "hostId": "<peerHostId>",
-      "interface": "wg0",
-      "publicKey": "<peerPublicKey=>",
-      "allowedIPs": ["10.10.0.2/32"],
-      "endpoint": "192.168.1.20:51820",
-      "persistentKeepalive": 25
-    }
-  ]
+  "<hostId>/wg0": {
+    "addresses": ["10.10.0.1/24"],
+    "listenPort": 51820,
+    "privateKeyFile": "/etc/wireguard/wg0.key",
+    "preservePrivateKey": false,
+    "postUp": ["nft -f /etc/nftables.d/90-homelab-wg0.nft"],
+    "postDown": ["nft delete table inet homelab_wg0 2>/dev/null || true"],
+    "peers": [
+      {
+        "hostId": "<peerHostId>",
+        "interface": "wg0",
+        "publicKey": "<peerPublicKey=>",
+        "allowedIPs": ["10.10.0.2/32"],
+        "endpoint": "192.168.1.20:51820",
+        "persistentKeepalive": 25
+      }
+    ]
+  }
 }
 ```
+
+Hooks live in the same interface entry. There is no separate `hooks` map and no
+`interfaces` wrapper. Only this flat shape is accepted; a pre-flat document must
+be converted (a one-off conversion was run for the existing deployment).
 
 Private key material is never stored. `privateKeyFile` is a path only.
 `preservePrivateKey` means the key is inline or otherwise unmanaged; a renderer
@@ -111,9 +117,10 @@ created.
 
 ## Hooks
 
-Hooks are shown per interface and edited inline. Saving stores them in the config
-and rewrites only those lines on the host, with a backup and mode 600. It does
-not restart the interface, so tunnels keep running; hooks apply on the next up.
+Hooks are shown per interface and edited inline. Saving stores them in that
+interface's entry and rewrites only those lines on the host, with a backup and
+mode 600. It does not restart the interface, so tunnels keep running; hooks
+apply on the next up.
 
 A `wg set … private-key <file>` line is shown separately as the private key
 source and is preserved. Discovery only `stat`s that file and reports its

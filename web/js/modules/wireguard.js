@@ -134,63 +134,66 @@ function wgGraph(topo, effective) {
 
 function wgDrift(data) {
   const cfg = state.configDoc && state.configDoc.config && state.configDoc.config.wireguard;
-  const desired = (cfg && cfg.interfaces) || {};
-  if (!desired || typeof desired !== "object" || !Object.keys(desired).length) return "";
+  const desired = cfg && typeof cfg === "object" ? cfg : {};
+  const keys = Object.keys(desired).filter((k) => k !== "hooks" && k !== "interfaces" && k.includes("/"));
+  if (!keys.length) return "";
 
   const byHost = new Map(asArray(data.hosts).map((h) => [h.hostId, h]));
   const rows = [];
-  for (const [hostId, ifaces] of Object.entries(desired)) {
+  for (const key of keys) {
+    const slash = key.lastIndexOf("/");
+    const hostId = key.slice(0, slash);
+    const name = key.slice(slash + 1);
+    const want = desired[key] || {};
     const host = byHost.get(hostId);
-    for (const [name, want] of Object.entries(ifaces || {})) {
-      const label = `${host ? host.hostName : hostId} / ${name}`;
-      if (!host) {
-        rows.push(wgDriftRow(label, "host is no longer registered", false, null, null));
-        continue;
-      }
-      if (!host.ok) {
-        rows.push(wgDriftRow(label, host.error || "host unreachable", false, null, null));
-        continue;
-      }
-      const actual = (host.interfaces || []).find((i) => i.name === name);
-      if (!actual) {
-        rows.push(wgDriftRow(label, "interface is missing on the host", false, null, null));
-        continue;
-      }
-      const details = [];
-      let canAdd = false;
-      let needsConfig = false;
-      if (!sameSet(want.addresses || [], actual.addresses || [])) {
-        details.push("addresses differ");
-        needsConfig = true;
-      }
-      if ((want.listenPort || 0) !== (actual.listenPort || 0)) {
-        details.push("listen port differs");
-        needsConfig = true;
-      }
-      const wantPeers = new Map(asArray(want.peers).map((p) => [p.publicKey, p]));
-      const actualPeers = new Map(asArray(actual.peers).map((p) => [p.publicKey, p]));
-      const missing = [...wantPeers.keys()].filter((k) => !actualPeers.has(k));
-      const extra = [...actualPeers.keys()].filter((k) => !wantPeers.has(k));
-      const cidrDiffs = [...wantPeers.keys()].filter((k) => {
-        if (!actualPeers.has(k)) return false;
-        const a = splitCidrs(actualPeers.get(k).allowedIPs || "");
-        return !sameSet(wantPeers.get(k).allowedIPs || [], a);
-      });
-      if (missing.length) {
-        details.push(`${missing.length} peer(s) missing on host`);
-        canAdd = true;
-      }
-      if (extra.length) {
-        details.push(`${extra.length} extra peer(s) on host`);
-        needsConfig = true;
-      }
-      if (cidrDiffs.length) {
-        details.push(`${cidrDiffs.length} peer allowedIPs differ`);
-        needsConfig = true;
-      }
-      if (details.length) {
-        rows.push(wgDriftRow(label, details.join(" · "), canAdd, hostId, name, needsConfig));
-      }
+    const label = `${host ? host.hostName : hostId} / ${name}`;
+    if (!host) {
+      rows.push(wgDriftRow(label, "host is no longer registered", false, null, null));
+      continue;
+    }
+    if (!host.ok) {
+      rows.push(wgDriftRow(label, host.error || "host unreachable", false, null, null));
+      continue;
+    }
+    const actual = (host.interfaces || []).find((i) => i.name === name);
+    if (!actual) {
+      rows.push(wgDriftRow(label, "interface is missing on the host", false, null, null));
+      continue;
+    }
+    const details = [];
+    let canAdd = false;
+    let needsConfig = false;
+    if (!sameSet(want.addresses || [], actual.addresses || [])) {
+      details.push("addresses differ");
+      needsConfig = true;
+    }
+    if ((want.listenPort || 0) !== (actual.listenPort || 0)) {
+      details.push("listen port differs");
+      needsConfig = true;
+    }
+    const wantPeers = new Map(asArray(want.peers).map((p) => [p.publicKey, p]));
+    const actualPeers = new Map(asArray(actual.peers).map((p) => [p.publicKey, p]));
+    const missing = [...wantPeers.keys()].filter((k) => !actualPeers.has(k));
+    const extra = [...actualPeers.keys()].filter((k) => !wantPeers.has(k));
+    const cidrDiffs = [...wantPeers.keys()].filter((k) => {
+      if (!actualPeers.has(k)) return false;
+      const a = splitCidrs(actualPeers.get(k).allowedIPs || "");
+      return !sameSet(wantPeers.get(k).allowedIPs || [], a);
+    });
+    if (missing.length) {
+      details.push(`${missing.length} peer(s) missing on host`);
+      canAdd = true;
+    }
+    if (extra.length) {
+      details.push(`${extra.length} extra peer(s) on host`);
+      needsConfig = true;
+    }
+    if (cidrDiffs.length) {
+      details.push(`${cidrDiffs.length} peer allowedIPs differ`);
+      needsConfig = true;
+    }
+    if (details.length) {
+      rows.push(wgDriftRow(label, details.join(" · "), canAdd, hostId, name, needsConfig));
     }
   }
 

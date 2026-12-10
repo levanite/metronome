@@ -119,7 +119,7 @@ func TestExportImportMovesSecretsAndConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st1.SetModuleConfig(map[string]json.RawMessage{
-		"wireguard": json.RawMessage(`{"hooks":{"` + host.ID + `":{"wg0":{"postUp":["nft -f x"]}}}}`),
+		"wireguard": json.RawMessage(`{"` + host.ID + `/wg0":{"postUp":["nft -f x"]}}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestImportRemapsHostIDsInModuleConfig(t *testing.T) {
 	pub := strings.Repeat("A", 43) + "="
 	cfg := st1.ModuleConfig()
 	cfg["kernel"] = json.RawMessage(`{"hosts":{"` + hostA.ID + `":{"vm.swappiness":"10"},"missing":{"vm.swappiness":"1"}}}`)
-	cfg["wireguard"] = json.RawMessage(`{"hooks":{"` + hostA.ID + `":{"wg0":{"postUp":["nft -f x"]}}},"interfaces":{"` + hostA.ID + `":{"wg0":{"addresses":["10.10.0.1/24"],"peers":[{"hostId":"` + hostB.ID + `","publicKey":"` + pub + `","allowedIPs":["10.10.0.2/32"]},{"hostId":"missing","publicKey":"` + pub + `","allowedIPs":["10.10.0.3/32"]}]}}}}`)
+	cfg["wireguard"] = json.RawMessage(`{"` + hostA.ID + `/wg0":{"addresses":["10.10.0.1/24"],"postUp":["nft -f x"],"peers":[{"hostId":"` + hostB.ID + `","publicKey":"` + pub + `","allowedIPs":["10.10.0.2/32"]},{"hostId":"missing","publicKey":"` + pub + `","allowedIPs":["10.0.0.3/32"]}]}}`)
 	if err := st1.SetModuleConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -443,31 +443,30 @@ func TestImportRemapsHostIDsInModuleConfig(t *testing.T) {
 		t.Fatalf("kernel config kept an entry for a host that was not imported")
 	}
 
-	var wg struct {
-		Hooks      map[string]map[string]json.RawMessage `json:"hooks"`
-		Interfaces map[string]map[string]struct {
-			Peers []struct {
-				HostID string `json:"hostId"`
-			} `json:"peers"`
-		} `json:"interfaces"`
-	}
+	wg := map[string]struct {
+		Peers []struct {
+			HostID    string `json:"hostId"`
+			Interface string `json:"interface"`
+		} `json:"peers"`
+	}{}
 	if err := json.Unmarshal(cfg2["wireguard"], &wg); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := wg.Hooks[existingA.ID]; !ok {
-		t.Fatalf("wireguard hooks not remapped: %v", wg.Hooks)
+	entry, ok := wg[existingA.ID+"/wg0"]
+	if !ok {
+		t.Fatalf("wireguard interfaces not remapped: %v", wg)
 	}
-	if _, ok := wg.Interfaces[existingA.ID]; !ok {
-		t.Fatalf("wireguard interfaces not remapped: %v", wg.Interfaces)
-	}
-	peers := wg.Interfaces[existingA.ID]["wg0"].Peers
+	peers := entry.Peers
 	if len(peers) != 2 {
 		t.Fatalf("peers = %+v", peers)
 	}
 	if peers[0].HostID != newB.ID {
 		t.Fatalf("peer host id = %q, want %q", peers[0].HostID, newB.ID)
 	}
-	if peers[1].HostID != "" {
-		t.Fatalf("peer link to a skipped host should be cleared, got %q", peers[1].HostID)
+	if peers[1].HostID != "" || peers[1].Interface != "" {
+		t.Fatalf("peer link to a skipped host should be cleared: %+v", peers[1])
+	}
+	if strings.Contains(string(cfg2["wireguard"]), `"hooks"`) {
+		t.Fatalf("import kept the legacy hooks map: %s", cfg2["wireguard"])
 	}
 }

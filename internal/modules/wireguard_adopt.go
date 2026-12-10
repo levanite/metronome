@@ -66,9 +66,10 @@ func adoptWGPreview(ctx *Context, input map[string]any) (any, error) {
 	for _, n := range nodes {
 		mode, path, warning := wgInterfaceKeyMode(n.Interface)
 		peers := desiredPeersFor(n.Interface, byKey)
-		existing, exists := cfg.Interfaces[n.Host.ID][n.Interface.Name]
+		existing, exists := cfg[wgConfigKey(n.Host.ID, n.Interface.Name)]
+		hasState := exists && wgHasDesiredState(existing)
 		newPeers, conflicts := countNewPeers(existing, peers)
-		if exists {
+		if hasState {
 			preview.Merge++
 		} else {
 			preview.Create++
@@ -83,7 +84,7 @@ func adoptWGPreview(ctx *Context, input map[string]any) (any, error) {
 			Addresses:  n.Interface.Addresses,
 			ListenPort: n.Interface.ListenPort,
 			PublicKey:  n.Interface.PublicKey,
-			Exists:     exists,
+			Exists:     hasState,
 			Peers:      len(n.Interface.Peers),
 			NewPeers:   newPeers,
 			Conflicts:  conflicts,
@@ -150,10 +151,11 @@ func adoptWG(ctx *Context, input map[string]any) (any, error) {
 	byKey := interfaceKeyMap(nodes)
 	for i, st := range states {
 		peers := desiredPeersFor(st.Interface, byKey)
-		existing, exists := cfg.Interfaces[st.Host.ID][st.Interface.Name]
-		if exists {
+		key := wgConfigKey(st.Host.ID, st.Interface.Name)
+		existing, exists := cfg[key]
+		if exists && wgHasDesiredState(existing) {
 			added, conflicts := mergeDesiredPeers(&existing, peers)
-			cfg.Interfaces[st.Host.ID][st.Interface.Name] = existing
+			cfg[key] = existing
 			preview.Merge++
 			preview.Members[i].Exists = true
 			preview.Members[i].Peers = len(existing.Peers)
@@ -170,25 +172,15 @@ func adoptWG(ctx *Context, input map[string]any) (any, error) {
 				PostDown:           st.Interface.PostDown,
 				Peers:              peers,
 			}
-			if hooks, ok := cfg.Hooks[st.Host.ID][st.Interface.Name]; ok {
-				desired.PostUp = hooks.PostUp
-				desired.PostDown = hooks.PostDown
+			if exists {
+				// Keep hooks saved for a discovered-only interface.
+				desired.PostUp = existing.PostUp
+				desired.PostDown = existing.PostDown
 			}
-			if cfg.Interfaces[st.Host.ID] == nil {
-				cfg.Interfaces[st.Host.ID] = map[string]wgDesiredInterface{}
-			}
-			cfg.Interfaces[st.Host.ID][st.Interface.Name] = desired
+			cfg[key] = desired
 			preview.Create++
 			preview.Members[i].Peers = len(peers)
 			preview.Members[i].NewPeers = len(peers)
-		}
-		if cfg.Hooks[st.Host.ID] == nil {
-			cfg.Hooks[st.Host.ID] = map[string]WGHooks{}
-		}
-		current := cfg.Interfaces[st.Host.ID][st.Interface.Name]
-		cfg.Hooks[st.Host.ID][st.Interface.Name] = WGHooks{
-			PostUp:   current.PostUp,
-			PostDown: current.PostDown,
 		}
 		if st.mode == "file" && st.path != "" {
 			preview.Members[i].KeyFile = st.path

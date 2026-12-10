@@ -298,7 +298,7 @@ func TestParseKeyFileStats(t *testing.T) {
 	}
 }
 
-func TestWGHooksConfigPersistence(t *testing.T) {
+func TestWGConfigPersistence(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -310,18 +310,27 @@ func TestWGHooksConfigPersistence(t *testing.T) {
 	}
 	seedHost(t, st, "h1")
 
-	hooks := map[string]map[string]WGHooks{
-		"h1": {"wg0": {PostUp: []string{"a"}, PostDown: []string{"b"}}},
-	}
-	if err := saveWGHooksConfig(st, hooks); err != nil {
+	if err := saveWireGuardConfig(st, wireguardConfig{
+		"h1/wg0": {PostUp: []string{"a"}, PostDown: []string{"b"}},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	got := loadWGHooksConfig(st)
-	if got["h1"]["wg0"].PostUp[0] != "a" || got["h1"]["wg0"].PostDown[0] != "b" {
+	got := loadWireGuardConfig(st)["h1/wg0"]
+	if len(got.PostUp) != 1 || got.PostUp[0] != "a" || len(got.PostDown) != 1 || got.PostDown[0] != "b" {
 		t.Fatalf("hooks = %+v", got)
 	}
 	if string(st.ModuleConfig()["other"]) != `{"keep":true}` {
 		t.Fatalf("unrelated module config was clobbered")
+	}
+}
+
+func TestLegacyWireGuardConfigRejected(t *testing.T) {
+	raw := json.RawMessage(`{
+		"hooks":{"h1":{"wg0":{"postUp":["nft -f x"]}}},
+		"interfaces":{"h1":{"wg0":{"addresses":["10.0.0.1/24"]}}}
+	}`)
+	if _, err := decodeWireGuardConfig(raw); err == nil {
+		t.Fatal("legacy shape must be rejected")
 	}
 }
 
