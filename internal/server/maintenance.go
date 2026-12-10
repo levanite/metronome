@@ -127,7 +127,7 @@ func maintenanceAllowed(r *http.Request) bool {
 		return true
 	}
 	switch r.URL.Path {
-	case "/api/config":
+	case "/api/config", "/api/config/files":
 		return r.Method == http.MethodPut
 	case "/api/maintenance":
 		return true

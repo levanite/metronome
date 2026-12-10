@@ -20,13 +20,18 @@ covers conventions and work that is **planned but not built**.
 - The UI is plain ES modules with no bundler. CSP blocks inline styles, so
   dynamic styles use `data-*` attributes and `paintDynamic()`. Routing is
   hash-based.
-- The definitive config editor reads and writes `state.json` verbatim. It is
-  read-only until maintenance mode is on; maintenance pauses probes, collectors,
-  and module runs, and blocks other mutations at the server, not just the UI.
-- State lives in `state.json` (declarative config), `vault.json` (encrypted
-  secrets), and `runtime.json` (probe results), plus a JSONL audit log. Writes
-  are atomic; state and vault are written through a journal. Keep the `store`
-  interface as the seam for a future database.
+- The definitive config editor reads and writes the split declarative files
+  (`hosts.json`, `keys.json`, `modules/*.json`) through `/api/config/files`.
+  `state.json` is a controller-managed manifest (`schemaVersion`, `revision`).
+  Everything is recomposed into one document for validation and written
+  atomically. The editor is read-only until maintenance mode is on; maintenance
+  pauses probes, collectors, and module runs, and blocks other mutations at the
+  server, not just the UI.
+- State lives in `state.json` (manifest), `hosts.json`, `keys.json`,
+  `modules/<name>.json`, `vault.json` (encrypted secrets), and `runtime.json`
+  (probe results), plus a JSONL audit log. Writes are atomic; every declarative
+  file and the vault are written through one journal. Keep the `store` interface
+  as the seam for a future database.
 - Put shipped behavior in `docs/`. Pending work belongs here.
 
 ### WireGuard provisioning

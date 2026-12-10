@@ -64,18 +64,12 @@ function settingsModules() {
 }
 
 function settingsConfig() {
-  const doc = state.configDoc;
-  let text = "{}";
-  let broken = null;
-  try {
-    text = doc ? JSON.stringify(doc, null, 2) : "{}";
-  } catch (err) {
-    broken = err && err.message ? err.message : String(err);
-    text = `// Cannot display this document: ${broken}`;
-  }
+  const files = asArray(state.configFiles);
+  const currentPath = state.configFile || (files.length ? files[0].path : null);
+  const current = files.find((f) => f.path === currentPath);
   const active = state.maintenance;
-  const canSave = active && !broken;
-  const revision = doc && typeof doc.revision === "number" ? doc.revision : "-";
+  const canSave = active && Boolean(current);
+  const revision = state.configRevision;
   const actions = canSave
     ? `<button class="btn primary" type="submit">Save config</button>
        <button class="btn ghost" type="button" data-action="maintenance-leave">Leave maintenance</button>`
@@ -84,9 +78,14 @@ function settingsConfig() {
          <button class="btn ghost" type="button" data-action="maintenance-leave">Leave maintenance</button>`
       : `<button class="btn primary" type="button" data-action="maintenance-enter">Enter maintenance</button>`;
 
-  return section("Definitive config", `${broken ? `<div class="warnbox">This config is too deeply nested to render: ${esc(broken)}</div>` : ""}<p class="hint">This is <span class="mono">state.json</span> verbatim: hosts, public key metadata, and per-module config. Secrets live in <span class="mono">vault.json</span> and runtime state in <span class="mono">runtime.json</span>; neither is editable here. The editor is read-only until maintenance mode is on. <span class="mono">schemaVersion</span> and <span class="mono">revision</span> are managed by the controller. Revision: <span class="mono">${esc(String(revision))}</span>.</p>
+  const tabs = files.map((f) => `<button type="button" class="subtab ${f.path === currentPath ? "active" : ""}" data-action="config-file" data-path="${esc(f.path)}">${esc(f.path)}</button>`).join("");
+  const list = files.length ? `<div class="subtabs config-files">${tabs}</div>` : `<p class="empty">No config files.</p>`;
+  const text = current ? current.content : "[]";
+
+  return section("Definitive config", `<p class="hint">The config is split into editable files: <span class="mono">hosts.json</span>, <span class="mono">keys.json</span>, and one file per module under <span class="mono">modules/</span>. <span class="mono">state.json</span> holds only <span class="mono">schemaVersion</span> and <span class="mono">revision</span> and is managed by the controller. Secrets live in <span class="mono">vault.json</span> and runtime state in <span class="mono">runtime.json</span>; neither is editable here. The editor is read-only until maintenance mode is on. Revision: <span class="mono">${esc(String(revision))}</span>.</p>
+    ${list}
     <form id="config-form">
-      <textarea class="config-editor" name="config" spellcheck="false" ${canSave ? "" : "readonly"} aria-label="Definitive config JSON">${esc(text)}</textarea>
+      <textarea id="config-editor" class="config-editor" name="content" spellcheck="false" data-path="${esc(currentPath || "")}" ${canSave ? "" : "readonly"} aria-label="Config file JSON">${esc(text)}</textarea>
       <div class="form-actions action-row">${actions}</div>
     </form>`);
 }

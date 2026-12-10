@@ -2,7 +2,7 @@ import { state, toggleModule, modUi } from "./state.js";
 import { el, toast } from "./dom.js";
 import { copyText, esc, short } from "./util.js";
 import { api, apiBlob, apiForm } from "./api.js";
-import { loadAll, handleError, runModuleAction } from "./actions.js";
+import { loadAll, handleError, runModuleAction, applyConfigFiles } from "./actions.js";
 import { renderPage } from "./render.js";
 import { setBase, setMode } from "./theme.js";
 import { confirmModal } from "./modal.js";
@@ -286,6 +286,9 @@ document.addEventListener("click", async (event) => {
     } else if (action === "settings-tab") {
       state.settingsTab = button.dataset.tab;
       renderPage();
+    } else if (action === "config-file") {
+      state.configFile = button.dataset.path;
+      renderPage();
     } else if (action === "open-config") {
       state.settingsTab = "config";
       location.hash = "#/settings";
@@ -475,20 +478,21 @@ document.addEventListener("submit", async (event) => {
 	      toast("Enter maintenance mode to edit the config", "error");
 	      return;
 	    }
-	    const raw = new FormData(form).get("config");
-	    let parsed;
-	    try {
-	      parsed = JSON.parse(raw);
-	    } catch (e) {
-	      toast(`Invalid JSON: ${e.message}`, "error");
-	      return;
-	    }
-	    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-	      toast("Config must be a JSON object", "error");
-	      return;
+	    const files = state.configFiles.map((f) => ({ path: f.path, content: f.content }));
+	    for (const f of files) {
+	      try {
+	        JSON.parse(f.content);
+	      } catch (e) {
+	        toast(`Invalid JSON in ${f.path}: ${e.message}`, "error");
+	        return;
+	      }
 	    }
 	    try {
-	      state.configDoc = await api("/api/config", { method: "PUT", body: parsed });
+	      const res = await api("/api/config/files", {
+	        method: "PUT",
+	        body: { revision: state.configRevision, files },
+	      });
+	      applyConfigFiles(res);
 	      toast("Config saved");
 	      await loadAll();
 	    } catch (err) {
@@ -702,6 +706,10 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("input", (event) => {
+  if (event.target.id === "config-editor") {
+    const file = state.configFiles.find((f) => f.path === event.target.dataset.path);
+    if (file) file.content = event.target.value;
+  }
   if (event.target.closest("#wg-provision-form")) {
     const p = modUi("wireguard").provision;
     const name = event.target.name;

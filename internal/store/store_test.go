@@ -44,15 +44,27 @@ func TestPersistAcrossReopen(t *testing.T) {
 	if _, err := st.RecordStatus(h.ID, "up", 12, "ok"); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.SetModuleConfig(map[string]json.RawMessage{"wireguard": []byte(`{"x":1}`)}); err != nil {
+		t.Fatal(err)
+	}
 
 	stateJSON := readFile(t, path)
-	if !strings.Contains(stateJSON, `"schemaVersion": 2`) {
+	if !strings.Contains(stateJSON, fmt.Sprintf(`"schemaVersion": %d`, store.StateVersion)) {
 		t.Fatalf("state missing schemaVersion:\n%s", stateJSON)
 	}
-	for _, unwanted := range []string{"privateKeyEnc", "credentials", `"status"`, `"salt"`} {
+	for _, unwanted := range []string{"privateKeyEnc", "credentials", `"status"`, `"salt"`, `"hosts"`} {
 		if strings.Contains(stateJSON, unwanted) {
 			t.Fatalf("state.json contains %q:\n%s", unwanted, stateJSON)
 		}
+	}
+	if hostsJSON := readFile(t, filepath.Join(dir, "hosts.json")); !strings.Contains(hostsJSON, `"name": "a"`) {
+		t.Fatalf("hosts.json missing host:\n%s", hostsJSON)
+	}
+	if keysJSON := readFile(t, filepath.Join(dir, "keys.json")); !strings.Contains(keysJSON, `"name": "k1"`) || strings.Contains(keysJSON, "privateKeyEnc") {
+		t.Fatalf("keys.json wrong contents:\n%s", keysJSON)
+	}
+	if modJSON := readFile(t, filepath.Join(dir, "modules", "wireguard.json")); !strings.Contains(modJSON, `"x": 1`) {
+		t.Fatalf("modules/wireguard.json missing config:\n%s", modJSON)
 	}
 	vaultJSON := readFile(t, filepath.Join(dir, "vault.json"))
 	for _, want := range []string{"00112233445566778899aabbccddeeff", "v1:key", "v1:ssh"} {
@@ -91,6 +103,9 @@ func TestPersistAcrossReopen(t *testing.T) {
 	if !ok || rec.PrivateKeyEnc != "v1:key" {
 		t.Fatalf("key ciphertext not restored: %+v", rec)
 	}
+	if cfg := reopened.ModuleConfig(); string(cfg["wireguard"]) == "" {
+		t.Fatalf("module config not restored: %+v", cfg)
+	}
 	if _, err := reopened.CreateHost(store.Host{Name: "A", Address: "x", Username: "y"}); err == nil {
 		t.Fatal("expected duplicate-name conflict")
 	}
@@ -103,6 +118,202 @@ func TestOpenRejectsLegacyState(t *testing.T) {
 	}
 	if _, err := store.Open(path); err == nil || !strings.Contains(err.Error(), "schemaVersion") {
 		t.Fatalf("legacy state error = %v", err)
+	}
+}
+
+func TestOpenMigratesMonolithicState(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	old := `{
+	  "schemaVersion": 2,
+	  "revision": 7,
+	  "hosts": [{"id":"h1","name":"a","address":"1.2.3.4","port":22,"username":"root","authMethod":"key","tags":[],"createdAt":"t","updatedAt":"t"}],
+	  "keys": [{"id":"k1","name":"k","type":"ed25519","publicKey":"pub","createdAt":"t"}],
+	  "config": {"wireguard": {"x": 1}}
+	}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "vault.json"), []byte(`{"version":1,"keys":{"k1":"v1:key"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, ok := st.GetHost("h1"); !ok {
+		t.Fatal("host not migrated")
+	}
+	if cfg := st.ModuleConfig(); string(cfg["wireguard"]) == "" {
+		t.Fatal("module config not migrated")
+	}
+	if body := readFile(t, filepath.Join(dir, "hosts.json")); !strings.Contains(body, "h1") {
+		t.Fatalf("hosts.json not written:\n%s", body)
+	}
+	if body := readFile(t, filepath.Join(dir, "modules", "wireguard.json")); !strings.Contains(body, `"x": 1`) {
+		t.Fatalf("module file not written:\n%s", body)
+	}
+	var manifest struct {
+		SchemaVersion int `json:"schemaVersion"`
+		Revision      int `json:"revision"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, path)), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest.SchemaVersion != store.StateVersion || manifest.Revision != 7 {
+		t.Fatalf("manifest = %+v", manifest)
+	}
+}
+
+func TestRecoverSplitJournal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	txn := map[string]any{"files": map[string]json.RawMessage{
+		"state.json": json.RawMessage(`{"schemaVersion":3,"revision":4}`),
+		"hosts.json": json.RawMessage(`[{"id":"h1","name":"a","address":"1.2.3.4","port":22,"username":"root","authMethod":"key","tags":[],"createdAt":"t","updatedAt":"t"}]`),
+		"keys.json":  json.RawMessage(`[]`),
+	}}
+	raw, err := json.Marshal(txn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.txn.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, ok := st.GetHost("h1"); !ok {
+		t.Fatal("journaled state was not replayed")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "state.txn.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("journal not removed: %v", err)
+	}
+}
+
+func TestRecoverLegacyV2Journal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	txn := map[string]any{
+		"state": json.RawMessage(`{"schemaVersion":2,"revision":2,"hosts":[{"id":"h1","name":"a","address":"1.2.3.4","port":22,"username":"root","authMethod":"key","tags":[],"createdAt":"t","updatedAt":"t"}],"keys":[],"config":{}}`),
+		"vault": json.RawMessage(`{"version":1}`),
+	}
+	raw, err := json.Marshal(txn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.txn.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, ok := st.GetHost("h1"); !ok {
+		t.Fatal("legacy journal was not replayed and migrated")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hosts.json")); err != nil {
+		t.Fatalf("migration did not write hosts.json: %v", err)
+	}
+}
+
+func TestModuleFileRemovedWhenConfigDropped(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetModuleConfig(map[string]json.RawMessage{"wireguard": []byte(`{"x":1}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "modules", "wireguard.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetModuleConfig(map[string]json.RawMessage{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "modules", "wireguard.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("module file not removed: %v", err)
+	}
+}
+
+func TestModuleSaveLeavesOtherFilesAlone(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.CreateHost(store.Host{Name: "a", Address: "1.2.3.4", Username: "root"}); err != nil {
+		t.Fatal(err)
+	}
+
+	hostsPath := filepath.Join(dir, "hosts.json")
+	keysPath := filepath.Join(dir, "keys.json")
+	hostsBefore, err := os.Stat(hostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keysBefore, err := os.Stat(keysPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.SetModuleConfig(map[string]json.RawMessage{"wireguard": []byte(`{"x":1}`)}); err != nil {
+		t.Fatal(err)
+	}
+
+	hostsAfter, err := os.Stat(hostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keysAfter, err := os.Stat(keysPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(hostsBefore, hostsAfter) {
+		t.Fatal("module save rewrote hosts.json")
+	}
+	if !os.SameFile(keysBefore, keysAfter) {
+		t.Fatal("module save rewrote keys.json")
+	}
+
+	wirePath := filepath.Join(dir, "modules", "wireguard.json")
+	wireBefore, err := os.Stat(wirePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetModuleConfig(map[string]json.RawMessage{"wireguard": []byte(`{"x":2}`)}); err != nil {
+		t.Fatal(err)
+	}
+	wireAfter, err := os.Stat(wirePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(wireBefore, wireAfter) {
+		t.Fatal("module file was not rewritten when its config changed")
+	}
+	if hostsFinal, err := os.Stat(hostsPath); err != nil || !os.SameFile(hostsBefore, hostsFinal) {
+		t.Fatalf("second module save rewrote hosts.json: %v", err)
+	}
+}
+
+func TestConfigRejectsUnsafeModuleName(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetModuleConfig(map[string]json.RawMessage{"../evil": []byte(`{}`)}); err == nil {
+		t.Fatal("expected unsafe module name to be rejected")
 	}
 }
 

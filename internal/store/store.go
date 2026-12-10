@@ -9,7 +9,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -17,10 +21,33 @@ import (
 )
 
 const (
-	StateVersion   = 2
+	StateVersion   = 3
 	VaultVersion   = 1
 	RuntimeVersion = 1
 )
+
+// Declarative config is split across files so each concern can be edited on its
+// own; state.json is the manifest and controller-managed revision. Vault and
+// runtime stay separate because they are not hand-edited.
+const (
+	stateFile   = "state.json"
+	hostsFile   = "hosts.json"
+	keysFile    = "keys.json"
+	modulesDir  = "modules"
+	vaultFile   = "vault.json"
+	runtimeFile = "runtime.json"
+	auditFile   = "audit.log"
+	txnFileName = "state.txn.json"
+	lockFile    = "state.lock"
+)
+
+var moduleNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+// ValidModuleName reports whether name is a safe module identifier and file
+// name under modules/.
+func ValidModuleName(name string) bool {
+	return moduleNameRe.MatchString(name)
+}
 
 // Audit files rotate at 10 MiB. ListAudit reads the tail of both files, which
 // is enough for the UI's capped page without parsing the whole history.
@@ -158,6 +185,12 @@ type diskState struct {
 	Config        map[string]json.RawMessage `json:"config"`
 }
 
+// manifestState is what state.json stores: only controller-managed fields.
+type manifestState struct {
+	SchemaVersion int `json:"schemaVersion"`
+	Revision      int `json:"revision"`
+}
+
 type vaultState struct {
 	Version     int                        `json:"version"`
 	Salt        string                     `json:"salt,omitempty"`
@@ -171,19 +204,27 @@ type runtimeState struct {
 	Hosts   map[string]HostRuntime `json:"hosts,omitempty"`
 }
 
-// txnFile makes the state.json + vault.json pair recoverable across a crash.
+// txnFile makes a multi-file commit recoverable across a crash. Files are keyed
+// by slash-separated paths relative to the data directory; Remove lists module
+// files dropped by the new state. The legacy State/Vault pair is still replayed
+// so an upgrade cannot strand a half-applied v2 journal.
 type txnFile struct {
-	State json.RawMessage `json:"state"`
-	Vault json.RawMessage `json:"vault"`
+	Files  map[string]json.RawMessage `json:"files,omitempty"`
+	Remove []string                   `json:"remove,omitempty"`
+	State  json.RawMessage            `json:"state,omitempty"`
+	Vault  json.RawMessage            `json:"vault,omitempty"`
 }
 
-// Store is a small, dependency-free JSON-backed store. state.json is the
-// declarative config, vault.json holds encrypted secrets, and runtime.json holds
-// probe results. Writes are serialized; state+vault are written through a
-// journal so they cannot drift apart.
+// Store is a small, dependency-free JSON-backed store. Declarative config is
+// split across state.json (manifest), hosts.json, keys.json, and modules/;
+// vault.json holds encrypted secrets and runtime.json holds probe results.
+// Writes are serialized and every declarative file plus the vault is written
+// through one journal so a crash cannot leave them from mixed revisions.
 type Store struct {
 	mu          sync.Mutex
 	path        string
+	dir         string
+	modulesPath string
 	vaultPath   string
 	runtimePath string
 	auditPath   string
@@ -201,14 +242,20 @@ func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	modulesPath := filepath.Join(dir, modulesDir)
+	if err := os.MkdirAll(modulesPath, 0o700); err != nil {
+		return nil, err
+	}
 
 	s := &Store{
 		path:        path,
-		vaultPath:   filepath.Join(dir, "vault.json"),
-		runtimePath: filepath.Join(dir, "runtime.json"),
-		auditPath:   filepath.Join(dir, "audit.log"),
-		txnPath:     filepath.Join(dir, "state.txn.json"),
-		lockPath:    filepath.Join(dir, "state.lock"),
+		dir:         dir,
+		modulesPath: modulesPath,
+		vaultPath:   filepath.Join(dir, vaultFile),
+		runtimePath: filepath.Join(dir, runtimeFile),
+		auditPath:   filepath.Join(dir, auditFile),
+		txnPath:     filepath.Join(dir, txnFileName),
+		lockPath:    filepath.Join(dir, lockFile),
 		state: diskState{
 			SchemaVersion: StateVersion,
 			Hosts:         []hostRecord{},
@@ -251,15 +298,34 @@ func Open(path string) (*Store, error) {
 	}
 
 	stateExists := true
+	migrate := false
+	stateComplete := true
 	if data, err := os.ReadFile(s.path); err == nil {
-		var loaded diskState
-		if err := json.Unmarshal(data, &loaded); err != nil {
+		var manifest manifestState
+		if err := json.Unmarshal(data, &manifest); err != nil {
 			return nil, fmt.Errorf("state.json: %w", err)
 		}
-		if loaded.SchemaVersion != StateVersion {
-			return nil, fmt.Errorf("state.json: schemaVersion %d is not supported (want %d); run the one-off migration", loaded.SchemaVersion, StateVersion)
+		switch manifest.SchemaVersion {
+		case StateVersion:
+			s.state.SchemaVersion = manifest.SchemaVersion
+			s.state.Revision = manifest.Revision
+			complete, err := s.loadSplitLocked()
+			if err != nil {
+				return nil, err
+			}
+			stateComplete = complete
+		case 2:
+			// Upgrade the old monolithic document to split files on first open.
+			var loaded diskState
+			if err := json.Unmarshal(data, &loaded); err != nil {
+				return nil, fmt.Errorf("state.json: %w", err)
+			}
+			loaded.SchemaVersion = StateVersion
+			s.state = loaded
+			migrate = true
+		default:
+			return nil, fmt.Errorf("state.json: schemaVersion %d is not supported (want %d)", manifest.SchemaVersion, StateVersion)
 		}
-		s.state = loaded
 	} else if errors.Is(err, os.ErrNotExist) {
 		stateExists = false
 	} else {
@@ -303,7 +369,13 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if !stateExists {
-		if err := s.saveStateLocked(); err != nil {
+		if err := s.saveStateLocked(diskState{}); err != nil {
+			return nil, err
+		}
+	} else if migrate || !stateComplete {
+		// Write the split layout after validation so a failed migration leaves the
+		// old document untouched.
+		if err := s.persistLocked(diskState{}, false); err != nil {
 			return nil, err
 		}
 	}
@@ -324,6 +396,62 @@ func Open(path string) (*Store, error) {
 	}
 	ok = true
 	return s, nil
+}
+
+// loadSplitLocked fills hosts, keys, and per-module config from the split files.
+// It reports whether hosts.json and keys.json were both present so Open can
+// materialise missing defaults.
+func (s *Store) loadSplitLocked() (bool, error) {
+	complete := true
+	if data, err := os.ReadFile(filepath.Join(s.dir, hostsFile)); err == nil {
+		var hosts []hostRecord
+		if err := json.Unmarshal(data, &hosts); err != nil {
+			return false, fmt.Errorf("hosts.json: %w", err)
+		}
+		s.state.Hosts = hosts
+	} else if errors.Is(err, os.ErrNotExist) {
+		complete = false
+	} else {
+		return false, err
+	}
+
+	if data, err := os.ReadFile(filepath.Join(s.dir, keysFile)); err == nil {
+		var keys []keyRecord
+		if err := json.Unmarshal(data, &keys); err != nil {
+			return false, fmt.Errorf("keys.json: %w", err)
+		}
+		s.state.Keys = keys
+	} else if errors.Is(err, os.ErrNotExist) {
+		complete = false
+	} else {
+		return false, err
+	}
+
+	entries, err := os.ReadDir(s.modulesPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return complete, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		name := strings.TrimSuffix(entry.Name(), ".json")
+		if !moduleNameRe.MatchString(name) {
+			return false, fmt.Errorf("modules/%s: invalid module file name", entry.Name())
+		}
+		data, err := os.ReadFile(filepath.Join(s.modulesPath, entry.Name()))
+		if err != nil {
+			return false, err
+		}
+		if !json.Valid(data) {
+			return false, fmt.Errorf("modules/%s: invalid JSON", entry.Name())
+		}
+		s.state.Config[name] = data
+	}
+	return complete, nil
 }
 
 // Close releases the data-directory lock. The in-memory state is already
@@ -433,6 +561,15 @@ func (s *Store) validateLocked() error {
 		}
 	}
 
+	for name, raw := range s.state.Config {
+		if !moduleNameRe.MatchString(name) {
+			return fmt.Errorf("module config %q: invalid name", name)
+		}
+		if !json.Valid(raw) {
+			return fmt.Errorf("module config %q is not valid JSON", name)
+		}
+	}
+
 	if s.vault.Salt != "" {
 		salt, err := hex.DecodeString(s.vault.Salt)
 		if err != nil || len(salt) != 16 {
@@ -444,9 +581,19 @@ func (s *Store) validateLocked() error {
 
 // --- persistence ----------------------------------------------------------
 
-func (s *Store) saveStateLocked() error {
+// saveStateLocked advances the revision and persists only the files that
+// changed since old. Untouched files are left on disk as they are.
+func (s *Store) saveStateLocked(old diskState) error {
 	s.state.Revision++
-	return writeJSONAtomic(s.path, s.state)
+	return s.persistLocked(old, false)
+}
+
+// saveStateAndVaultLocked advances the revision and persists the changed files
+// plus vault.json through one journal, so a crash cannot leave them from
+// different revisions.
+func (s *Store) saveStateAndVaultLocked(old diskState) error {
+	s.state.Revision++
+	return s.persistLocked(old, true)
 }
 
 func (s *Store) saveVaultLocked() error {
@@ -457,41 +604,130 @@ func (s *Store) saveRuntimeLocked() error {
 	return writeJSONAtomic(s.runtimePath, s.runtime)
 }
 
-// saveStateAndVaultLocked writes both files through a journal so a crash cannot
-// leave state.json and vault.json from different revisions.
-func (s *Store) saveStateAndVaultLocked() error {
-	s.state.Revision++
-	stateData, err := json.MarshalIndent(s.state, "", "  ")
+// persistLocked writes the files that differ from old (plus vault.json when
+// asked) as one transaction. Only changed files are touched, so editing one
+// module does not rewrite hosts.json or another module's file. The manifest is
+// always written because the revision advances.
+func (s *Store) persistLocked(old diskState, includeVault bool) error {
+	if err := os.MkdirAll(s.modulesPath, 0o700); err != nil {
+		return err
+	}
+
+	files := make(map[string]json.RawMessage, 4)
+	manifest, err := json.MarshalIndent(manifestState{
+		SchemaVersion: s.state.SchemaVersion,
+		Revision:      s.state.Revision,
+	}, "", "  ")
 	if err != nil {
 		return err
 	}
-	vaultData, err := json.MarshalIndent(s.vault, "", "  ")
-	if err != nil {
-		return err
+	files[stateFile] = manifest
+
+	if !reflect.DeepEqual(old.Hosts, s.state.Hosts) {
+		hosts, err := json.MarshalIndent(s.state.Hosts, "", "  ")
+		if err != nil {
+			return err
+		}
+		files[hostsFile] = hosts
 	}
-	txnData, err := json.Marshal(txnFile{State: stateData, Vault: vaultData})
+	if !reflect.DeepEqual(old.Keys, s.state.Keys) {
+		keys, err := json.MarshalIndent(s.state.Keys, "", "  ")
+		if err != nil {
+			return err
+		}
+		files[keysFile] = keys
+	}
+
+	for name, raw := range s.state.Config {
+		if !moduleNameRe.MatchString(name) {
+			return fmt.Errorf("module config %q: invalid name", name)
+		}
+		if prev, ok := old.Config[name]; ok && bytes.Equal(prev, raw) {
+			continue
+		}
+		files[path.Join(modulesDir, name+".json")] = prettyJSON(raw)
+	}
+
+	var remove []string
+	for name := range old.Config {
+		if _, keep := s.state.Config[name]; keep || !moduleNameRe.MatchString(name) {
+			continue
+		}
+		remove = append(remove, path.Join(modulesDir, name+".json"))
+	}
+	sort.Strings(remove)
+
+	if includeVault {
+		vault, err := json.MarshalIndent(s.vault, "", "  ")
+		if err != nil {
+			return err
+		}
+		files[vaultFile] = vault
+	}
+
+	txnData, err := json.Marshal(txnFile{Files: files, Remove: remove})
 	if err != nil {
 		return err
 	}
 	if err := writeFileAtomic(s.txnPath, txnData); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(s.path, stateData); err != nil {
-		return err
-	}
-	if err := writeFileAtomic(s.vaultPath, vaultData); err != nil {
+	if err := applyFiles(s.dir, files, remove); err != nil {
 		return err
 	}
 	return os.Remove(s.txnPath)
 }
 
+// validRelFile limits journal paths to files the store owns, so a tampered
+func applyFiles(dir string, files map[string]json.RawMessage, remove []string) error {
+	for rel, raw := range files {
+		if !validRelFile(rel) {
+			return fmt.Errorf("transaction contains invalid path %q", rel)
+		}
+		if err := writeFileAtomic(filepath.Join(dir, filepath.FromSlash(rel)), raw); err != nil {
+			return err
+		}
+	}
+	for _, rel := range remove {
+		if !validRelFile(rel) {
+			return fmt.Errorf("transaction contains invalid path %q", rel)
+		}
+		if err := os.Remove(filepath.Join(dir, filepath.FromSlash(rel))); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// validRelFile limits journal paths to files the store owns, so a tampered
+// journal cannot write outside the data directory.
+func validRelFile(rel string) bool {
+	switch rel {
+	case stateFile, hostsFile, keysFile, vaultFile:
+		return true
+	}
+	if !strings.HasPrefix(rel, modulesDir+"/") {
+		return false
+	}
+	name := strings.TrimSuffix(strings.TrimPrefix(rel, modulesDir+"/"), ".json")
+	return moduleNameRe.MatchString(name)
+}
+
+func prettyJSON(raw json.RawMessage) json.RawMessage {
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, raw, "", "  "); err != nil {
+		return raw
+	}
+	return buf.Bytes()
+}
+
 func (s *Store) cloneStateLocked() diskState {
 	next := s.state
-	next.Hosts = append([]hostRecord(nil), s.state.Hosts...)
+	next.Hosts = slices.Clone(s.state.Hosts)
 	for i := range next.Hosts {
-		next.Hosts[i].Tags = append([]string(nil), s.state.Hosts[i].Tags...)
+		next.Hosts[i].Tags = slices.Clone(s.state.Hosts[i].Tags)
 	}
-	next.Keys = append([]keyRecord(nil), s.state.Keys...)
+	next.Keys = slices.Clone(s.state.Keys)
 	next.Config = make(map[string]json.RawMessage, len(s.state.Config))
 	for k, v := range s.state.Config {
 		next.Config[k] = append(json.RawMessage(nil), v...)
@@ -539,9 +775,9 @@ func (s *Store) commitStateLocked(next diskState, nextVault *vaultState) error {
 	}
 	var err error
 	if nextVault != nil {
-		err = s.saveStateAndVaultLocked()
+		err = s.saveStateAndVaultLocked(oldState)
 	} else {
-		err = s.saveStateLocked()
+		err = s.saveStateLocked(oldState)
 	}
 	if err != nil {
 		s.state, s.vault = oldState, oldVault
@@ -581,11 +817,19 @@ func (s *Store) recoverTxn() error {
 	if err := json.Unmarshal(data, &txn); err != nil {
 		return fmt.Errorf("recover state transaction: %w", err)
 	}
-	if err := writeFileAtomic(s.path, txn.State); err != nil {
+	if err := applyFiles(s.dir, txn.Files, txn.Remove); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(s.vaultPath, txn.Vault); err != nil {
-		return err
+	// Legacy v2 journal: replay the monolithic pair, then let Open migrate it.
+	if len(txn.State) > 0 {
+		if err := writeFileAtomic(s.path, txn.State); err != nil {
+			return err
+		}
+	}
+	if len(txn.Vault) > 0 {
+		if err := writeFileAtomic(s.vaultPath, txn.Vault); err != nil {
+			return err
+		}
 	}
 	return os.Remove(s.txnPath)
 }
@@ -626,13 +870,31 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-// Document returns state.json exactly as stored: hosts, public key metadata,
-// module config, schemaVersion, and revision. No secrets or runtime state.
+// Document returns the composed declarative config: hosts, public key metadata,
+// module config, schemaVersion, and revision. It is the same logical document
+// whether it is stored as one file or split; no secrets or runtime state.
 func (s *Store) Document() json.RawMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	data, _ := json.MarshalIndent(s.state, "", "  ")
 	return data
+}
+
+// ConfigFiles returns the editable declarative files and the current revision:
+// hosts.json, keys.json, and one modules/<name>.json per configured module. The
+// manifest (state.json) is controller-managed and not included.
+func (s *Store) ConfigFiles() (int, map[string]json.RawMessage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	files := make(map[string]json.RawMessage, len(s.state.Config)+2)
+	hosts, _ := json.MarshalIndent(s.state.Hosts, "", "  ")
+	files[hostsFile] = hosts
+	keys, _ := json.MarshalIndent(s.state.Keys, "", "  ")
+	files[keysFile] = keys
+	for name, raw := range s.state.Config {
+		files[path.Join(modulesDir, name+".json")] = prettyJSON(raw)
+	}
+	return s.state.Revision, files
 }
 
 // ApplyDocument replaces the declarative state with a validated document. The
@@ -723,7 +985,7 @@ func (s *Store) ApplyDocument(raw json.RawMessage) (json.RawMessage, error) {
 		s.runtime = oldRuntime
 		return nil, err
 	}
-	if err := s.saveStateAndVaultLocked(); err != nil {
+	if err := s.saveStateAndVaultLocked(old); err != nil {
 		s.state = old
 		s.vault = oldVault
 		s.runtime = oldRuntime
