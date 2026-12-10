@@ -208,6 +208,7 @@ function wgPanel(topo, hosts) {
     <div class="kv"><span>Unit</span><span>${ifc ? esc((ifc.unitActive || "-") + " / " + (ifc.unitEnabled || "-")) : "-"}</span></div>
     <div class="kv"><span>Public key</span></div>
     <code class="wg-key">${esc(node.publicKey || "-")}</code>
+    ${wgKeySource(ifc)}
     ${wgHooksBlock(node, ifc)}
     <div class="wg-panel-sub">Peers (${peers.length})</div>
     <div class="wg-peers">${peerRows}</div>
@@ -216,7 +217,8 @@ function wgPanel(topo, hosts) {
 
 function wgHooksBlock(node, ifc) {
   const ui = modUi("wireguard");
-  const postUp = (ifc && ifc.postUp) || [];
+  const isKeyHook = (l) => /\bwg\s+set\s+\S+\s+private-key\s+/.test(l);
+  const postUp = ((ifc && ifc.postUp) || []).filter((l) => !isKeyHook(l));
   const postDown = (ifc && ifc.postDown) || [];
 
   if (ui.editingHooks) {
@@ -232,7 +234,7 @@ function wgHooksBlock(node, ifc) {
           <button class="btn primary" type="submit">Save hooks</button>
           <button class="btn ghost" type="button" data-action="wg-cancel-hooks">Cancel</button>
         </div>
-        <p class="hint">Written to <span class="mono">/etc/wireguard/${esc(node.interface)}.conf</span> without restarting. Takes effect on the next interface restart.</p>
+        <p class="hint">Written to <span class="mono">/etc/wireguard/${esc(node.interface)}.conf</span> without restarting. Takes effect on the next interface restart. The private-key loader is shown separately and preserved on save.</p>
       </form>`;
   }
 
@@ -241,6 +243,20 @@ function wgHooksBlock(node, ifc) {
     ${line("PostUp", postUp)}
     ${line("PostDown", postDown)}
     <button class="btn xs" data-action="wg-edit-hooks">Edit hooks</button>`;
+}
+
+function wgKeySource(ifc) {
+  if (!ifc || !ifc.keyHook) return "";
+  const kf = ifc.keyFile || {};
+  let status;
+  if (kf.error) status = `<span class="bad">${esc(kf.error)}</span>`;
+  else if (!kf.exists) status = `<span class="bad">missing</span>`;
+  else if (kf.rootOnly) status = `<span class="muted">root-only (mode ${esc(kf.mode || "?")})</span>`;
+  else status = `<span class="bad">readable beyond root (mode ${esc(kf.mode || "?")}, uid ${esc(kf.uid)})</span>`;
+  return `<div class="wg-panel-sub">Private key source</div>
+    <div class="kv"><span>File</span><span class="mono small">${esc(kf.path || "-")}</span></div>
+    <div class="kv"><span>Access</span><span>${status}</span></div>
+    <p class="hint">Loaded by <span class="mono">${esc(ifc.keyHook)}</span>. Only file metadata is checked; the key is never read.</p>`;
 }
 
 export { viewWireGuard };

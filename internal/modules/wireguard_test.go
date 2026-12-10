@@ -221,6 +221,77 @@ func TestValidateHookLines(t *testing.T) {
 	}
 }
 
+func TestFindWGKeyHook(t *testing.T) {
+	line, path, ok := findWGKeyHook([]string{
+		"nft -f /a.nft",
+		"wg set %i private-key /etc/wireguard/priv.key",
+	})
+	if !ok || path != "/etc/wireguard/priv.key" || line != "wg set %i private-key /etc/wireguard/priv.key" {
+		t.Fatalf("got %q %q %v", line, path, ok)
+	}
+
+	_, path, ok = findWGKeyHook([]string{"PostUp = /usr/bin/wg set wg0 private-key \"/etc/wireguard/priv key\""})
+	if !ok || path != "/etc/wireguard/priv key" {
+		t.Fatalf("quoted path = %q (ok=%v)", path, ok)
+	}
+
+	if _, _, ok := findWGKeyHook([]string{"sysctl -w net.ipv4.ip_forward=1"}); ok {
+		t.Fatal("non-key hook matched")
+	}
+}
+
+func TestIsPlainKeyPath(t *testing.T) {
+	valid := []string{"/etc/wireguard/priv.key", "/run/secrets/wg0+key"}
+	for _, p := range valid {
+		if !isPlainKeyPath(p) {
+			t.Fatalf("valid path rejected: %q", p)
+		}
+	}
+	invalid := []string{"relative.key", "/etc/wire guard.key", "/etc/$secret.key", "/etc/<(cmd)", "/etc/*.key", ""}
+	for _, p := range invalid {
+		if isPlainKeyPath(p) {
+			t.Fatalf("dynamic/unsafe path accepted: %q", p)
+		}
+	}
+}
+
+func TestFilterWGKeyHooks(t *testing.T) {
+	out := filterWGKeyHooks([]string{"nft -f /a.nft", "wg set %i private-key /etc/wireguard/priv.key", "true"})
+	if len(out) != 2 || out[0] != "nft -f /a.nft" || out[1] != "true" {
+		t.Fatalf("filtered hooks = %v", out)
+	}
+}
+
+func TestParseKeyFileStats(t *testing.T) {
+	raw := `@@KEY /etc/wireguard/priv.key
+@@STAT 600 0 0 32
+@@KEY /etc/wireguard/loose.key
+@@STAT 644 0 0 32
+@@KEY /etc/wireguard/user.key
+@@STAT 600 1000 1000 32
+@@KEY /etc/wireguard/missing.key
+@@STAT missing
+@@KEY /etc/wireguard/dyn.key
+@@STAT unknown
+`
+	stats := parseKeyFileStats(raw)
+	if kf := stats["/etc/wireguard/priv.key"]; !kf.Exists || !kf.RootOnly || kf.Mode != "600" {
+		t.Fatalf("root-only key = %+v", kf)
+	}
+	if kf := stats["/etc/wireguard/loose.key"]; !kf.Exists || kf.RootOnly {
+		t.Fatalf("loose key = %+v", kf)
+	}
+	if kf := stats["/etc/wireguard/user.key"]; !kf.Exists || kf.RootOnly || kf.UID != 1000 {
+		t.Fatalf("user key = %+v", kf)
+	}
+	if kf := stats["/etc/wireguard/missing.key"]; kf.Exists || kf.Error == "" {
+		t.Fatalf("missing key = %+v", kf)
+	}
+	if kf := stats["/etc/wireguard/dyn.key"]; kf.Error == "" {
+		t.Fatalf("unknown stat = %+v", kf)
+	}
+}
+
 func TestWGHooksConfigPersistence(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
@@ -253,6 +324,7 @@ func TestWGHooksScriptRewritesOnlyHooks(t *testing.T) {
 PrivateKey = SUPERSECRETKEY
 Address = 10.1.0.1/24
 PostUp = old up
+PostUp = wg set %i private-key /etc/wireguard/priv.key
 PostDown = old down
 
 [Peer]
@@ -299,6 +371,9 @@ PostUp = peer-level-hook
 	}
 	if !strings.Contains(got, "PostDown = nft delete table inet homelab_wg0") {
 		t.Fatalf("new PostDown missing:\n%s", got)
+	}
+	if n := strings.Count(got, "PostUp = wg set %i private-key /etc/wireguard/priv.key"); n != 1 {
+		t.Fatalf("private-key loader should be preserved exactly once, got %d:\n%s", n, got)
 	}
 	if strings.Index(got, "PostUp = nft") < strings.Index(got, "[Interface]") {
 		t.Fatalf("hooks not inside the interface section:\n%s", got)

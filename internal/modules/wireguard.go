@@ -68,6 +68,25 @@ type WGInterface struct {
 	// key is never read or returned.
 	PostUp   []string `json:"postUp"`
 	PostDown []string `json:"postDown"`
+	// KeyHook is a PostUp line that loads the private key from a file, e.g.
+	// `wg set %i private-key /etc/wireguard/priv.key`. It is shown separately and
+	// preserved when other hooks are edited. KeyFile is stat metadata only.
+	KeyHook string     `json:"keyHook,omitempty"`
+	KeyFile *WGKeyFile `json:"keyFile,omitempty"`
+}
+
+// WGKeyFile is permission metadata for a private-key file. Contents are never
+// read; RootOnly is true when the file is owned by root and not group/other
+// accessible.
+type WGKeyFile struct {
+	Path     string `json:"path"`
+	Exists   bool   `json:"exists"`
+	Regular  bool   `json:"regular"`
+	Mode     string `json:"mode,omitempty"`
+	UID      int    `json:"uid"`
+	GID      int    `json:"gid"`
+	RootOnly bool   `json:"rootOnly"`
+	Error    string `json:"error,omitempty"`
 }
 
 // WGHooks is the desired hook set stored in the definitive config.
@@ -256,6 +275,40 @@ func discoverHost(host store.Host, st *store.Store, v *vault.Vault) HostResult {
 		}
 	}
 
+	// A private-key PostUp hook is shown separately and preserved on save. Only
+	// file metadata is collected here; the key file is never read.
+	keyPaths := map[string]bool{}
+	for i := range ifaces {
+		line, path, ok := findWGKeyHook(ifaces[i].PostUp)
+		if !ok {
+			continue
+		}
+		ifaces[i].KeyHook = line
+		if isPlainKeyPath(path) {
+			keyPaths[path] = true
+		} else {
+			ifaces[i].KeyFile = &WGKeyFile{Path: path, Error: "key is loaded from a dynamic path; cannot check permissions"}
+		}
+	}
+	if len(keyPaths) > 0 {
+		paths := make([]string, 0, len(keyPaths))
+		for p := range keyPaths {
+			paths = append(paths, p)
+		}
+		sort.Strings(paths)
+		stats := statKeyFiles(target, paths)
+		for i := range ifaces {
+			if ifaces[i].KeyHook == "" || ifaces[i].KeyFile != nil {
+				continue
+			}
+			_, path, _ := findWGKeyHook(ifaces[i].PostUp)
+			if kf, ok := stats[path]; ok {
+				copy := kf
+				ifaces[i].KeyFile = &copy
+			}
+		}
+	}
+
 	res.Interfaces = ifaces
 	res.WGAvailable = true
 	res.OK = true
@@ -304,7 +357,8 @@ func saveWGHooks(ctx *Context, input map[string]any) (any, error) {
 	}
 
 	hooks := WGHooks{
-		PostUp:   hookLines(input["postUp"]),
+		// The private-key loader is managed separately and preserved on the host.
+		PostUp:   filterWGKeyHooks(hookLines(input["postUp"])),
 		PostDown: hookLines(input["postDown"]),
 	}
 	if err := validateHookLines(hooks.PostUp); err != nil {
@@ -390,8 +444,13 @@ FILE="%s/%s.conf"
 BAK="$FILE.homelab-bak"
 TMP="$FILE.homelab-tmp"
 HOOKS="$FILE.homelab-hooks"
+KEYLINE="$FILE.homelab-keyline"
 cp -p "$FILE" "$BAK"
+# Preserve any PostUp line that loads the private key; it is not editable here.
+grep -E '^[[:space:]]*PostUp[[:space:]]*=.*private-key[[:space:]]' "$FILE" > "$KEYLINE" 2>/dev/null || true
 printf '%%s' '%s' | base64 -d > "$HOOKS"
+if [ -s "$KEYLINE" ]; then cat "$KEYLINE" >> "$HOOKS"; fi
+rm -f "$KEYLINE"
 awk -v hooks="$HOOKS" '
   /^[[:space:]]*\[Interface\][[:space:]]*$/ {
     print
@@ -790,6 +849,130 @@ func InferTopology(hosts []HostResult) Topology {
 }
 
 // --- helpers -------------------------------------------------------------
+
+// --- private-key source ---------------------------------------------------
+
+// wgKeyHookRe matches `wg set <iface/%i> private-key <path>` and captures the
+// path (quoted or bare).
+var wgKeyHookRe = regexp.MustCompile(`(?i)\bwg\s+set\s+\S+\s+private-key\s+("[^"]*"|'[^']*'|\S+)`)
+
+func findWGKeyHook(lines []string) (line, path string, ok bool) {
+	for _, l := range lines {
+		m := wgKeyHookRe.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		p := strings.Trim(m[1], `"'`)
+		p = strings.TrimSuffix(p, ";")
+		return l, p, true
+	}
+	return "", "", false
+}
+
+func filterWGKeyHooks(lines []string) []string {
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		if wgKeyHookRe.MatchString(l) {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// isPlainKeyPath restricts permission checks to an absolute path with no shell
+// metacharacters. Anything else is dynamic (process substitution, variables,
+// globs) and cannot be stat'ed meaningfully.
+func isPlainKeyPath(p string) bool {
+	if !strings.HasPrefix(p, "/") || len(p) > 4096 {
+		return false
+	}
+	return !strings.ContainsAny(p, " \t\r\n\"'$`<>|&;()*?[]{}!\\")
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// statKeyFiles returns permission metadata for key files. It never reads the
+// file contents.
+func statKeyFiles(target remote.Target, paths []string) map[string]WGKeyFile {
+	out := make(map[string]WGKeyFile, len(paths))
+	if len(paths) == 0 {
+		return out
+	}
+	raw, err := remote.Run(target, statKeyFilesScript(paths))
+	if err != nil {
+		for _, p := range paths {
+			out[p] = WGKeyFile{Path: p, Error: "cannot stat key file"}
+		}
+		return out
+	}
+	return parseKeyFileStats(raw)
+}
+
+func statKeyFilesScript(paths []string) string {
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = shellSingleQuote(p)
+	}
+	return fmt.Sprintf(`for p in %s; do
+  printf '@@KEY %%s\n' "$p"
+  if [ -f "$p" ]; then
+    if m=$(stat -c '%%a %%u %%g %%s' "$p" 2>/dev/null); then
+      printf '@@STAT %%s\n' "$m"
+    elif m=$(stat -f '%%Lp %%u %%g %%z' "$p" 2>/dev/null); then
+      printf '@@STAT %%s\n' "$m"
+    else
+      printf '@@STAT unknown\n'
+    fi
+  else
+    printf '@@STAT missing\n'
+  fi
+done
+echo @@END
+`, strings.Join(quoted, " "))
+}
+
+func parseKeyFileStats(raw string) map[string]WGKeyFile {
+	out := map[string]WGKeyFile{}
+	var cur string
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimSpace(rawLine)
+		switch {
+		case strings.HasPrefix(line, "@@KEY "):
+			cur = strings.TrimSpace(strings.TrimPrefix(line, "@@KEY "))
+			out[cur] = WGKeyFile{Path: cur}
+		case cur == "":
+			continue
+		case strings.HasPrefix(line, "@@STAT "):
+			v := strings.TrimSpace(strings.TrimPrefix(line, "@@STAT "))
+			kf := out[cur]
+			switch v {
+			case "missing":
+				kf.Error = "file not found"
+			case "unknown":
+				kf.Error = "cannot stat file"
+			default:
+				fields := strings.Fields(v)
+				if len(fields) < 3 {
+					kf.Error = "unexpected stat output"
+					break
+				}
+				kf.Exists = true
+				kf.Regular = true
+				kf.Mode = fields[0]
+				kf.UID, _ = strconv.Atoi(fields[1])
+				kf.GID, _ = strconv.Atoi(fields[2])
+				if mode, err := strconv.ParseInt(fields[0], 8, 32); err == nil {
+					kf.RootOnly = kf.UID == 0 && (mode&0o077) == 0
+				}
+			}
+			out[cur] = kf
+		}
+	}
+	return out
+}
 
 func stripPrefix(addr string) string {
 	if i := strings.IndexByte(addr, '/'); i >= 0 {

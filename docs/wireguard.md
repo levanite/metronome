@@ -15,6 +15,8 @@ Discovery relies only on non-secret sources:
 - `ip -brief addr show` — interface addresses.
 - `systemctl is-enabled/is-active wg-quick@<iface>` — unit state.
 - `grep` for `PostUp`/`PostDown` lines only, from `/etc/wireguard/<iface>.conf`.
+- `stat` metadata (mode/uid/gid) for a private-key file referenced by a
+  `wg set … private-key <file>` hook — the file contents are never read.
 
 It deliberately does **not** run any of the commands that reveal key material:
 `wg showconf`, `wg show <iface> dump`, `wg show <iface> private-key`,
@@ -99,6 +101,28 @@ edited inline (one shell command per line).
 This is the hook point for firewall/routing integration: generate the hooks from
 the firewall module (see `docs/firewall.md`) and they will run when the
 interface comes up.
+
+### Private key loaded from a file
+
+Some setups keep the private key out of the config and load it at up time:
+
+```
+PostUp = wg set %i private-key /etc/wireguard/private.key
+```
+
+The panel shows this line separately as **Private key source**, and the hook
+editor excludes it so it cannot be accidentally removed. Saving other hooks
+automatically preserves the loader line.
+
+Discovery `stat`s the referenced path and reports its mode/owner:
+
+- **root-only** — owner uid 0 and no group/other permission bits (e.g. `600`).
+- **warning** — group/other readable, non-root owner, missing, or not a regular
+  file.
+- **unverifiable** — the path uses shell metacharacters or process substitution
+  (e.g. `<(pass …)`), so it is not stat'ed.
+
+The key file is never opened or read; only metadata is collected.
 
 ## Limitations / next
 
