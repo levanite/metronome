@@ -732,18 +732,23 @@ func wgHooksScriptAt(dir, iface string, hooks WGHooks) string {
 	}
 	b64 := base64.StdEncoding.EncodeToString([]byte(block.String()))
 	return fmt.Sprintf(`set -e
-FILE="%s/%s.conf"
+DIR="%s"
+IFACE="%s"
+FILE="$DIR/$IFACE.conf"
 [ -e "$FILE" ] || { echo "missing $FILE" >&2; exit 1; }
 BAK="$FILE.homelab-bak"
-TMP="$FILE.homelab-tmp"
-HOOKS="$FILE.homelab-hooks"
-KEYLINE="$FILE.homelab-keyline"
+# wg-quick derives the interface name from the file name, so the temp copy must
+# still be called <iface>.conf or validation fails on a perfectly good config.
+TMPDIR="$(mktemp -d "$FILE.d.XXXXXX")"
+TMP="$TMPDIR/$IFACE.conf"
+HOOKS="$TMPDIR/hooks"
+KEYLINE="$TMPDIR/keyline"
+trap 'rm -rf "$TMPDIR"' EXIT
 cp -p "$FILE" "$BAK"
 # Preserve any PostUp line that loads the private key; it is not editable here.
 grep -E '^[[:space:]]*PostUp[[:space:]]*=.*private-key[[:space:]]' "$FILE" > "$KEYLINE" 2>/dev/null || true
 printf '%%s' '%s' | base64 -d > "$HOOKS"
 if [ -s "$KEYLINE" ]; then cat "$KEYLINE" >> "$HOOKS"; fi
-rm -f "$KEYLINE"
 awk -v hooks="$HOOKS" '
   /^[[:space:]]*\[Interface\][[:space:]]*$/ {
     print
@@ -755,16 +760,16 @@ awk -v hooks="$HOOKS" '
   { print }
 ' "$FILE" > "$TMP"
 if ! grep -Eq '^[[:space:]]*\[Interface\][[:space:]]*$' "$TMP"; then
-  mv "$BAK" "$FILE"; rm -f "$TMP" "$HOOKS"
+  mv "$BAK" "$FILE"
   echo "config has no [Interface]; restored" >&2; exit 1
 fi
 if command -v wg-quick >/dev/null 2>&1 && ! wg-quick strip "$TMP" >/dev/null 2>&1; then
-  mv "$BAK" "$FILE"; rm -f "$TMP" "$HOOKS"
+  mv "$BAK" "$FILE"
   echo "invalid wireguard config; restored" >&2; exit 1
 fi
 chmod 600 "$TMP"
 mv "$TMP" "$FILE"
-rm -f "$BAK" "$HOOKS"
+rm -f "$BAK"
 echo saved
 `, dir, iface, b64)
 }
