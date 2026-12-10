@@ -40,3 +40,13 @@ func TestRunRejectsUnknownModule(t *testing.T) {
 		t.Fatal("expected error for unknown module")
 	}
 }
+
+func TestReadOnlyActions(t *testing.T) {
+	reg := modules.Build(map[string]bool{})
+	if !reg.IsReadOnlyAction("wireguard", "provision-target") {
+		t.Fatal("provision-target should be read-only")
+	}
+	if reg.IsReadOnlyAction("wireguard", "provision") {
+		t.Fatal("provision must not be read-only")
+	}
+}
