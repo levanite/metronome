@@ -1,5 +1,5 @@
 import { state } from "../state.js";
-import { esc, timeAgo } from "../util.js";
+import { esc, timeAgo, distroChip } from "../util.js";
 import { section } from "../layout.js";
 
 function viewHosts() {
@@ -15,7 +15,7 @@ function viewHosts() {
         return `
         <tr>
           <td class="rail"><span class="rail-bar ${esc(h.status)}"></span></td>
-          <td><span class="host-name">${esc(h.name)}</span></td>
+          <td><span class="host-name">${esc(h.name)}</span>${distroChip(h.distro, h.distroName)}</td>
           <td class="addr">${esc(h.address)}:${h.port}</td>
           <td><span class="mono">${esc(h.username)}</span></td>
           <td>${h.groupName ? `<span class="tag">${esc(h.groupName)}</span>` : `<span class="muted">-</span>`}</td>

@@ -24,6 +24,49 @@ function mark(name) {
   return `<span class="mark mark-${name}" aria-hidden="true"></span>`;
 }
 
+// os-release ID -> vendored brand-coloured SVG. Unknown ids render a text-only
+// chip so a host is never hidden.
+const DISTRO_ICONS = {
+  ubuntu: "ubuntu",
+  debian: "debian",
+  fedora: "fedora",
+  alpine: "alpinelinux",
+  arch: "archlinux",
+  archarm: "archlinux",
+  rocky: "rockylinux",
+  centos: "centos",
+  almalinux: "almalinux",
+  rhel: "redhat",
+  "opensuse-leap": "opensuse",
+  "opensuse-tumbleweed": "opensuse",
+  opensuse: "opensuse",
+  sles: "opensuse",
+  nixos: "nixos",
+  gentoo: "gentoo",
+  linuxmint: "linuxmint",
+  raspbian: "raspberrypi",
+  manjaro: "manjaro",
+  proxmox: "proxmox",
+  pop: "popos",
+  kali: "kalilinux",
+  void: "voidlinux",
+  zorin: "zorin",
+  openwrt: "openwrt",
+  truenas: "truenas",
+  unraid: "unraid",
+  freebsd: "freebsd",
+};
+
+function distroChip(id, name) {
+  const label = String(name || id || "").trim();
+  if (!label) return "";
+  const slug = DISTRO_ICONS[String(id || "").toLowerCase()];
+  const glyph = slug
+    ? `<img class="distro-icon" src="/icons/distro/${slug}.svg" alt="" aria-hidden="true">`
+    : "";
+  return `<span class="distro-chip" title="${esc(label)}">${glyph}<span>${esc(label)}</span></span>`;
+}
+
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => (
     { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
@@ -85,4 +128,4 @@ function fmtBytes(n) {
   return `${i === 0 || v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
-export { ICONS, icon, mark, esc, copyButton, short, timeAgo, copyText, fmtBytes };
+export { ICONS, icon, mark, distroChip, esc, copyButton, short, timeAgo, copyText, fmtBytes };

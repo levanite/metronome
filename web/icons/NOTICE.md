@@ -22,6 +22,20 @@ Adding a mark: copy the SVG to `web/icons/mark/`, add one `.mark-<name>` rule to
 `web/styles.css`, and reference it from the module's `glyph` in
 `web/js/registry.js`. It then appears in the sidebar at 16px.
 
+## web/icons/distro/
+
+Distro marks from [Simple Icons](https://github.com/simple-icons/simple-icons),
+retrieved 2026-12-10 from `https://cdn.simpleicons.org/<slug>`. Same CC0 licence
+and trademark caveat as above.
+
+Unlike `mark/`, these keep the brand fill (the CDN default) and are drawn with
+`<img>` in the host distro chip. Vendored slugs: `ubuntu`, `debian`, `fedora`,
+`alpinelinux`, `archlinux`, `rockylinux`, `centos`, `almalinux`, `redhat`,
+`opensuse`, `nixos`, `gentoo`, `linuxmint`, `raspberrypi`, `manjaro`, `proxmox`,
+`popos`, `kalilinux`, `voidlinux`, `zorin`, `openwrt`, `truenas`, `unraid`,
+`freebsd`. The os-release ID to slug mapping lives in `DISTRO_ICONS` in
+`web/js/util.js`; add both a file and a mapping entry for a new distro.
+
 ## web/fonts/
 
 - **Inter** — variable, Latin subset, via `@fontsource-variable/inter` 5.x.

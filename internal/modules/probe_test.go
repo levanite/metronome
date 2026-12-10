@@ -9,6 +9,38 @@ import (
 	"homelab/internal/store"
 )
 
+func TestParseOSRelease(t *testing.T) {
+	cases := []struct {
+		name     string
+		input    string
+		wantID   string
+		wantName string
+	}{
+		{
+			name:     "quoted values",
+			input:    "NAME=\"Ubuntu\"\nID=ubuntu\nVERSION_ID=\"24.04\"\n",
+			wantID:   "ubuntu",
+			wantName: "Ubuntu",
+		},
+		{
+			name:     "single quotes and mixed case id",
+			input:    "NAME='Fedora Linux'\nID=Fedora\n",
+			wantID:   "fedora",
+			wantName: "Fedora Linux",
+		},
+		{name: "missing name falls back to id", input: "ID=alpine\n", wantID: "alpine", wantName: "alpine"},
+		{name: "empty", input: "", wantID: "", wantName: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id, name := parseOSRelease(tc.input)
+			if id != tc.wantID || name != tc.wantName {
+				t.Fatalf("parseOSRelease = (%q, %q), want (%q, %q)", id, name, tc.wantID, tc.wantName)
+			}
+		})
+	}
+}
+
 func TestProbeTimeoutFromConfig(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
