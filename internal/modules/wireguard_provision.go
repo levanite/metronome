@@ -355,6 +355,9 @@ func provisionWG(ctx *Context, input map[string]any) (any, error) {
 	if !wgPubKeyRe.MatchString(pub) {
 		return nil, apperr.New(502, "provision succeeded but the public key was not reported")
 	}
+	if !strings.Contains(out, "@@DONE") {
+		return nil, apperr.New(502, "host did not confirm the interface creation")
+	}
 
 	linkOut := []ProvisionLinkResult{}
 	for _, peer := range peers {
@@ -368,6 +371,10 @@ func provisionWG(ctx *Context, input map[string]any) (any, error) {
 		result := ProvisionLinkResult{HostID: peer.HostID, HostName: peer.HostName}
 		if err != nil {
 			result.Error = strings.TrimSpace(err.Error())
+		} else if !strings.Contains(out, "@@DONE") && !strings.Contains(out, "@@LIVEONLY") &&
+			!strings.Contains(out, "@@NOTRUNNING") && !strings.Contains(out, "@@EXISTS") &&
+			!strings.Contains(out, "@@EXISTSCONFIG") {
+			result.Error = "host did not confirm the link update"
 		} else {
 			result.OK = true
 			switch {

@@ -298,6 +298,9 @@ func applyKernel(ctx *Context, input map[string]any) (any, error) {
 	if err != nil {
 		return nil, apperr.New(502, "save failed: %v", err)
 	}
+	if !strings.Contains(out, "@@OK") {
+		return nil, apperr.New(502, "host did not confirm the kernel update")
+	}
 
 	updated := scanKernelHost(host, ctx.Store, ctx.Vault)
 	_ = ctx.Store.Audit("kernel.apply", host.Name, kernelFile, "system")
@@ -443,6 +446,10 @@ func applyKernelGroupHost(host store.Host, values map[string]string, st *store.S
 	out, err := remote.Run(target, kernelApplyScript(kernelGroupFile, content, true))
 	if err != nil {
 		res.Error = err.Error()
+		return res
+	}
+	if !strings.Contains(out, "@@OK") {
+		res.Error = "host did not confirm the kernel update"
 		return res
 	}
 	res.OK = true
@@ -700,5 +707,6 @@ fi
 %s
 rm -f "$BAK"
 echo "saved %s"
+echo @@OK
 `, kernelDir, filename, b64, reload, filename)
 }

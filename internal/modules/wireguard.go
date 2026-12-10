@@ -576,8 +576,12 @@ func saveWGHooks(ctx *Context, input map[string]any) (any, error) {
 	if err != nil {
 		return nil, apperr.New(400, "%v", err)
 	}
-	if _, err := remote.Run(target, wgHooksScriptAt("/etc/wireguard", iface, hooks)); err != nil {
+	out, err := remote.Run(target, wgHooksScriptAt("/etc/wireguard", iface, hooks))
+	if err != nil {
 		return nil, apperr.New(502, "save hooks failed: %v", err)
+	}
+	if !strings.Contains(out, "@@OK") {
+		return nil, apperr.New(502, "host did not confirm the hook update")
 	}
 
 	updated := discoverHost(host, ctx.Store, ctx.Vault)
@@ -796,6 +800,7 @@ chmod 600 "$TMP"
 mv "$TMP" "$FILE"
 rm -f "$BAK"
 echo saved
+echo @@OK
 `, dir, iface, b64)
 }
 

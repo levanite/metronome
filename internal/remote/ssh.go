@@ -33,6 +33,7 @@ func GenerateKeypair(name, keyType string) (privateKey, publicKey string, err er
 		args = append(args, "-b", "4096")
 	}
 	cmd := exec.Command("ssh-keygen", args...)
+	cmd.Env = childEnv()
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", "", errors.New(strings.TrimSpace(string(out)) + ": " + err.Error())
 	}
@@ -65,16 +66,23 @@ func TestLogin(address string, port int, username, privateKey string) LoginResul
 	defer cancel()
 
 	args := []string{
+		"-F", "/dev/null",
 		"-i", keyPath,
 		"-p", strconv.Itoa(port),
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "ConnectTimeout=5",
+		"-o", "IdentitiesOnly=yes",
+		"-o", "IdentityAgent=none",
+		"-o", "ForwardAgent=no",
+		"-o", "LogLevel=ERROR",
 		"--",
 		username + "@" + address,
 		"true",
 	}
-	out, err := exec.CommandContext(ctx, "ssh", args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, "ssh", args...)
+	cmd.Env = childEnv()
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		code := 0
 		var exitErr *exec.ExitError
