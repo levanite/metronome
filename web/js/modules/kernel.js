@@ -1,5 +1,5 @@
 import { state, modState, modUi } from "../state.js";
-import { esc, timeAgo } from "../util.js";
+import { asArray, esc, timeAgo } from "../util.js";
 import { section, panel, panelEmpty, splitList } from "../layout.js";
 
 export function viewKernel(mod) {
@@ -110,8 +110,8 @@ function kernelDriftRow(scope, id, label, diff) {
 
 function kernelListView(data) {
   const ui = modUi("kernel");
-  const groups = (data.groups || []).slice().sort((a, b) => a.name.localeCompare(b.name));
-  const hosts = data.hosts || [];
+  const groups = asArray(data.groups).slice().sort((a, b) => a.name.localeCompare(b.name));
+  const hosts = asArray(data.hosts);
   const groupRows = groups.length
     ? groups.map((g) => kernelGroupRow(g, ui.selectedGroup)).join("")
     : `<p class="empty small">No groups.</p>`;
@@ -165,6 +165,7 @@ function kernelGroupRow(g, selectedName) {
 }
 
 function kernelEditor(host, catalog) {
+  catalog = asArray(catalog);
   if (!host.ok) {
     return panel(`<div class="panel-head"><div class="panel-title">${esc(host.hostName)}</div></div>
       <div class="warnbox">${esc(host.error || "scan failed")}</div>`);
@@ -197,6 +198,7 @@ function kernelEditor(host, catalog) {
 }
 
 function kernelGroupEditor(group, catalog) {
+  catalog = asArray(catalog);
   const info = new Map(catalog.map((p) => [p.key, p]));
   const entries = group.entries || [];
   const rows = entries.length

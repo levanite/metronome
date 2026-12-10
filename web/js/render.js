@@ -31,7 +31,18 @@ function restartAnimation(node, cls) {
 function currentRoute() {
   const hash = location.hash.replace(/^#\/?/, "");
   const parts = hash.split("/").filter(Boolean);
-  if (parts[0] === "module" && parts[1]) return { name: "module", id: decodeURIComponent(parts[1]) };
+  if (parts[0] === "module" && parts[1]) {
+    let id = "";
+    try {
+      id = decodeURIComponent(parts[1]);
+    } catch {
+      return { name: "overview" };
+    }
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(id) || ["__proto__", "constructor", "prototype"].includes(id)) {
+      return { name: "overview" };
+    }
+    return { name: "module", id };
+  }
   if (["overview", "hosts", "secrets", "settings"].includes(parts[0])) return { name: parts[0] };
   return { name: "overview" };
 }
@@ -121,33 +132,40 @@ function renderPage() {
   let sub = "";
   let html = "";
 
-  switch (route.name) {
-    case "module": {
-      const m = state.modules.find((x) => x.id === route.id);
-      title = m ? m.name : "Module";
-      sub = m ? m.description : "Unknown module";
-      html = m ? moduleView(m) : section("Module", `<p class="empty">Module not found.</p>`);
-      break;
+  try {
+    switch (route.name) {
+      case "module": {
+        const m = state.modules.find((x) => x.id === route.id);
+        title = m ? m.name : "Module";
+        sub = m ? m.description : "Unknown module";
+        html = m ? moduleView(m) : section("Module", `<p class="empty">Module not found.</p>`);
+        break;
+      }
+      case "hosts":
+        title = "Hosts";
+        sub = fleetSummary();
+        html = viewHosts();
+        break;
+      case "secrets":
+        title = "Secrets";
+        sub = "SSH keys and login material";
+        html = viewSecrets();
+        break;
+      case "settings":
+        title = "Settings";
+        sub = "Appearance, modules, audit, and this controller";
+        html = viewSettings();
+        break;
+      default:
+        title = "Overview";
+        sub = fleetSummary();
+        html = viewOverview();
     }
-    case "hosts":
-      title = "Hosts";
-      sub = fleetSummary();
-      html = viewHosts();
-      break;
-    case "secrets":
-      title = "Secrets";
-      sub = "SSH keys and login material";
-      html = viewSecrets();
-      break;
-    case "settings":
-      title = "Settings";
-      sub = "Appearance, modules, audit, and this controller";
-      html = viewSettings();
-      break;
-    default:
-      title = "Overview";
-      sub = fleetSummary();
-      html = viewOverview();
+  } catch (err) {
+    console.error("render failed", err);
+    title = "Render error";
+    sub = "";
+    html = section("Render error", `<div class="warnbox">${esc(err && err.message ? err.message : String(err))}</div><p class="muted small">The API returned data this view did not expect. Refresh to retry.</p>`);
   }
 
   el("page-eyebrow").textContent = EYEBROW[route.name] || "";

@@ -1,5 +1,5 @@
 import { state, isEnabled } from "../state.js";
-import { esc } from "../util.js";
+import { asArray, esc } from "../util.js";
 import { section } from "../layout.js";
 import { getTheme, presetOptions } from "../theme.js";
 
@@ -28,7 +28,7 @@ function settingsAppearance() {
   const theme = getTheme();
   const options = presetOptions();
   const presets = options.map((p) => `
-    <button class="preset ${p.key === theme.base ? "active" : ""}" data-action="theme-base" data-id="${p.key}" aria-pressed="${p.key === theme.base}">
+    <button class="preset ${p.key === theme.base ? "active" : ""}" data-action="theme-base" data-id="${esc(p.key)}" aria-pressed="${p.key === theme.base}">
       <span class="preset-swatches">${p.swatches.map((c) => `<i data-bg="${c}"></i>`).join("")}</span>
       <span class="preset-name">${esc(p.label)}</span>
       <span class="preset-note">${esc(p.note)}</span>
@@ -49,7 +49,7 @@ function settingsAppearance() {
 function settingsModules() {
   if (!state.modules.length) return `<p class="empty">No modules registered.</p>`;
   const rows = state.modules.map((m) => {
-    const req = m.requires || [];
+    const req = asArray(m.requires);
     return `
     <div class="toggle-row">
       <div class="grow">
@@ -57,7 +57,7 @@ function settingsModules() {
         <div class="muted small">${esc(m.description)}</div>
         <div class="muted small">${req.length ? `needs: ${req.map(esc).join(", ")}` : "no external tools"}${m.available ? "" : " - unavailable"}</div>
       </div>
-      <button class="switch ${isEnabled(m.id) ? "on" : ""}" data-action="toggle-module" data-id="${m.id}" aria-pressed="${isEnabled(m.id)}" title="Show in sidebar"></button>
+      <button class="switch ${isEnabled(m.id) ? "on" : ""}" data-action="toggle-module" data-id="${esc(m.id)}" aria-pressed="${isEnabled(m.id)}" title="Show in sidebar"></button>
     </div>`;
   }).join("");
   return section("Modules", `<p class="hint">Choose which modules appear in the sidebar. Availability depends on the tools installed on the controller.</p><div class="toggles">${rows}</div>`);
@@ -65,17 +65,28 @@ function settingsModules() {
 
 function settingsConfig() {
   const doc = state.configDoc;
-  const text = doc ? JSON.stringify(doc, null, 2) : "{}";
+  let text = "{}";
+  let broken = null;
+  try {
+    text = doc ? JSON.stringify(doc, null, 2) : "{}";
+  } catch (err) {
+    broken = err && err.message ? err.message : String(err);
+    text = `// Cannot display this document: ${broken}`;
+  }
   const active = state.maintenance;
+  const canSave = active && !broken;
   const revision = doc && typeof doc.revision === "number" ? doc.revision : "-";
-  const actions = active
+  const actions = canSave
     ? `<button class="btn primary" type="submit">Save config</button>
        <button class="btn ghost" type="button" data-action="maintenance-leave">Leave maintenance</button>`
-    : `<button class="btn primary" type="button" data-action="maintenance-enter">Enter maintenance</button>`;
+    : active
+      ? `<button class="btn primary" type="button" disabled>Save config</button>
+         <button class="btn ghost" type="button" data-action="maintenance-leave">Leave maintenance</button>`
+      : `<button class="btn primary" type="button" data-action="maintenance-enter">Enter maintenance</button>`;
 
-  return section("Definitive config", `<p class="hint">This is <span class="mono">state.json</span> verbatim: hosts, public key metadata, and per-module config. Secrets live in <span class="mono">vault.json</span> and runtime state in <span class="mono">runtime.json</span>; neither is editable here. The editor is read-only until maintenance mode is on. <span class="mono">schemaVersion</span> and <span class="mono">revision</span> are managed by the controller. Revision: <span class="mono">${esc(String(revision))}</span>.</p>
+  return section("Definitive config", `${broken ? `<div class="warnbox">This config is too deeply nested to render: ${esc(broken)}</div>` : ""}<p class="hint">This is <span class="mono">state.json</span> verbatim: hosts, public key metadata, and per-module config. Secrets live in <span class="mono">vault.json</span> and runtime state in <span class="mono">runtime.json</span>; neither is editable here. The editor is read-only until maintenance mode is on. <span class="mono">schemaVersion</span> and <span class="mono">revision</span> are managed by the controller. Revision: <span class="mono">${esc(String(revision))}</span>.</p>
     <form id="config-form">
-      <textarea class="config-editor" name="config" spellcheck="false" ${active ? "" : "readonly"} aria-label="Definitive config JSON">${esc(text)}</textarea>
+      <textarea class="config-editor" name="config" spellcheck="false" ${canSave ? "" : "readonly"} aria-label="Definitive config JSON">${esc(text)}</textarea>
       <div class="form-actions action-row">${actions}</div>
     </form>`);
 }

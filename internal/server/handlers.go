@@ -20,6 +20,42 @@ import (
 
 var hostNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
+// maxConfigDepth keeps module config shallow enough for the config editor's
+// JSON.stringify and for predictable validation.
+const maxConfigDepth = 64
+
+func jsonDepth(raw []byte) int {
+	depth, max := 0, 0
+	inString, escaped := false, false
+	for _, c := range raw {
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '{', '[':
+			depth++
+			if depth > max {
+				max = depth
+			}
+		case '}', ']':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return max
+}
+
 var (
 	sshUserRe    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
 	sshAddressRe = regexp.MustCompile(`^[A-Za-z0-9._:%\[\]][A-Za-z0-9._:%\[\]%-]{0,254}$`)
@@ -885,6 +921,9 @@ func (s *Server) putConfig(r *http.Request) (int, any, error) {
 	for name, raw := range doc.Config {
 		if !json.Valid(raw) {
 			return 0, nil, apperr.New(400, "config %q is not valid JSON", name)
+		}
+		if jsonDepth(raw) > maxConfigDepth {
+			return 0, nil, apperr.New(400, "config %q is nested too deeply", name)
 		}
 		if m, ok := s.opts.Registry.Get(name); ok && m.ValidateConfig != nil {
 			if err := m.ValidateConfig(hostIDs, raw); err != nil {

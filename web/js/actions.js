@@ -2,6 +2,7 @@ import { api, getToken } from "./api.js";
 import { state, modState } from "./state.js";
 import { MODULE_UI } from "./registry.js";
 import { toast } from "./dom.js";
+import { asArray } from "./util.js";
 import { renderPage } from "./render.js";
 
 async function loadAll() {
@@ -16,14 +17,14 @@ async function loadAll() {
       api("/api/config"),
       api("/api/maintenance"),
     ]);
-    state.health = health;
-    state.caps = caps.tools || {};
-    state.hosts = hosts.hosts || [];
-    state.keys = keys.keys || [];
-    state.modules = modules.modules || [];
-    state.audit = audit.entries || [];
-    state.configDoc = cfg && typeof cfg === "object" ? cfg : null;
-    state.maintenance = Boolean(maint && maint.active);
+	    state.health = health && typeof health === "object" ? health : { version: "" };
+	    state.caps = caps && typeof caps.tools === "object" && caps.tools ? caps.tools : {};
+	    state.hosts = asArray(hosts.hosts).filter((h) => typeof h === "object");
+	    state.keys = asArray(keys.keys).filter((k) => typeof k === "object");
+	    state.modules = asArray(modules.modules).filter((m) => m && typeof m.id === "string" && typeof m.name === "string");
+	    state.audit = asArray(audit.entries).filter((e) => e && typeof e === "object");
+	    state.configDoc = cfg && typeof cfg === "object" ? cfg : null;
+	    state.maintenance = Boolean(maint && maint.active);
     state.unauthorized = false;
   } catch (err) {
     if (err.code === "unauthorized") {
@@ -103,10 +104,10 @@ async function loadModuleSnapshot(moduleId) {
   const ms = modState(moduleId);
   try {
     const snap = await api(`/api/modules/${moduleId}/state`);
-    const hasData = snap.data !== null && snap.data !== undefined;
-    if (hasData) {
-      ms.data = snap.data;
-      ms.error = snap.error || null;
+	    const hasData = snap.data !== null && snap.data !== undefined && typeof snap.data === "object";
+	    if (hasData) {
+	      ms.data = snap.data;
+	      ms.error = typeof snap.error === "string" ? snap.error : null;
       ms.loading = false;
       ms.polls = 0;
     } else {

@@ -350,6 +350,14 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 		}
 		cfg := make(map[string]json.RawMessage, len(bundle.Config))
 		for name, raw := range bundle.Config {
+			if !json.Valid(raw) {
+				rollback()
+				return 0, nil, apperr.New(400, "config %q is not valid JSON", name)
+			}
+			if jsonDepth(raw) > maxConfigDepth {
+				rollback()
+				return 0, nil, apperr.New(400, "config %q is nested too deeply", name)
+			}
 			m, known := s.opts.Registry.Get(name)
 			if known && m.RemapHostIDs != nil {
 				remapped, err := m.RemapHostIDs(raw, hostMap)
