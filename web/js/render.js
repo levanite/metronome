@@ -12,6 +12,21 @@ import { closeModal } from "./modal.js";
 let moduleLoader = null;
 export function setModuleLoader(fn) { moduleLoader = fn; }
 let lastRouteKey = "";
+let lastSettingsTab = "";
+
+// Re-trigger a CSS animation that may already be applied to a persistent node.
+// A fresh node just gets the class; only a node that already carries it needs
+// the remove/reflow/add dance to restart.
+function restartAnimation(node, cls) {
+  if (!node) return;
+  if (!node.classList.contains(cls)) {
+    node.classList.add(cls);
+    return;
+  }
+  node.classList.remove(cls);
+  void node.offsetWidth; // force reflow so the animation restarts
+  node.classList.add(cls);
+}
 
 function currentRoute() {
   const hash = location.hash.replace(/^#\/?/, "");
@@ -134,19 +149,33 @@ function renderPage() {
 
   // Module side panels scroll internally; keep that position across re-renders
   // so editing a section near the bottom does not jump back to the top.
-  const prevSide = el("view").querySelector(".split-aside > .card");
+  const viewNode = el("view");
+  const prevSide = viewNode.querySelector(".split-aside > .card");
   const routeKey = route.name + (route.id ? `/${route.id}` : "");
   const prevTitle = prevSide ? (prevSide.querySelector(".panel-title")?.textContent || "") : "";
   const sideScroll = prevSide ? prevSide.scrollTop : 0;
+  const routeChanged = routeKey !== lastRouteKey;
+  const tabChanged = route.name === "settings" && state.settingsTab !== lastSettingsTab;
 
-  el("view").innerHTML = html;
-  paintDynamic(el("view"));
-  const nextSide = el("view").querySelector(".split-aside > .card");
+  // Animate the whole page when the route or settings tab changes; otherwise
+  // animate the detail panel only when its subject changed (e.g. picking a
+  // host). Plain data refreshes leave both alone. Start the view animation
+  // before swapping the markup so its first frame is the hidden one.
+  const animateView = routeChanged || tabChanged;
+  if (animateView) restartAnimation(viewNode, "view-enter");
+
+  viewNode.innerHTML = html;
+  paintDynamic(viewNode);
+  const nextSide = viewNode.querySelector(".split-aside > .card");
   const nextTitle = nextSide ? (nextSide.querySelector(".panel-title")?.textContent || "") : "";
-  if (nextSide && sideScroll && routeKey === lastRouteKey && nextTitle === prevTitle) {
+  if (nextSide && sideScroll && !routeChanged && nextTitle === prevTitle) {
     nextSide.scrollTop = sideScroll;
   }
+  if (!animateView && nextSide && nextTitle !== prevTitle) {
+    restartAnimation(nextSide, "panel-enter");
+  }
   lastRouteKey = routeKey;
+  lastSettingsTab = state.settingsTab;
   el("version").textContent = state.health.version ? `v${state.health.version}` : "";
   renderNav();
 
