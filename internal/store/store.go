@@ -22,6 +22,12 @@ const (
 	RuntimeVersion = 1
 )
 
+// Audit files rotate at 10 MiB. ListAudit reads the tail of both files, which
+// is enough for the UI's capped page without parsing the whole history.
+var auditRotateBytes int64 = 10 << 20
+
+const auditTailBytes int64 = 1 << 20
+
 // ErrConflict signals a uniqueness violation (e.g. duplicate host name).
 var ErrConflict = errors.New("already exists")
 
@@ -312,8 +318,9 @@ func Open(path string) (*Store, error) {
 		}
 	}
 
-	if audit, err := os.ReadFile(s.auditPath); err == nil {
-		s.auditSeq = strings.Count(string(audit), "\n")
+	s.auditSeq = auditSeqFromFile(s.auditPath + ".1")
+	if seq := auditSeqFromFile(s.auditPath); seq > s.auditSeq {
+		s.auditSeq = seq
 	}
 	ok = true
 	return s, nil
@@ -1294,6 +1301,9 @@ func (s *Store) Audit(action, target, detail, actor string) error {
 		return err
 	}
 
+	if info, err := os.Stat(s.auditPath); err == nil && info.Size() >= auditRotateBytes {
+		_ = os.Rename(s.auditPath, s.auditPath+".1")
+	}
 	f, err := os.OpenFile(s.auditPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
@@ -1303,30 +1313,71 @@ func (s *Store) Audit(action, target, detail, actor string) error {
 	return err
 }
 
+func auditSeqFromFile(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if lines[i] == "" {
+			continue
+		}
+		var e AuditEntry
+		if json.Unmarshal([]byte(lines[i]), &e) == nil && e.ID > 0 {
+			return e.ID
+		}
+	}
+	return 0
+}
+
+func readTail(path string, limit int64) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	start := info.Size() - limit
+	if start < 0 {
+		start = 0
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
 func (s *Store) ListAudit(limit int) []AuditEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	entries := []AuditEntry{}
-	data, err := os.ReadFile(s.auditPath)
-	if err != nil {
-		return entries
+	for _, path := range []string{s.auditPath + ".1", s.auditPath} {
+		for _, line := range strings.Split(string(readTail(path, auditTailBytes)), "\n") {
+			if line == "" {
+				continue
+			}
+			var e AuditEntry
+			if json.Unmarshal([]byte(line), &e) == nil && e.ID > 0 {
+				entries = append(entries, e)
+			}
+		}
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		if line == "" {
-			continue
-		}
-		var e AuditEntry
-		if json.Unmarshal([]byte(line), &e) == nil {
-			entries = append(entries, e)
-		}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	if limit > 0 && len(entries) > limit {
+		entries = entries[len(entries)-limit:]
 	}
 	// Newest first.
 	for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {
 		entries[i], entries[j] = entries[j], entries[i]
-	}
-	if limit > 0 && len(entries) > limit {
-		entries = entries[:limit]
 	}
 	return entries
 }
