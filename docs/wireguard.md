@@ -110,7 +110,7 @@ selected interface (linked by public keys), previews what will happen, and then
 copies it into the config.
 
 - Missing interfaces are created from discovery.
-- Existing interfaces are kept; only missing peers are added.
+- Existing peers keep their allowed IPs; endpoint and keepalive are refreshed.
 - Peer conflicts (same public key, different allowed IPs) are reported and the
 existing entry wins.
 - Unreachable hosts are skipped.

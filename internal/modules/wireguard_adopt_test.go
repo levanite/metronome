@@ -127,6 +127,25 @@ func TestWGExternalizeRefusesDifferentKey(t *testing.T) {
 	}
 }
 
+func TestMergeDesiredPeersRefreshesEndpoint(t *testing.T) {
+	dst := wgDesiredInterface{Peers: []wgDesiredPeer{{
+		PublicKey:  "K",
+		Endpoint:   "203.0.113.5:51820",
+		AllowedIPs: []string{"10.0.0.2/32"},
+	}}}
+	added, conflicts := mergeDesiredPeers(&dst, []wgDesiredPeer{{
+		PublicKey:  "K",
+		Endpoint:   "vpn.example.com:51820",
+		AllowedIPs: []string{"10.0.0.2/32"},
+	}})
+	if added != 0 || len(conflicts) != 0 {
+		t.Fatalf("added=%d conflicts=%v", added, conflicts)
+	}
+	if dst.Peers[0].Endpoint != "vpn.example.com:51820" {
+		t.Fatalf("endpoint = %q", dst.Peers[0].Endpoint)
+	}
+}
+
 func TestWGInterfaceKeyMode(t *testing.T) {
 	if mode, _, _ := wgInterfaceKeyMode(WGInterface{}); mode != "readonly" {
 		t.Fatalf("no-config mode = %q", mode)

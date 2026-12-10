@@ -396,6 +396,16 @@ func mergeDesiredPeers(dst *wgDesiredInterface, peers []wgDesiredPeer) (int, []s
 			if !sameStrings(dst.Peers[i].AllowedIPs, p.AllowedIPs) {
 				conflicts = append(conflicts, p.PublicKey)
 			}
+			// Endpoint and keepalive are refreshed from discovery, so a literal
+			// hostname replaces an IP that wg show had resolved.
+			if p.Endpoint != "" {
+				dst.Peers[i].Endpoint = p.Endpoint
+			}
+			dst.Peers[i].PersistentKeepalive = p.PersistentKeepalive
+			if p.HostID != "" {
+				dst.Peers[i].HostID = p.HostID
+				dst.Peers[i].Interface = p.Interface
+			}
 			continue
 		}
 		dst.Peers = append(dst.Peers, p)
