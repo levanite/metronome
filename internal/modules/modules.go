@@ -99,6 +99,15 @@ func HostIDs(st *store.Store) map[string]bool {
 	return ids
 }
 
+// HostNames maps host ids to their display names.
+func HostNames(st *store.Store) map[string]string {
+	names := map[string]string{}
+	for _, h := range st.ListHosts() {
+		names[h.ID] = h.Name
+	}
+	return names
+}
+
 func (r *Registry) Register(m *Module) {
 	r.order = append(r.order, m)
 	r.byID[m.ID] = m
@@ -293,5 +302,6 @@ func Build(caps map[string]bool) *Registry {
 	r.Register(WireGuard())
 	r.Register(Disks())
 	r.Register(Kernel())
+	r.Register(Stacks())
 	return r
 }
