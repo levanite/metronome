@@ -14,8 +14,8 @@ covers conventions and work that is **planned but not built**.
 - Modules declare required tools in `Requires`. The registry hides a module when
   a tool is missing; do not add separate tool checks elsewhere.
 - Preserve the security invariants: private keys and host passwords are
-  encrypted at rest and never returned; Compose variable values are encrypted
-  at rest and never returned; Compose and env files are plaintext config;
+  encrypted at rest and never returned; env secret values are encrypted at rest
+  and never returned; Compose and env files are plaintext config;
   discovery never reads WireGuard private or preshared keys, private-key file
   contents (metadata only), or disk serial numbers, WWNs, or keys.
 - The UI is plain ES modules with no bundler. CSP blocks inline styles, so
@@ -23,7 +23,7 @@ covers conventions and work that is **planned but not built**.
   hash-based.
 - The definitive config editor reads and writes the split declarative files
   (`hosts.json`, `keys.json`, `modules/*.json`) plus module attachments
-  (`stacks/*/compose.yaml`, `stacks/*/*.env`) through `/api/config/files`.
+  (`stacks/*/compose.yaml`, `stacks/env/*.env`) through `/api/config/files`.
   `state.json` is a controller-managed manifest (`schemaVersion`, `revision`).
   Everything is recomposed into one document for validation and written
   atomically. The editor is read-only until maintenance mode is on; maintenance
@@ -176,35 +176,26 @@ one installer: detect the package manager (apt, dnf, yum, apk, pacman), check
 what is missing, install only that, and return clear errors. Do not add
 per-module install scripts or duplicate checks.
 
-### Compose stacks follow-ups
+### Containers follow-ups
 
-- Per-stack export/download (a zip of `compose.yaml` plus referenced env files).
-  The controller layout is already portable for manual copying.
-- Image update/rollback and a per-stack pull policy.
+- Per-deployment export/download (a zip of `compose.yaml` plus selected env
+  files). The controller layout is already portable for manual copying.
+- Image update/rollback and a per-deployment pull policy.
 - Async deploy with a log stream; deploys are currently synchronous and capped
   at four minutes.
-- Live container status per stack; discovery only reports project presence.
-- Removal currently deletes the definition only. Offer an explicit "remove
-  remote files" scope.
-- Install `docker`/`compose` through the shared package abstraction.
-- Per-host env value overrides, or pulling individual values from the vault.
-- Compose variable names are unique, so one placeholder cannot hold different
-  values per host or stack. Allow duplicate names with disjoint scopes if that
-  need appears.
-- Stream Compose/env files to the target over stdin instead of embedding base64
-  content in the remote command line, where local users can briefly see file
-  content and resolved Compose variable values in `ps`.
+- Live container status per deployment; discovery only reports project presence.
+- Offer an explicit volume-removal scope when deleting a deployment.
+- Warn on save when a Compose file uses a relative bind mount, which resolves on
+  the controller rather than the host.
+- Report socket-scope drift when a host's preferred rootless/rootful daemon
+  socket changes between scans.
+- Install `docker`/`podman` through the shared package abstraction.
 
 ### UI follow-ups
 
-- Unify target selection. Stack and env-file forms use inline chips; Compose
-  variables use a Configure Targets modal. Pick one pattern and reuse it.
-- Make env-file navigation consistent with the rest of the Stacks page. Env
-  files stay stack-owned; the submenu and editor should not feel like a separate
-  flow.
-- Align action rows and empty states across the Stacks and Secrets pages.
-- Rename "Create stack" to "Add stack" for a new stack and "Save stack" for an
-  edit; "Create" reads like "deploy now".
+- Unify target selection. Deployment and resource forms use slightly different
+  chip layouts; pick one pattern and reuse it.
+- Align action rows and empty states across the Containers and Secrets pages.
 - Promote module secret panels to a server-provided registry if a second module
   needs one; today the Secrets page hook is `MODULE_UI[id].secretsView`.
 - Distro icon chip in the Hosts list, reading `/etc/os-release` over SSH in the

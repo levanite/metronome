@@ -54,8 +54,8 @@ Secrets are host-centric: pick a host, then copy its public key, set SSH and sud
 passwords, or rotate its key. Values are encrypted and never returned.
 
 Modules can contribute a panel to the Secrets page through
-`MODULE_UI[id].secretsView`, so the page does not hardcode module-specific
-secrets. The Stacks module uses this for Compose variables when it is enabled.
+`MODULE_UI[id].secretsView` when they own secrets that do not belong on their
+own page.
 
 Deleting a host or a key opens a confirmation modal that requires typing the
 resource name. Before deleting a key, the server revokes it from every host that

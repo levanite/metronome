@@ -11,11 +11,11 @@ and an append-only `audit.log`.
 - `modules/<name>.json` holds one module's config, for example
   `modules/wireguard.json`. Adding or removing a file adds or removes that
   module's config on the next start.
-- `stacks/<id>/compose.yaml` and `stacks/<id>/<name>.env` are module-owned
+- `stacks/<id>/compose.yaml` and `stacks/env/<name>.env` are module-owned
   declarative attachments. They are written through the same journal as the
   JSON config.
 - `vault.json` holds the encryption salt and ciphertext for SSH/sudo passwords,
-  private keys, and module-managed secrets such as Compose variable values.
+  private keys, and module-managed secrets such as env secret values.
   Mode 0600. Values are encrypted with `HOMELAB_PASSPHRASE`; the file is never
   returned by the API.
 - `runtime.json` holds host status, latency, detected distro, and check
@@ -48,7 +48,7 @@ files so a restart stays paused.
 Adding or rotating key material is not possible from the config editor; it still
 happens on the Secrets page. Removing a host or key from the config also prunes
 its encrypted material from `vault.json` and its entry in `runtime.json`.
-Removing a Compose variable from the config prunes its encrypted value as well.
+Removing an env secret from the config prunes its encrypted value as well.
 
 Module config is validated against the hosts in the config: `kernel.hosts`,
 `wireguard.<hostId>/<iface>` entries, managed peer references, and Compose stack

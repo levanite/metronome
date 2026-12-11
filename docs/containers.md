@@ -1,0 +1,253 @@
+# Containers
+
+Manage Docker or Podman Compose projects and deploy them to hosts or groups.
+Compose runs on the controller; each target host only needs its Docker or Podman
+daemon. No Compose package is installed on the host.
+
+## Model
+
+Three separate things:
+
+- **Templates** own a Compose file. They are reusable and are not deployed on
+  their own.
+- **Env files** are shared, user-named files. They are not owned by a template or
+  deployment, so two deployments can apply the same file.
+- **Deployments** are a template plus selected env files (with their secrets)
+  and one or more targets. A deployment is the Compose project and can be rerun;
+  applying the same state twice changes nothing.
+
+Secrets belong to env files: each env file can carry encrypted values that are
+injected as env lines when a deployment selects it.
+
+## Controller layout
+
+```
+modules/stacks.json                    templates, env files, deployments
+stacks/<template-id>/compose.yaml      the Compose file
+stacks/env/<name>.env                  a shared env file
+```
+
+`vault.json` holds env secret values. The definitive config editor lists the
+JSON and the files under `stacks/`, so they can be edited like any other
+declarative config. Env file content is plaintext config and appears in exports;
+attached secrets stay encrypted in the vault.
+
+```json
+{
+  "templates": {
+    "immich": { "name": "Immich" }
+  },
+  "envFiles": {
+    "immich.env": {
+      "name": "immich.env",
+      "description": "Shared Immich values",
+      "secrets": [
+        { "id": "0123456789abcdef", "name": "DB_PASSWORD", "description": "Postgres password" }
+      ]
+    },
+    "immich-edge.env": { "name": "immich-edge.env" }
+  },
+  "deployments": {
+    "immich": {
+      "name": "Immich",
+      "template": "immich",
+      "envFiles": ["immich.env", "immich-edge.env"],
+      "targets": [{ "type": "group", "name": "media" }]
+    }
+  }
+}
+```
+
+Template and deployment ids are slugs of their names and are used as the Compose
+project name. Renaming a deployment changes its display name only; the project
+keeps the original id.
+
+Targets may be hosts or groups. A group match uses the host's `groupName`; there
+is no separate group record, so adding a host to a group includes it
+automatically.
+
+Env files are applied in the order listed on the deployment. Later files
+override earlier keys. The UI lists them in name order when you build a
+deployment.
+
+## Pages
+
+- **Overview** shows deployments with per-host status and any Compose projects on
+  the hosts that no deployment manages.
+- **Configurations** lists templates and shared env files. Both are edited in
+  modals. A template that is used by a deployment cannot be deleted; deleting an
+  env file removes it from every deployment that used it.
+- **Networks** and **Volumes** list what each host's daemon reports, with add and
+  delete actions. The daemon refuses to delete one that is still in use; the
+  engine's built-in networks are hidden.
+- **Settings** shows discovery details.
+
+Discovery is automatic: it runs when the page opens, after a change, and every
+five minutes. There is no manual re-scan button.
+
+## Deploy
+
+The controller runs Compose against each target host's daemon. It finds a socket
+as the SSH login user, preferring rootless over rootful and Docker over Podman
+within a scope:
+
+1. `$XDG_RUNTIME_DIR/docker.sock` (rootless Docker)
+2. `$XDG_RUNTIME_DIR/podman/podman.sock` (rootless Podman)
+3. `/var/run/docker.sock` (rootful Docker)
+4. `/run/podman/podman.sock` (rootful Podman)
+
+The chosen socket must be readable and writable by the SSH user. Rootless
+sockets belong to that user. A rootful socket usually requires membership in the
+`docker` group.
+
+For each host the controller:
+
+1. Writes the Compose file and every selected env file to a private temp
+   directory, plus the merged content as `.env`.
+2. Opens an SSH connection and runs a small proxy in the login user's shell
+   (`socat`, or the engine's `system dial-stdio`) that bridges the daemon socket
+   to the SSH stream. A local Unix socket accepts connections and carries each
+   one over its own SSH session.
+3. Runs the local Compose client with `DOCKER_HOST` pointing at that socket:
+   `docker-compose --project-name <deployment> --file compose.yaml up -d
+   --remove-orphans`.
+4. Closes the sessions and deletes the temp files.
+
+The proxy runs in the user's shell rather than having sshd open the socket, so
+SELinux policy does not need to grant `sshd_session_t` access to the daemon
+socket.
+
+Nothing is copied to the host. Container images are pulled by the host's daemon,
+not by the controller.
+
+Because Compose runs on the controller, **volume and bind-mount sources in the
+Compose file must be absolute paths that exist on the target host.** A relative
+path such as `./data` is resolved on the controller and will not point at the
+host. `build:` contexts are read by the controller, so their files must be in the
+template's folder.
+
+Each selected env file is written into the project directory under its own name,
+so a Compose file can reference it with `env_file: <name>.env`. The files are
+also merged in deployment order into **`stack.env`** and **`.env`**. `stack.env`
+is the stable name a generic template can inject; `.env` is what Compose reads
+for interpolation automatically. Comments and unknown lines are kept, and a
+later value wins. The UI reports which keys were overridden.
+
+The two mechanisms do different things:
+
+- The merged `.env` only feeds Compose interpolation (`${VAR}` in `compose.yaml`).
+  It does not set the container's environment.
+- A container receives the values only through `env_file:` in the service, or
+  through `environment:` entries that reference `${VAR}`.
+
+An env file is present in the project directory only when the deployment selects
+it, so `env_file: app.env` fails if `app.env` is not checked on that deployment.
+
+This matches Compose: `.env` is for interpolation, `env_file:` is for container
+environment. To use the same selection for both, list the files in the service,
+or use the generated `stack.env`:
+
+```yaml
+services:
+  app:
+    image: example/app:${TAG}
+    env_file:
+      - stack.env
+```
+
+`stack.env` is always the merged set of selected files. Selecting an env file
+never forces it into a container. Templates that only need interpolation (image
+tags, bind-mount paths, ports) should not add `env_file:`, and templates that use
+`environment: - NAME=${NAME}` do not need it either.
+
+**Stop** runs `docker-compose --project-name <deployment> down
+--remove-orphans`. It does not read the Compose file, so it still works when env
+values or bind mounts are incomplete. Volumes are kept.
+
+**Delete** asks for confirmation, tries to stop the deployment on every target,
+then removes the definition. Stop failures (an unreachable host, or no running
+containers) are reported but do not block deletion. The template, env files, and
+volumes are kept.
+
+Deleting a deployment leaves its template, env files, and secret values in place.
+The env files can be used by another deployment; delete them explicitly to
+remove their secrets.
+
+Deploy and stop are synchronous and capped at four minutes for the whole run, so
+they fit inside the controller's HTTP timeout. Large image pulls that exceed that
+should be pre-pulled on the host.
+
+## Secrets
+
+Secrets belong to an env file, not to the whole module. Add them in the env file
+editor under **Configurations**; each has a name (the env key), an optional
+description, and a value.
+
+- The value is encrypted in `vault.json` and never returned by the API.
+- The stored env content stays plaintext. At deploy time each secret is added as
+  a `NAME=value` line, as if it had always been in the file.
+- A line in the content with the same name wins, so an explicit value or
+  placeholder in the file is respected.
+- Different env files can hold the same key with different values. A deployment
+  selects env files, so per-host differences come from selecting different
+  files.
+- Removing a secret from an env file deletes its value. Deleting an env file
+  deletes all of its secret values.
+- Values are limited to one line and 8 KB.
+
+The value field is write-only. On edit, leaving it blank keeps the current value;
+tick **Clear** to remove it. Secret metadata (id, name, description) is
+non-secret config; only the value is in the vault.
+
+## Env files
+
+Env files are edited under **Configurations**. A name must end in `.env` and is
+unique across the module. `stack.env` and `.env` are reserved for the generated
+merged file. Renaming updates every deployment that references the file.
+
+Env files are applied only when a deployment selects them, so a shared file that
+is not selected has no effect. Content is included in plaintext config exports,
+so put secrets in the env file's secret list instead of writing them in the
+content.
+
+Compose files themselves are declarative config, so avoid putting secrets
+directly in the Compose YAML; attach them to an env file and use `${VAR}` where
+the value is needed.
+
+## Networks and volumes
+
+The Networks and Volumes tabs list what each scanned host's daemon reports. The
+Networks tab hides the engine's built-in networks (`bridge`, `host`, `none`,
+`podman`). Add and delete use the daemon's Docker-compatible API over the
+forwarded socket, so no extra CLI is needed on the controller or the host.
+
+Deleting a network or volume that is still in use fails with the daemon's error.
+Volumes are never removed by Stop or by deleting a deployment.
+
+## Discovery
+
+The module scans each host over SSH for Docker/Podman versions and daemon
+sockets, lists Compose projects through a forwarded socket, and reads networks
+and volumes through the same daemon. It is read-only except for the explicit
+network/volume add and delete actions. A host with no accessible socket reports
+the reason and no projects.
+
+## Requirements
+
+- The controller image includes the Compose client. A build without it hides the
+  Containers module.
+- Each target host needs Docker or Podman running with a daemon socket.
+- The SSH login user must be able to use that socket.
+- The target needs `socat`, or a Podman/Docker CLI with `system dial-stdio`
+  (both are standard).
+
+## Limits
+
+- Compose file: 128 KB per template.
+- Total Containers metadata: 220 KB.
+- Env file content: 128 KB per file.
+- Env secret value: 8 KB, single line.
+- Template and deployment ids are slugs of the name and cannot be changed by
+  renaming.
+- A deployment cannot be deployed until its template has a Compose file and it
+  has at least one target.

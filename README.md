@@ -8,8 +8,8 @@ it, but does not use Ansible. The controller is a single Go binary that talks to
 hosts over SSH, with an embedded web UI.
 
 > Status: early. Hosts, secrets, health checks, and the modules for WireGuard,
-> storage, kernel parameters, and Compose stacks work. Planned work is tracked
-> in `AGENTS.md`.
+> storage, kernel parameters, and containers work. Planned work is tracked in
+> `AGENTS.md`.
 
 ## Requirements
 
@@ -41,15 +41,15 @@ A module declares the tools it needs, so unavailable ones are hidden. Built in:
   `docs/disks.md`).
 - **kernel** manages sysctl parameters per group and host (see
   `docs/kernel.md`).
-- **stacks** manages Docker or Podman Compose files and env files, assigned to
-  hosts or groups, and deploys them over SSH (see `docs/stacks.md`).
+- **containers** manages Compose templates, shared env files, and deployments to
+  hosts or groups, and deploys them over SSH (see `docs/containers.md`).
 
 ## Security
 
 - Private keys and host passwords are encrypted at rest (PBKDF2-SHA256 +
-  AES-256-GCM) and never returned by the API. Compose variable values are also
-  encrypted at rest and never returned; Compose files and env files are plaintext
-  config.
+  AES-256-GCM) and never returned by the API. Env secret values are also
+  encrypted at rest and never returned; env file content and Compose files are
+  plaintext config.
 - Key rotation installs only the public key and verifies login before replacing
   the old key.
 - Deleting a host or key requires a typed confirmation. A key is revoked from
@@ -63,7 +63,7 @@ A module declares the tools it needs, so unavailable ones are hidden. Built in:
 ## API
 
 JSON over `/api/*`. The main resources are `hosts`, `keys`, `modules`, `stacks`
-(including their env files), `stack-vars`, `config`, `maintenance`,
+(templates, env files, and deployments), `config`, `maintenance`,
 `export`/`import`, and `audit`; only `health` needs no auth, every other API
 route requires the token.
 Routes are defined in `internal/server/server.go`. `GET /api/config` returns the
@@ -76,7 +76,7 @@ whole config.
 - `ui.md`: UI design and implementation.
 - `storage.md`: state, vault, and runtime files.
 - `wireguard.md`, `disks.md`, `kernel.md`: modules.
-- `stacks.md`: Docker Compose stacks and env files.
+- `containers.md`: container deployments, Compose files, and env files.
 - `backup.md`: import and export.
 - `AGENTS.md`: repo conventions and planned work.
 
