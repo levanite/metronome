@@ -379,10 +379,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 	configApplied := false
 	overwrite := r.PostFormValue("overwriteConfig")
 	if (overwrite == "true" || overwrite == "on" || overwrite == "1") && bundle.Config != nil {
-		localIDs := map[string]bool{}
-		for _, h := range s.opts.Store.ListHosts() {
-			localIDs[h.ID] = true
-		}
+		localHosts := s.opts.Store.ListHosts()
 		cfg := make(map[string]json.RawMessage, len(bundle.Config))
 		for name, raw := range bundle.Config {
 			if !json.Valid(raw) {
@@ -403,7 +400,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 				raw = remapped
 			}
 			if known && m.ValidateConfig != nil {
-				if err := m.ValidateConfig(localIDs, raw); err != nil {
+				if err := m.ValidateConfig(localHosts, raw); err != nil {
 					rollback()
 					return 0, nil, err
 				}

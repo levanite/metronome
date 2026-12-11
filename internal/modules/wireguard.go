@@ -435,11 +435,12 @@ type wgDesiredPeer struct {
 	PersistentKeepalive int      `json:"persistentKeepalive,omitempty"`
 }
 
-func validateWireGuardConfig(hostIDs map[string]bool, raw json.RawMessage) error {
+func validateWireGuardConfig(hosts []store.Host, raw json.RawMessage) error {
 	cfg, err := decodeWireGuardConfig(raw)
 	if err != nil {
 		return apperr.New(400, "wireguard: %v", err)
 	}
+	hostIDs := hostIDSet(hosts)
 	for key, i := range cfg {
 		hostID, iface, ok := splitWGConfigKey(key)
 		if !ok {
@@ -544,7 +545,7 @@ func saveWireGuardConfig(st *store.Store, cfg wireguardConfig) error {
 	if err != nil {
 		return err
 	}
-	if err := validateWireGuardConfig(HostIDs(st), raw); err != nil {
+	if err := validateWireGuardConfig(st.ListHosts(), raw); err != nil {
 		return err
 	}
 	return st.UpdateModuleConfig("wireguard", func(json.RawMessage) (json.RawMessage, error) {
@@ -571,7 +572,7 @@ func saveWGHooks(ctx *Context, input map[string]any) (any, error) {
 	// Config is the source of truth; persist before touching the host. The
 	// read-modify-write runs under the store lock so concurrent hook saves for
 	// different interfaces do not drop each other.
-	ids := HostIDs(ctx.Store)
+	hosts := ctx.Store.ListHosts()
 	if err := ctx.Store.UpdateModuleConfig("wireguard", func(raw json.RawMessage) (json.RawMessage, error) {
 		cfg := parseWireGuardConfig(raw)
 		key := wgConfigKey(hostID, iface)
@@ -583,7 +584,7 @@ func saveWGHooks(ctx *Context, input map[string]any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := validateWireGuardConfig(ids, out); err != nil {
+		if err := validateWireGuardConfig(hosts, out); err != nil {
 			return nil, err
 		}
 		return out, nil

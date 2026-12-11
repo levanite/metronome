@@ -326,7 +326,13 @@ func TestStackEnvRenameMovesAttachment(t *testing.T) {
 	}
 	h1, h2 := createHost("edge-1"), createHost("edge-2")
 
-	status, stack := call(t, ts, "POST", "/api/stacks", map[string]any{"name": "App"}, "")
+	status, stack := call(t, ts, "POST", "/api/stacks", map[string]any{
+		"name": "App",
+		"targets": []map[string]any{
+			{"type": "host", "id": h1},
+			{"type": "host", "id": h2},
+		},
+	}, "")
 	if status != http.StatusCreated {
 		t.Fatalf("create stack: %d %v", status, stack)
 	}
@@ -357,5 +363,36 @@ func TestStackEnvRenameMovesAttachment(t *testing.T) {
 	}
 	if content, ok := st.Attachment("stacks/" + stackID + "/app-edge-2.env"); !ok || content != "A=1\n" {
 		t.Fatalf("moved env attachment = %q ok=%v", content, ok)
+	}
+}
+
+func TestStackEnvTargetMustBeAssignedToStack(t *testing.T) {
+	ts, _ := newTestServer(t, "")
+	createHost := func(name string) string {
+		status, host := call(t, ts, "POST", "/api/hosts", map[string]any{
+			"name": name, "address": "127.0.0.1", "port": 1, "username": "root",
+		}, "")
+		if status != http.StatusCreated {
+			t.Fatalf("create host %s: %d %v", name, status, host)
+		}
+		id, _ := host["id"].(string)
+		return id
+	}
+	assigned, other := createHost("edge-1"), createHost("edge-2")
+
+	status, stack := call(t, ts, "POST", "/api/stacks", map[string]any{
+		"name": "App", "targets": []map[string]any{{"type": "host", "id": assigned}},
+	}, "")
+	if status != http.StatusCreated {
+		t.Fatalf("create stack: %d %v", status, stack)
+	}
+	stackID, _ := stack["id"].(string)
+
+	status, body := call(t, ts, "POST", "/api/stacks/"+stackID+"/envs", map[string]any{
+		"label": "app", "content": "A=1\n",
+		"targets": []map[string]any{{"type": "host", "id": other}},
+	}, "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("env target outside stack: status %d %v", status, body)
 	}
 }

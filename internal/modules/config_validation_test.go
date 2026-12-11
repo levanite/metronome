@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"homelab/internal/store"
 )
 
 func TestValidateModuleConfigs(t *testing.T) {
@@ -44,10 +46,10 @@ func TestValidateModuleConfigs(t *testing.T) {
 			`{"hooks":{"h1":{"wg0":{"postUp":["nft -f x"]}}},"interfaces":{"h1":{"wg0":{"addresses":["10.0.0.1/24"]}}}}`, true},
 	}
 
-	hostIDs := map[string]bool{"h1": true}
+	hosts := []store.Host{{ID: "h1"}}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := tc.mod.ValidateConfig(hostIDs, json.RawMessage(tc.raw))
+			err := tc.mod.ValidateConfig(hosts, json.RawMessage(tc.raw))
 			if tc.wantErr && err == nil {
 				t.Fatal("expected validation error")
 			}

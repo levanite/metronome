@@ -30,8 +30,9 @@ declarative config.
 Assignments describe scope:
 
 - A stack's `targets` are where it deploys.
-- An env file's `targets` refine which of those hosts receive it. An env file
-  with no targets applies to every host the stack deploys to.
+- An env file's `targets` refine which of those hosts receive it. They must
+  resolve to a subset of the stack's targets, and an env file with no targets
+  applies to every host the stack deploys to.
 
 A group match uses the host's `groupName`; there is no separate group record, so
 adding a host to a group automatically includes it.
@@ -174,7 +175,8 @@ file. Reference a Compose variable instead.
 
 An env file with no assignments applies to every host the stack deploys to,
 which is useful for shared defaults. A host must be in the stack's targets to be
-deployed at all.
+deployed at all, so an env file cannot target a host outside the stack: the
+editor disables those hosts and the server rejects the assignment.
 
 Compose files themselves are declarative config, so avoid putting secrets
 directly in the Compose YAML; reference `${VAR}` from an env file or a Compose

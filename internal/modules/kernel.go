@@ -530,11 +530,12 @@ func saveKernelHostValues(st *store.Store, hostID string, values map[string]stri
 	})
 }
 
-func validateKernelConfig(hostIDs map[string]bool, raw json.RawMessage) error {
+func validateKernelConfig(hosts []store.Host, raw json.RawMessage) error {
 	var cfg kernelConfig
 	if err := decodeConfig(raw, &cfg); err != nil {
 		return apperr.New(400, "kernel: %v", err)
 	}
+	hostIDs := hostIDSet(hosts)
 	for group, values := range cfg.Groups {
 		if !kernelGroupRe.MatchString(group) {
 			return apperr.New(400, "kernel: invalid group name %q", group)

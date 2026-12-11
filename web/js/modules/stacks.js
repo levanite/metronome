@@ -122,14 +122,31 @@ function envForm(ui) {
   }
 
   const label = e.label || (e.name ? e.name.replace(/\.env$/i, "") : "");
-  const groupChecks = groupNames().map((name) => `
-    <label class="stack-check"><input type="checkbox" name="targets" value="group:${esc(name)}" ${hasTarget(e.targets, "group", name) ? "checked" : ""}>
-      <span class="mono">${esc(name)}</span><span class="muted small">${hostCountInGroup(name)} host${hostCountInGroup(name) === 1 ? "" : "s"}</span>
-    </label>`).join("");
-  const hostChecks = asArray(state.hosts).map((h) => `
-    <label class="stack-check"><input type="checkbox" name="targets" value="host:${esc(h.id)}" ${hasTarget(e.targets, "host", h.id) ? "checked" : ""}>
-      <span>${esc(h.name)}</span>${h.groupName ? `<span class="tag">${esc(h.groupName)}</span>` : ""}
-    </label>`).join("");
+  const stackHosts = new Set(asArray(stack.hostIds));
+  const groupCovered = (name) => {
+    const members = asArray(state.hosts).filter((h) => h.groupName === name);
+    return members.length > 0 && members.every((h) => stackHosts.has(h.id));
+  };
+  const groupChecks = groupNames().map((name) => {
+    const checked = hasTarget(e.targets, "group", name);
+    const covered = groupCovered(name);
+    const disabled = !covered && !checked;
+    const why = covered ? "" : "Not every host in this group is assigned to the stack. Assign the group or all of its hosts first.";
+    return `
+    <label class="stack-check${disabled ? " is-disabled" : ""}" ${why ? `title="${esc(why)}"` : ""}><input type="checkbox" name="targets" value="group:${esc(name)}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}>
+      <span class="mono">${esc(name)}</span><span class="muted small">${hostCountInGroup(name)} host${hostCountInGroup(name) === 1 ? "" : "s"}${covered ? "" : " \u00b7 not assigned"}</span>
+    </label>`;
+  }).join("");
+  const hostChecks = asArray(state.hosts).map((h) => {
+    const checked = hasTarget(e.targets, "host", h.id);
+    const inScope = stackHosts.has(h.id);
+    const disabled = !inScope && !checked;
+    const why = inScope ? "" : "This host is not assigned to the stack. Add it under the stack's assignments first.";
+    return `
+    <label class="stack-check${disabled ? " is-disabled" : ""}" ${why ? `title="${esc(why)}"` : ""}><input type="checkbox" name="targets" value="host:${esc(h.id)}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}>
+      <span>${esc(h.name)}</span>${h.groupName ? `<span class="tag">${esc(h.groupName)}</span>` : ""}${inScope ? "" : `<span class="muted small">not assigned</span>`}
+    </label>`;
+  }).join("");
 
   return panel(`<div class="panel-head">
       <div class="grow">
@@ -145,7 +162,7 @@ function envForm(ui) {
       </div>
       <div class="stack-block">
         <div class="strong small">Assignments</div>
-        <p class="hint">This env file is merged only on hosts covered here. No assignments means every stack host.</p>
+        <p class="hint">This env file is merged only on the hosts covered here, and only hosts assigned to the stack can be selected. No assignments means every stack host.</p>
         <div class="stack-subhead">Groups</div>
         <div class="stack-checks">${groupChecks || `<p class="muted small">No groups.</p>`}</div>
         <div class="stack-subhead">Hosts</div>

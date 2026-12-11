@@ -50,7 +50,7 @@ func probeTimeout(st *store.Store) time.Duration {
 	return d
 }
 
-func validateProbeConfig(_ map[string]bool, raw json.RawMessage) error {
+func validateProbeConfig(_ []store.Host, raw json.RawMessage) error {
 	var cfg probeConfig
 	if err := decodeConfig(raw, &cfg); err != nil {
 		return apperr.New(400, "probe: %v", err)

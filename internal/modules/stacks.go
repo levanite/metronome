@@ -328,7 +328,7 @@ func parseStacksConfig(raw json.RawMessage) (StacksConfig, error) {
 // commit.
 func SaveStacks(st *store.Store, cfg StacksConfig) error {
 	normalizeStacksConfig(&cfg)
-	if err := ValidateStacks(HostIDs(st), cfg); err != nil {
+	if err := ValidateStacks(st.ListHosts(), cfg); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(cfg)
@@ -346,7 +346,7 @@ func SaveStacks(st *store.Store, cfg StacksConfig) error {
 // SaveStacksWithFiles runs a read-modify-write of the stacks metadata and
 // upserts or removes declarative files in the same commit.
 func SaveStacksWithFiles(st *store.Store, mutate func(*StacksConfig) error, upsert map[string]string, remove []string) error {
-	hostIDs := HostIDs(st)
+	hosts := st.ListHosts()
 	return st.UpdateModuleConfigWithFiles("stacks", func(raw json.RawMessage) (json.RawMessage, error) {
 		cfg, err := parseStacksConfig(raw)
 		if err != nil {
@@ -356,7 +356,7 @@ func SaveStacksWithFiles(st *store.Store, mutate func(*StacksConfig) error, upse
 			return nil, err
 		}
 		normalizeStacksConfig(&cfg)
-		if err := ValidateStacks(hostIDs, cfg); err != nil {
+		if err := ValidateStacks(hosts, cfg); err != nil {
 			return nil, err
 		}
 		saved, err := json.Marshal(cfg)
@@ -384,18 +384,13 @@ func (c StacksConfig) ResolveHostIDs(st *store.Store, targets []StackTarget) []s
 }
 
 func (c StacksConfig) targetHostSet(st *store.Store, targets []StackTarget) map[string]bool {
+	return resolveTargetSet(st.ListHosts(), targets)
+}
+
+// resolveTargetSet resolves host and group targets to a host id set. Unknown
+// host ids still enter the set; callers use ResolveHostIDs to filter them.
+func resolveTargetSet(hosts []store.Host, targets []StackTarget) map[string]bool {
 	set := map[string]bool{}
-	var hosts []store.Host
-	needHosts := false
-	for _, t := range targets {
-		if t.Type == "group" {
-			needHosts = true
-			break
-		}
-	}
-	if needHosts {
-		hosts = st.ListHosts()
-	}
 	for _, t := range targets {
 		switch t.Type {
 		case "host":
@@ -506,18 +501,19 @@ func PruneStackVariableSecrets(st *store.Store) {
 	}
 }
 
-func validateStacksConfig(hostIDs map[string]bool, raw json.RawMessage) error {
+func validateStacksConfig(hosts []store.Host, raw json.RawMessage) error {
 	var cfg StacksConfig
 	if err := decodeConfig(raw, &cfg); err != nil {
 		return apperr.New(400, "stacks: %v", err)
 	}
 	normalizeStacksConfig(&cfg)
-	return ValidateStacks(hostIDs, cfg)
+	return ValidateStacks(hosts, cfg)
 }
 
 // ValidateStacks checks ids, names, references, and targets. It is called both
 // for hand-edited config and for API writes.
-func ValidateStacks(hostIDs map[string]bool, cfg StacksConfig) error {
+func ValidateStacks(hosts []store.Host, cfg StacksConfig) error {
+	hostIDs := hostIDSet(hosts)
 	if err := validateRemoteDir(cfg.RemoteDir, "default remote directory"); err != nil {
 		return err
 	}
@@ -556,9 +552,16 @@ func ValidateStacks(hostIDs map[string]bool, cfg StacksConfig) error {
 		}
 		projects[project] = id
 
+		if err := validateStackTargets(hostIDs, s.Targets, fmt.Sprintf("stack %q", s.Name)); err != nil {
+			return err
+		}
+		stackHosts := resolveTargetSet(hosts, s.Targets)
 		seenEnv := map[string]bool{}
 		for _, env := range s.EnvFiles {
 			if err := validateStackEnv(hostIDs, env, fmt.Sprintf("stack %q", s.Name)); err != nil {
+				return err
+			}
+			if err := validateEnvScope(hosts, stackHosts, s.Name, env); err != nil {
 				return err
 			}
 			key := strings.ToLower(strings.TrimSpace(env.Name))
@@ -566,9 +569,6 @@ func ValidateStacks(hostIDs map[string]bool, cfg StacksConfig) error {
 				return apperr.New(400, "stacks: stack %q has a duplicate env file %q", s.Name, env.Name)
 			}
 			seenEnv[key] = true
-		}
-		if err := validateStackTargets(hostIDs, s.Targets, fmt.Sprintf("stack %q", s.Name)); err != nil {
-			return err
 		}
 	}
 
@@ -648,6 +648,28 @@ func validateStackTargets(hostIDs map[string]bool, targets []StackTarget, where 
 		default:
 			return apperr.New(400, "stacks: %s: target type must be 'host' or 'group'", where)
 		}
+	}
+	return nil
+}
+
+func validateEnvScope(hosts []store.Host, stackHosts map[string]bool, stackName string, env StackEnv) error {
+	if len(env.Targets) == 0 {
+		return nil
+	}
+	envHosts := resolveTargetSet(hosts, env.Targets)
+	outside := []string{}
+	for _, h := range hosts {
+		if !envHosts[h.ID] || stackHosts[h.ID] {
+			continue
+		}
+		name := strings.TrimSpace(h.Name)
+		if name == "" {
+			name = h.ID
+		}
+		outside = append(outside, name)
+	}
+	if len(outside) > 0 {
+		return apperr.New(400, "stacks: stack %q: env file %q targets hosts outside the stack: %s", stackName, env.Name, strings.Join(outside, ", "))
 	}
 	return nil
 }

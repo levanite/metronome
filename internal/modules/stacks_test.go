@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"homelab/internal/store"
 )
 
 func TestSlugify(t *testing.T) {
@@ -67,7 +69,7 @@ func TestParseEnvKey(t *testing.T) {
 }
 
 func TestValidateStacksConfigReferencesAndNames(t *testing.T) {
-	hostIDs := map[string]bool{"h1": true}
+	hosts := []store.Host{{ID: "h1"}}
 	valid := StacksConfig{
 		Stacks: map[string]Stack{
 			"app": {
@@ -79,7 +81,7 @@ func TestValidateStacksConfigReferencesAndNames(t *testing.T) {
 			},
 		},
 	}
-	if err := ValidateStacks(hostIDs, valid); err != nil {
+	if err := ValidateStacks(hosts, valid); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
 
@@ -87,7 +89,7 @@ func TestValidateStacksConfigReferencesAndNames(t *testing.T) {
 	badName.Stacks = map[string]Stack{
 		"app": {Name: "App", EnvFiles: []StackEnv{{Name: "not-a-file"}}},
 	}
-	if err := ValidateStacks(hostIDs, badName); err == nil {
+	if err := ValidateStacks(hosts, badName); err == nil {
 		t.Fatal("invalid env file name accepted")
 	}
 
@@ -101,7 +103,7 @@ func TestValidateStacksConfigReferencesAndNames(t *testing.T) {
 			},
 		},
 	}
-	if err := ValidateStacks(hostIDs, dupeEnv); err == nil {
+	if err := ValidateStacks(hosts, dupeEnv); err == nil {
 		t.Fatal("duplicate env file name accepted")
 	}
 
@@ -109,7 +111,7 @@ func TestValidateStacksConfigReferencesAndNames(t *testing.T) {
 	badHost.Stacks = map[string]Stack{
 		"app": {Name: "App", Targets: []StackTarget{{Type: "host", ID: "nope"}}},
 	}
-	if err := ValidateStacks(hostIDs, badHost); err == nil {
+	if err := ValidateStacks(hosts, badHost); err == nil {
 		t.Fatal("unknown host target accepted")
 	}
 
@@ -118,8 +120,58 @@ func TestValidateStacksConfigReferencesAndNames(t *testing.T) {
 		"a": {Name: "Same Name"},
 		"b": {Name: "same-name"},
 	}
-	if err := ValidateStacks(hostIDs, dupeProject); err == nil {
+	if err := ValidateStacks(hosts, dupeProject); err == nil {
 		t.Fatal("duplicate project name accepted")
+	}
+}
+
+func TestValidateStackEnvScope(t *testing.T) {
+	hosts := []store.Host{
+		{ID: "h1", Name: "edge1", GroupName: "edge"},
+		{ID: "h2", Name: "edge2", GroupName: "edge"},
+		{ID: "h3", Name: "media1", GroupName: "media"},
+	}
+	config := func(stackTargets, envTargets []StackTarget) StacksConfig {
+		return StacksConfig{Stacks: map[string]Stack{
+			"app": {
+				Name:     "App",
+				Targets:  stackTargets,
+				EnvFiles: []StackEnv{{Name: "app.env", Targets: envTargets}},
+			},
+		}}
+	}
+	host := func(id string) StackTarget { return StackTarget{Type: "host", ID: id} }
+	group := func(name string) StackTarget { return StackTarget{Type: "group", Name: name} }
+
+	valid := []struct {
+		name  string
+		stack []StackTarget
+		env   []StackTarget
+	}{
+		{"same host", []StackTarget{host("h1")}, []StackTarget{host("h1")}},
+		{"host inside stack group", []StackTarget{group("edge")}, []StackTarget{host("h2")}},
+		{"group inside stack group", []StackTarget{group("edge")}, []StackTarget{group("edge")}},
+		{"no env targets applies to every stack host", []StackTarget{host("h1")}, nil},
+	}
+	for _, tc := range valid {
+		if err := ValidateStacks(hosts, config(tc.stack, tc.env)); err != nil {
+			t.Errorf("%s: valid config rejected: %v", tc.name, err)
+		}
+	}
+
+	invalid := []struct {
+		name  string
+		stack []StackTarget
+		env   []StackTarget
+	}{
+		{"env host outside stack host", []StackTarget{host("h1")}, []StackTarget{host("h2")}},
+		{"env group partly outside stack host", []StackTarget{host("h1")}, []StackTarget{group("edge")}},
+		{"env host outside stack group", []StackTarget{group("edge")}, []StackTarget{host("h3")}},
+	}
+	for _, tc := range invalid {
+		if err := ValidateStacks(hosts, config(tc.stack, tc.env)); err == nil {
+			t.Errorf("%s: out-of-scope env target accepted", tc.name)
+		}
 	}
 }
 
@@ -205,14 +257,14 @@ func TestRemoteDirResolution(t *testing.T) {
 }
 
 func TestValidateRemoteDir(t *testing.T) {
-	hostIDs := map[string]bool{"h1": true}
+	hosts := []store.Host{{ID: "h1"}}
 	valid := StacksConfig{
 		RemoteDir: "/srv/homelab/stacks",
 		HostDirs:  map[string]string{"h1": "/data/stacks"},
 		Stacks:    map[string]Stack{},
 		Variables: map[string]StackVariable{},
 	}
-	if err := ValidateStacks(hostIDs, valid); err != nil {
+	if err := ValidateStacks(hosts, valid); err != nil {
 		t.Fatalf("valid dirs rejected: %v", err)
 	}
 	for name, cfg := range map[string]StacksConfig{
@@ -223,7 +275,7 @@ func TestValidateRemoteDir(t *testing.T) {
 		"unknown":  {HostDirs: map[string]string{"nope": "/data"}},
 	} {
 		cfg.Stacks, cfg.Variables = map[string]Stack{}, map[string]StackVariable{}
-		if err := ValidateStacks(hostIDs, cfg); err == nil {
+		if err := ValidateStacks(hosts, cfg); err == nil {
 			t.Errorf("%s remote dir accepted", name)
 		}
 	}
@@ -286,19 +338,19 @@ func TestResolveStackPlaceholders(t *testing.T) {
 }
 
 func TestValidateStacksVariables(t *testing.T) {
-	hostIDs := map[string]bool{}
+	hosts := []store.Host{}
 	valid := StacksConfig{
 		Stacks: map[string]Stack{},
 		Variables: map[string]StackVariable{
 			"db-pass": {Name: "DB_PASSWORD", Description: "Postgres password"},
 		},
 	}
-	if err := ValidateStacks(hostIDs, valid); err != nil {
+	if err := ValidateStacks(hosts, valid); err != nil {
 		t.Fatalf("valid variables rejected: %v", err)
 	}
 	badName := valid
 	badName.Variables = map[string]StackVariable{"db-pass": {Name: "not valid"}}
-	if err := ValidateStacks(hostIDs, badName); err == nil {
+	if err := ValidateStacks(hosts, badName); err == nil {
 		t.Fatal("invalid variable name accepted")
 	}
 	duplicate := valid
@@ -306,7 +358,7 @@ func TestValidateStacksVariables(t *testing.T) {
 		"a": {Name: "DB_PASSWORD"},
 		"b": {Name: "DB_PASSWORD"},
 	}
-	if err := ValidateStacks(hostIDs, duplicate); err == nil {
+	if err := ValidateStacks(hosts, duplicate); err == nil {
 		t.Fatal("duplicate variable name accepted")
 	}
 }

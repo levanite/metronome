@@ -1062,6 +1062,7 @@ func (s *Server) applyConfig(body []byte) (int, any, error) {
 
 	hostIDs := make(map[string]bool, len(doc.Hosts))
 	hostNames := make(map[string]bool, len(doc.Hosts))
+	hosts := make([]store.Host, 0, len(doc.Hosts))
 	for _, h := range doc.Hosts {
 		name := strings.TrimSpace(h.Name)
 		if !hostNameRe.MatchString(name) {
@@ -1105,6 +1106,7 @@ func (s *Server) applyConfig(body []byte) (int, any, error) {
 				return 0, nil, apperr.New(400, "host %q: duplicate id", name)
 			}
 			hostIDs[id] = true
+			hosts = append(hosts, store.Host{ID: id, Name: name, GroupName: strings.TrimSpace(h.GroupName)})
 		}
 	}
 
@@ -1149,7 +1151,7 @@ func (s *Server) applyConfig(body []byte) (int, any, error) {
 			return 0, nil, apperr.New(400, "config %q is nested too deeply", name)
 		}
 		if m, ok := s.opts.Registry.Get(name); ok && m.ValidateConfig != nil {
-			if err := m.ValidateConfig(hostIDs, raw); err != nil {
+			if err := m.ValidateConfig(hosts, raw); err != nil {
 				return 0, nil, err
 			}
 		}

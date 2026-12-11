@@ -47,7 +47,7 @@ type Module struct {
 	Category       string
 	Requires       []string
 	ConfigSchema   []Field
-	ValidateConfig func(hostIDs map[string]bool, raw json.RawMessage) error
+	ValidateConfig func(hosts []store.Host, raw json.RawMessage) error
 	// RemapHostIDs rewrites host-id keys in imported module config. Entries for
 	// ids absent from the map are dropped so a restore cannot point at hosts that
 	// were not imported.
@@ -89,11 +89,14 @@ func NewRegistry(caps map[string]bool) *Registry {
 	return &Registry{byID: map[string]*Module{}, caps: caps}
 }
 
-// HostIDs returns the set of known host IDs. Module config validation uses it
-// to reject references to hosts that do not exist.
+// HostIDs returns the set of known host IDs.
 func HostIDs(st *store.Store) map[string]bool {
-	ids := map[string]bool{}
-	for _, h := range st.ListHosts() {
+	return hostIDSet(st.ListHosts())
+}
+
+func hostIDSet(hosts []store.Host) map[string]bool {
+	ids := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
 		ids[h.ID] = true
 	}
 	return ids

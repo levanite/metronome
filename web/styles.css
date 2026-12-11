@@ -1006,6 +1006,8 @@ input[type="file"] { padding: 6px 8px; }
 .stack-var-form { border-top: 1px solid var(--line); padding-top: 12px; }
 .stack-check { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--ink-2); }
 .stack-check input { width: auto; margin: 0; }
+.stack-check.is-disabled { opacity: .55; cursor: not-allowed; }
+.stack-check.is-disabled input { cursor: not-allowed; }
 .stack-check .tag { margin-left: auto; }
 .stack-compose, .stack-env-content {
   min-height: 220px;
