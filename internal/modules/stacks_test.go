@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"homelab/internal/store"
+	"homelab/internal/vault"
 )
 
 func TestSlugify(t *testing.T) {
@@ -61,13 +62,18 @@ func TestParseEnvKey(t *testing.T) {
 func TestValidateStacksConfigReferencesAndNames(t *testing.T) {
 	hosts := []store.Host{{ID: "h1"}}
 	valid := StacksConfig{
-		Stacks: map[string]Stack{
+		Templates: map[string]Template{
+			"app": {Name: "App"},
+		},
+		EnvFiles: map[string]EnvFile{
+			"app.env": {Name: "app.env"},
+		},
+		Deployments: map[string]Deployment{
 			"app": {
-				Name: "App",
-				EnvFiles: []StackEnv{
-					{Name: "app-edge-1.env", Label: "app", Targets: []StackTarget{{Type: "host", ID: "h1"}}},
-				},
-				Targets: []StackTarget{{Type: "host", ID: "h1"}},
+				Name:     "App",
+				Template: "app",
+				EnvFiles: []string{"app.env"},
+				Targets:  []StackTarget{{Type: "host", ID: "h1"}},
 			},
 		},
 	}
@@ -76,121 +82,64 @@ func TestValidateStacksConfigReferencesAndNames(t *testing.T) {
 	}
 
 	badName := valid
-	badName.Stacks = map[string]Stack{
-		"app": {Name: "App", EnvFiles: []StackEnv{{Name: "not-a-file"}}},
-	}
+	badName.EnvFiles = map[string]EnvFile{"not-a-file": {Name: "not-a-file"}}
+	badName.Deployments = map[string]Deployment{"app": {Name: "App", Template: "app"}}
 	if err := ValidateStacks(hosts, badName); err == nil {
 		t.Fatal("invalid env file name accepted")
 	}
 
 	dupeEnv := valid
-	dupeEnv.Stacks = map[string]Stack{
-		"app": {
-			Name: "App",
-			EnvFiles: []StackEnv{
-				{Name: "app.env"},
-				{Name: "APP.ENV"},
-			},
-		},
-	}
+	dupeEnv.EnvFiles = map[string]EnvFile{"app.env": {Name: "app.env"}, "APP.ENV": {Name: "APP.ENV"}}
 	if err := ValidateStacks(hosts, dupeEnv); err == nil {
 		t.Fatal("duplicate env file name accepted")
 	}
 
 	badHost := valid
-	badHost.Stacks = map[string]Stack{
-		"app": {Name: "App", Targets: []StackTarget{{Type: "host", ID: "nope"}}},
+	badHost.Deployments = map[string]Deployment{
+		"app": {Name: "App", Template: "app", Targets: []StackTarget{{Type: "host", ID: "nope"}}},
 	}
 	if err := ValidateStacks(hosts, badHost); err == nil {
 		t.Fatal("unknown host target accepted")
 	}
 
+	badTemplate := valid
+	badTemplate.Deployments = map[string]Deployment{
+		"app": {Name: "App", Template: "missing"},
+	}
+	if err := ValidateStacks(hosts, badTemplate); err == nil {
+		t.Fatal("unknown template accepted")
+	}
+
+	badEnv := valid
+	badEnv.Deployments = map[string]Deployment{
+		"app": {Name: "App", Template: "app", EnvFiles: []string{"missing.env"}},
+	}
+	if err := ValidateStacks(hosts, badEnv); err == nil {
+		t.Fatal("unknown env file reference accepted")
+	}
+
 	dupeName := valid
-	dupeName.Stacks = map[string]Stack{
-		"a": {Name: "Same Name"},
-		"b": {Name: "same name"},
+	dupeName.Deployments = map[string]Deployment{
+		"a": {Name: "Same Name", Template: "app"},
+		"b": {Name: "same name", Template: "app"},
 	}
 	if err := ValidateStacks(hosts, dupeName); err == nil {
-		t.Fatal("duplicate stack name accepted")
-	}
-}
-
-func TestValidateStackEnvScope(t *testing.T) {
-	hosts := []store.Host{
-		{ID: "h1", Name: "edge1", GroupName: "edge"},
-		{ID: "h2", Name: "edge2", GroupName: "edge"},
-		{ID: "h3", Name: "media1", GroupName: "media"},
-	}
-	config := func(stackTargets, envTargets []StackTarget) StacksConfig {
-		return StacksConfig{Stacks: map[string]Stack{
-			"app": {
-				Name:     "App",
-				Targets:  stackTargets,
-				EnvFiles: []StackEnv{{Name: "app.env", Targets: envTargets}},
-			},
-		}}
-	}
-	host := func(id string) StackTarget { return StackTarget{Type: "host", ID: id} }
-	group := func(name string) StackTarget { return StackTarget{Type: "group", Name: name} }
-
-	valid := []struct {
-		name  string
-		stack []StackTarget
-		env   []StackTarget
-	}{
-		{"same host", []StackTarget{host("h1")}, []StackTarget{host("h1")}},
-		{"host inside stack group", []StackTarget{group("edge")}, []StackTarget{host("h2")}},
-		{"group inside stack group", []StackTarget{group("edge")}, []StackTarget{group("edge")}},
-		{"no env targets applies to every stack host", []StackTarget{host("h1")}, nil},
-	}
-	for _, tc := range valid {
-		if err := ValidateStacks(hosts, config(tc.stack, tc.env)); err != nil {
-			t.Errorf("%s: valid config rejected: %v", tc.name, err)
-		}
-	}
-
-	invalid := []struct {
-		name  string
-		stack []StackTarget
-		env   []StackTarget
-	}{
-		{"env host outside stack host", []StackTarget{host("h1")}, []StackTarget{host("h2")}},
-		{"env group partly outside stack host", []StackTarget{host("h1")}, []StackTarget{group("edge")}},
-		{"env host outside stack group", []StackTarget{group("edge")}, []StackTarget{host("h3")}},
-	}
-	for _, tc := range invalid {
-		if err := ValidateStacks(hosts, config(tc.stack, tc.env)); err == nil {
-			t.Errorf("%s: out-of-scope env target accepted", tc.name)
-		}
+		t.Fatal("duplicate deployment name accepted")
 	}
 }
 
 func TestRemapStacksHostIDs(t *testing.T) {
 	raw := json.RawMessage(`{
-		"stacks": {
+		"templates": {"app": {"name": "App"}},
+		"envFiles": {"app.env": {"name": "app.env"}},
+		"deployments": {
 			"app": {
 				"name": "App",
+				"template": "app",
+				"envFiles": ["app.env"],
 				"targets": [
 					{"type": "host", "id": "old"},
 					{"type": "group", "name": "edge"}
-				],
-				"envFiles": [{
-					"name": "app.env",
-					"label": "app",
-					"targets": [
-						{"type": "host", "id": "old"},
-						{"type": "host", "id": "gone"}
-					]
-				}]
-			}
-		},
-		"hostDirs": {"old": "/data/old", "gone": "/data/gone"},
-		"variables": {
-			"db-pass": {
-				"name": "DB_PASSWORD",
-				"targets": [
-					{"type": "host", "id": "old"},
-					{"type": "host", "id": "gone"}
 				]
 			}
 		}
@@ -203,111 +152,78 @@ func TestRemapStacksHostIDs(t *testing.T) {
 	if err := json.Unmarshal(out, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	targets := cfg.Stacks["app"].Targets
+	targets := cfg.Deployments["app"].Targets
 	if len(targets) != 2 || targets[0].ID != "new" || targets[1].Name != "edge" {
-		t.Fatalf("stack targets = %#v", targets)
-	}
-	envTargets := cfg.Stacks["app"].EnvFiles[0].Targets
-	if len(envTargets) != 1 || envTargets[0].ID != "new" {
-		t.Fatalf("env targets = %#v", envTargets)
-	}
-	if cfg.HostDirs["new"] != "/data/old" || len(cfg.HostDirs) != 1 {
-		t.Fatalf("host dirs = %#v", cfg.HostDirs)
-	}
-	varTargets := cfg.Variables["db-pass"].Targets
-	if len(varTargets) != 1 || varTargets[0].ID != "new" {
-		t.Fatalf("variable targets = %#v", varTargets)
+		t.Fatalf("deployment targets = %#v", targets)
 	}
 }
 
-func TestEnvFileName(t *testing.T) {
-	names := map[string]string{"h1": "edge-1", "h2": "media"}
-	lookup := func(id string) string { return names[id] }
-	cases := []struct {
-		label   string
-		targets []StackTarget
-		want    string
-	}{
-		{"app", []StackTarget{{Type: "group", Name: "media"}}, "app-media.env"},
-		{"app", []StackTarget{{Type: "host", ID: "h1"}}, "app-edge-1.env"},
-		{"app", []StackTarget{{Type: "host", ID: "h1"}, {Type: "group", Name: "media"}}, "app-edge-1-media.env"},
-		{"App", []StackTarget{{Type: "group", Name: "Media"}}, "app-media.env"},
-		{"app", nil, "app.env"},
+func TestParseStackSockets(t *testing.T) {
+	raw := "rootless\tdocker\t/run/user/1000/docker.sock\t1\nrootful\tpodman\t/run/podman/podman.sock\t0\nbroken\n"
+	got := parseStackSockets(raw)
+	if len(got) != 2 {
+		t.Fatalf("sockets = %#v", got)
 	}
-	for _, c := range cases {
-		if got := EnvFileName(c.label, c.targets, lookup); got != c.want {
-			t.Errorf("EnvFileName(%q, %#v) = %q, want %q", c.label, c.targets, got, c.want)
+	if got[0].Scope != "rootless" || got[0].Engine != "docker" || !got[0].Ready {
+		t.Fatalf("first socket = %#v", got[0])
+	}
+	if got[1].Path != "/run/podman/podman.sock" || got[1].Ready {
+		t.Fatalf("second socket = %#v", got[1])
+	}
+}
+
+func TestPickStackSocket(t *testing.T) {
+	socks := []stackSocket{
+		{Scope: "rootful", Engine: "docker", Path: "/var/run/docker.sock", Ready: true},
+		{Scope: "rootless", Engine: "podman", Path: "/run/user/1000/podman/podman.sock", Ready: true},
+	}
+	if got, ok := pickStackSocket(socks); !ok || got.Scope != "rootless" {
+		t.Fatalf("rootless should win: %#v ok=%v", got, ok)
+	}
+
+	// A usable rootful socket beats an unusable rootless one.
+	socks[1].Ready = false
+	if got, _ := pickStackSocket(socks); got.Scope != "rootful" {
+		t.Fatalf("usable socket should win: %#v", got)
+	}
+
+	// Docker wins within the same scope.
+	socks = []stackSocket{
+		{Scope: "rootful", Engine: "podman", Path: "/run/podman/podman.sock", Ready: true},
+		{Scope: "rootful", Engine: "docker", Path: "/var/run/docker.sock", Ready: true},
+	}
+	if got, _ := pickStackSocket(socks); got.Engine != "docker" {
+		t.Fatalf("docker should win within a scope: %#v", got)
+	}
+}
+
+func TestComposeForHostMergesEnv(t *testing.T) {
+	envs := []stackEnvFile{
+		{name: "base.env", content: "A=1\n"},
+		{name: "shared.env", content: "B=${B}\n"},
+	}
+	vars := map[string]string{"B": "bee"}
+	compose, files, _ := composeForHost("services:\n  web:\n    image: ${IMAGE}\n", envs, vars)
+	if !strings.Contains(compose, "image: ${IMAGE}") {
+		t.Fatalf("unknown placeholder should stay: %q", compose)
+	}
+	if !strings.Contains(files["base.env"], "A=1") || !strings.Contains(files["shared.env"], "B=bee") {
+		t.Fatalf("per-file env = %#v", files)
+	}
+	for _, name := range []string{".env", "stack.env"} {
+		merged := files[name]
+		if !strings.Contains(merged, "A=1") || !strings.Contains(merged, "B=bee") {
+			t.Fatalf("merged %s = %q", name, merged)
 		}
 	}
 }
 
-func TestRemoteDirResolution(t *testing.T) {
-	cfg := StacksConfig{}
-	if got := cfg.RemoteDirFor("h1"); got != defaultStacksDir {
-		t.Fatalf("default dir = %q", got)
-	}
-	cfg.RemoteDir = "/srv/stacks"
-	if got := cfg.RemoteDirFor("h1"); got != "/srv/stacks" {
-		t.Fatalf("module dir = %q", got)
-	}
-	cfg.HostDirs = map[string]string{"h1": "/data/h1", "h2": " "}
-	if got := cfg.RemoteDirFor("h1"); got != "/data/h1" {
-		t.Fatalf("host override = %q", got)
-	}
-	if got := cfg.RemoteDirFor("h2"); got != "/srv/stacks" {
-		t.Fatalf("blank override should fall back: %q", got)
-	}
-}
-
-func TestValidateRemoteDir(t *testing.T) {
-	hosts := []store.Host{{ID: "h1"}}
-	valid := StacksConfig{
-		RemoteDir: "/srv/homelab/stacks",
-		HostDirs:  map[string]string{"h1": "/data/stacks"},
-		Stacks:    map[string]Stack{},
-		Variables: map[string]StackVariable{},
-	}
-	if err := ValidateStacks(hosts, valid); err != nil {
-		t.Fatalf("valid dirs rejected: %v", err)
-	}
-	for name, cfg := range map[string]StacksConfig{
-		"relative": {RemoteDir: "srv/stacks"},
-		"trailing": {RemoteDir: "/srv/stacks/"},
-		"dotdot":   {RemoteDir: "/srv/../etc"},
-		"root":     {RemoteDir: "/"},
-		"unknown":  {HostDirs: map[string]string{"nope": "/data"}},
-	} {
-		cfg.Stacks, cfg.Variables = map[string]Stack{}, map[string]StackVariable{}
-		if err := ValidateStacks(hosts, cfg); err == nil {
-			t.Errorf("%s remote dir accepted", name)
-		}
-	}
-}
-
-func TestStackScriptsQuoteContent(t *testing.T) {
-	script := stackDeployScript("/srv/stacks", "app", "app", "services:\n  web:\n    image: nginx\n", "SECRET=value\n")
-	for _, want := range []string{"@@OK", "docker compose", "docker-compose", "podman compose", "podman-compose", "compose.yaml", ".env", "base64 -d", "/srv/stacks/app"} {
-		if !strings.Contains(script, want) {
-			t.Errorf("deploy script missing %q", want)
-		}
-	}
-	if strings.Contains(script, "SECRET=value") {
-		t.Error("deploy script contains plaintext env content")
-	}
-	down := stackDownScript("/srv/stacks", "app", "app")
-	for _, want := range []string{"@@OK", "podman compose", "podman-compose", "down --remove-orphans", "/srv/stacks/app"} {
-		if !strings.Contains(down, want) {
-			t.Errorf("down script missing %q", want)
-		}
-	}
-}
-
-func TestValidStackSecretName(t *testing.T) {
-	if !ValidStackSecretName("stack-var/db-pass") {
+func TestValidEnvSecretKey(t *testing.T) {
+	if !ValidEnvSecretKey("stack-env-secret/0123456789abcdef") {
 		t.Fatal("valid name rejected")
 	}
-	for _, bad := range []string{"app-env", "stack-var/", "stack-var/Bad", "stack-env/app-env", "other/app"} {
-		if ValidStackSecretName(bad) {
+	for _, bad := range []string{"app-env", "stack-var/db-pass", "stack-env-secret/", "stack-env-secret/XYZ", "other/0123456789abcdef"} {
+		if ValidEnvSecretKey(bad) {
 			t.Errorf("invalid name %q accepted", bad)
 		}
 	}
@@ -340,82 +256,101 @@ func TestResolveStackPlaceholders(t *testing.T) {
 	}
 }
 
-func TestValidateStacksVariables(t *testing.T) {
-	hosts := []store.Host{
-		{ID: "h1", Name: "edge-1", GroupName: "edge"},
-		{ID: "h2", Name: "edge-2", GroupName: "edge"},
-	}
+func TestValidateEnvSecrets(t *testing.T) {
+	hosts := []store.Host{{ID: "h1"}}
 	valid := StacksConfig{
-		Stacks: map[string]Stack{
-			"app":   {Name: "App", Targets: []StackTarget{{Type: "host", ID: "h1"}}},
-			"other": {Name: "Other", Targets: []StackTarget{{Type: "host", ID: "h2"}}},
+		Templates: map[string]Template{"app": {Name: "App"}},
+		EnvFiles: map[string]EnvFile{
+			"app.env": {Name: "app.env", Secrets: []EnvSecret{{ID: "0123456789abcdef", Name: "DB_PASSWORD", Description: "Postgres"}}},
 		},
-		Variables: map[string]StackVariable{
-			"db-pass": {Name: "DB_PASSWORD", Description: "Postgres password", Targets: []StackTarget{{Type: "host", ID: "h1"}}, Stacks: []string{"app"}},
+		Deployments: map[string]Deployment{
+			"app": {Name: "App", Template: "app", EnvFiles: []string{"app.env"}, Targets: []StackTarget{{Type: "host", ID: "h1"}}},
 		},
 	}
 	if err := ValidateStacks(hosts, valid); err != nil {
-		t.Fatalf("valid variables rejected: %v", err)
+		t.Fatalf("valid env secrets rejected: %v", err)
 	}
 	badName := valid
-	badName.Variables = map[string]StackVariable{"db-pass": {Name: "not valid", Targets: []StackTarget{{Type: "host", ID: "h1"}}}}
+	badName.EnvFiles = map[string]EnvFile{"app.env": {Name: "app.env", Secrets: []EnvSecret{{ID: "0123456789abcdef", Name: "not valid"}}}}
 	if err := ValidateStacks(hosts, badName); err == nil {
-		t.Fatal("invalid variable name accepted")
+		t.Fatal("invalid secret name accepted")
 	}
-	duplicate := valid
-	duplicate.Variables = map[string]StackVariable{
-		"a": {Name: "DB_PASSWORD", Targets: []StackTarget{{Type: "host", ID: "h1"}}},
-		"b": {Name: "DB_PASSWORD", Targets: []StackTarget{{Type: "host", ID: "h1"}}},
+	dupeName := valid
+	dupeName.EnvFiles = map[string]EnvFile{"app.env": {Name: "app.env", Secrets: []EnvSecret{
+		{ID: "0123456789abcdef", Name: "DB_PASSWORD"},
+		{ID: "fedcba9876543210", Name: "db_password"},
+	}}}
+	if err := ValidateStacks(hosts, dupeName); err == nil {
+		t.Fatal("duplicate secret name accepted")
 	}
-	if err := ValidateStacks(hosts, duplicate); err == nil {
-		t.Fatal("duplicate variable name accepted")
+	dupeID := valid
+	dupeID.EnvFiles = map[string]EnvFile{"app.env": {Name: "app.env", Secrets: []EnvSecret{
+		{ID: "0123456789abcdef", Name: "A"},
+		{ID: "0123456789abcdef", Name: "B"},
+	}}}
+	if err := ValidateStacks(hosts, dupeID); err == nil {
+		t.Fatal("duplicate secret id accepted")
 	}
-	global := valid
-	global.Variables = map[string]StackVariable{"db-pass": {Name: "DB_PASSWORD"}}
-	if err := ValidateStacks(hosts, global); err != nil {
-		t.Fatalf("variable with no targets should apply to all hosts: %v", err)
-	}
-	badTarget := valid
-	badTarget.Variables = map[string]StackVariable{"db-pass": {Name: "DB_PASSWORD", Targets: []StackTarget{{Type: "host", ID: "nope"}}}}
-	if err := ValidateStacks(hosts, badTarget); err == nil {
-		t.Fatal("variable with unknown host accepted")
-	}
-	emptyGroup := valid
-	emptyGroup.Variables = map[string]StackVariable{"db-pass": {Name: "DB_PASSWORD", Targets: []StackTarget{{Type: "group", Name: "media"}}}}
-	if err := ValidateStacks(hosts, emptyGroup); err == nil {
-		t.Fatal("variable targeting no hosts accepted")
-	}
-	badStack := valid
-	badStack.Variables = map[string]StackVariable{"db-pass": {Name: "DB_PASSWORD", Targets: []StackTarget{{Type: "host", ID: "h1"}}, Stacks: []string{"nope"}}}
-	if err := ValidateStacks(hosts, badStack); err == nil {
-		t.Fatal("variable with unknown stack accepted")
-	}
-	notApplicable := valid
-	notApplicable.Variables = map[string]StackVariable{"db-pass": {Name: "DB_PASSWORD", Targets: []StackTarget{{Type: "host", ID: "h1"}}, Stacks: []string{"other"}}}
-	if err := ValidateStacks(hosts, notApplicable); err == nil {
-		t.Fatal("variable with a stack outside the host scope accepted")
+	badID := valid
+	badID.EnvFiles = map[string]EnvFile{"app.env": {Name: "app.env", Secrets: []EnvSecret{{ID: "nope", Name: "A"}}}}
+	if err := ValidateStacks(hosts, badID); err == nil {
+		t.Fatal("invalid secret id accepted")
 	}
 }
 
-func TestStackVariablesForHost(t *testing.T) {
-	vars := []ScopedStackVariable{
-		{Name: "A", Value: "1", Hosts: map[string]bool{"h1": true}, Stacks: map[string]bool{"app": true}},
-		{Name: "B", Value: "2", Hosts: map[string]bool{"h1": true}},
-		{Name: "C", Value: "3", Hosts: map[string]bool{"h2": true}},
+func TestNormalizeAssignsSecretIDs(t *testing.T) {
+	cfg := StacksConfig{EnvFiles: map[string]EnvFile{
+		"app.env": {Name: "app.env", Secrets: []EnvSecret{{Name: "DB_PASSWORD"}}},
+	}}
+	normalizeStacksConfig(&cfg)
+	id := cfg.EnvFiles["app.env"].Secrets[0].ID
+	if !envSecretIDRe.MatchString(id) {
+		t.Fatalf("generated secret id = %q", id)
 	}
-	got := StackVariablesForHost(vars, "h1", "app")
-	if len(got) != 2 || got["A"] != "1" || got["B"] != "2" {
-		t.Fatalf("h1/app vars = %#v", got)
+}
+
+func TestEnvSecretsInject(t *testing.T) {
+	envs := []stackEnvFile{
+		{name: "base.env", content: "A=1\n", secrets: map[string]string{"B": "bee"}},
+		{name: "shared.env", content: "C=${C}\nB=manual\n", secrets: map[string]string{"B": "ignored", "C": "see"}},
 	}
-	got = StackVariablesForHost(vars, "h1", "other")
-	if len(got) != 1 || got["B"] != "2" {
-		t.Fatalf("h1/other vars = %#v", got)
+	vars := map[string]string{"B": "bee", "C": "see"}
+	_, files, _ := composeForHost("services: {}\n", envs, vars)
+	if !strings.Contains(files["base.env"], "B=bee") {
+		t.Fatalf("secret not injected into its file: %q", files["base.env"])
 	}
-	got = StackVariablesForHost(vars, "h2", "app")
-	if len(got) != 1 || got["C"] != "3" {
-		t.Fatalf("h2/app vars = %#v", got)
+	if !strings.Contains(files["shared.env"], "C=see") || !strings.Contains(files["shared.env"], "B=manual") {
+		t.Fatalf("explicit line should win: %q", files["shared.env"])
 	}
-	if got := StackVariablesForHost(vars, "h3", "app"); len(got) != 0 {
-		t.Fatalf("h3 vars = %#v", got)
+	if strings.Contains(files["shared.env"], "B=ignored") {
+		t.Fatalf("secret should not override an explicit line: %q", files["shared.env"])
+	}
+	merged := files["stack.env"]
+	if !strings.Contains(merged, "A=1") || !strings.Contains(merged, "C=see") || !strings.Contains(merged, "B=manual") {
+		t.Fatalf("merged env = %q", merged)
+	}
+}
+
+func TestEnvSecretValues(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/state.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(st, "test-passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "0123456789abcdef"
+	if err := SaveEnvSecretValue(st, v, id, "s3cret"); err != nil {
+		t.Fatal(err)
+	}
+	if !HasEnvSecretValue(st, id) {
+		t.Fatal("stored secret not reported")
+	}
+	if err := DeleteEnvSecretValue(st, id); err != nil {
+		t.Fatal(err)
+	}
+	if HasEnvSecretValue(st, id) {
+		t.Fatal("deleted secret still present")
 	}
 }

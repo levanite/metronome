@@ -132,6 +132,11 @@ func (s *Server) buildExport() (exportBundle, error) {
 	if secrets := s.opts.Store.ListSecrets(); len(secrets) > 0 {
 		b.ExtraSecrets = make(map[string]string, len(secrets))
 		for name, enc := range secrets {
+			// Export only secrets the current model owns. Older or unknown
+			// prefixes are left in the local vault so an export stays importable.
+			if !modules.ValidEnvSecretKey(name) {
+				continue
+			}
 			plain, err := s.opts.Vault.Decrypt(enc)
 			if err != nil {
 				return exportBundle{}, apperr.New(500, "cannot decrypt secret %q", name)
@@ -418,7 +423,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 			}
 		}
 		for name, plain := range bundle.ExtraSecrets {
-			if !modules.ValidStackSecretName(name) {
+			if !modules.ValidEnvSecretKey(name) {
 				rollback()
 				return 0, nil, apperr.New(400, "archive contains an invalid secret name")
 			}
@@ -447,7 +452,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 			rollback()
 			return 0, nil, err
 		}
-		modules.PruneStackVariableSecrets(s.opts.Store)
+		modules.PruneEnvSecrets(s.opts.Store)
 		configApplied = true
 	}
 

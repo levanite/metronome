@@ -121,7 +121,7 @@ func TestHealthStaticAndModules(t *testing.T) {
 	defer stacksRes.Body.Close()
 	stacksBody, _ := io.ReadAll(stacksRes.Body)
 	if stacksRes.StatusCode != http.StatusOK || !strings.Contains(string(stacksBody), "viewStacks") {
-		t.Fatal("stacks module view not served")
+		t.Fatal("containers module view not served")
 	}
 
 	modRes, err := http.Get(ts.URL + "/js/render.js")
@@ -153,7 +153,7 @@ func TestHealthStaticAndModules(t *testing.T) {
 		t.Fatalf("probe module missing or unavailable: %v", probe)
 	}
 	if stacks == nil {
-		t.Fatal("stacks module not registered")
+		t.Fatal("containers module not registered")
 	}
 }
 

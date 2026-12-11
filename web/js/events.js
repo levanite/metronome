@@ -5,9 +5,9 @@ import { api, apiBlob, apiForm } from "./api.js";
 import { loadAll, handleError, runModuleAction, applyConfigFiles } from "./actions.js";
 import { renderPage } from "./render.js";
 import { setBase, setMode } from "./theme.js";
-import { confirmModal } from "./modal.js";
+import { confirmModal, closeModal } from "./modal.js";
 import { kernelEntryValues } from "./modules/kernel.js";
-import { openVarTargetsModal } from "./modules/stacks.js";
+import { openTemplateEditor, openEnvEditor, openDeploymentEditor, openResourceCreate, envSecretRowHTML } from "./modules/stacks.js";
 
 const splitLines = (value) => String(value || "").split("\n").map((s) => s.trim()).filter(Boolean);
 
@@ -25,27 +25,6 @@ function stackTargets(form) {
   return Array.from(form.querySelectorAll('input[name="targets"]:checked'))
     .map((node) => parseStackTarget(node.value))
     .filter(Boolean);
-}
-
-async function loadStackEnv(stackId, name) {
-  const ui = modUi("stacks");
-  const editing = `env:${stackId}:${name}`;
-  try {
-    const res = await api(`/api/stacks/${encodeURIComponent(stackId)}/envs/${encodeURIComponent(name)}`);
-    if (ui.editing !== editing) return;
-    ui.envContent = typeof res.content === "string" ? res.content : "";
-    ui.envLoading = false;
-    renderPage();
-  } catch (err) {
-    if (ui.editing !== editing) return;
-    ui.envLoading = false;
-    if (err.code === "unauthorized") {
-      await handleError(err);
-      return;
-    }
-    ui.envError = err.message;
-    renderPage();
-  }
 }
 
 async function checkProvisionTarget(hostId) {
@@ -115,34 +94,6 @@ document.addEventListener("click", async (event) => {
       modUi("kernel").selectedGroup = kernelGroupEl.getAttribute("data-kernel-group");
       modUi("kernel").selected = null;
       renderPage();
-      return;
-    }
-    const stackEl = event.target.closest("[data-stack]");
-    if (stackEl) {
-      const ui = modUi("stacks");
-      ui.selected = stackEl.getAttribute("data-stack");
-      ui.selectedEnv = null;
-      ui.envMenu = false;
-      ui.editing = null;
-      ui.formError = null;
-      ui.envError = null;
-      renderPage();
-      return;
-    }
-    const stackEnvEl = event.target.closest("[data-stack-env]");
-    if (stackEnvEl) {
-      const ui = modUi("stacks");
-      if (!ui.selected) return;
-      const name = stackEnvEl.getAttribute("data-stack-env");
-      ui.selectedEnv = name;
-      ui.envMenu = true;
-      ui.editing = `env:${ui.selected}:${name}`;
-      ui.formError = null;
-      ui.envError = null;
-      ui.envContent = "";
-      ui.envLoading = true;
-      renderPage();
-      await loadStackEnv(ui.selected, name);
       return;
     }
   const button = event.target.closest("[data-action]");
@@ -350,180 +301,121 @@ document.addEventListener("click", async (event) => {
       } catch (err) {
         await handleError(err);
       }
-      } else if (action === "stack-settings") {
+      } else if (action === "container-tab") {
         const ui = modUi("stacks");
-        ui.selected = null;
-        ui.selectedEnv = null;
-        ui.envMenu = false;
-        ui.editing = "settings";
-        ui.formError = null;
+        ui.tab = button.dataset.tab || "overview";
         renderPage();
-      } else if (action === "stack-new") {
-        const ui = modUi("stacks");
-        ui.selected = null;
-        ui.selectedEnv = null;
-        ui.envMenu = false;
-        ui.editing = "stack:new";
-        ui.formError = null;
-        ui.runResult = null;
-        renderPage();
-      } else if (action === "stack-edit") {
-        const ui = modUi("stacks");
-        if (!ui.selected) return;
-        ui.envMenu = false;
-        ui.editing = `stack:${ui.selected}`;
-        ui.formError = null;
-        renderPage();
-      } else if (action === "stack-cancel") {
-        const ui = modUi("stacks");
-        ui.editing = null;
-        ui.formError = null;
-        ui.runResult = null;
-        renderPage();
-      } else if (action === "stack-delete") {
-        const ui = modUi("stacks");
-        const stack = state.stacks.find((s) => s.id === ui.selected);
-        if (!stack) return;
-        const ok = await confirmModal({
-          title: "Delete stack",
-          message: `Delete <strong>${esc(stack.name)}</strong>?`,
-          detail: "Only the definition is removed. Containers and files already deployed on hosts are left in place.",
-          confirmLabel: "Delete stack",
-          requireText: stack.name,
+      } else if (action === "container-template-new") {
+        openTemplateEditor(null);
+      } else if (action === "container-template-edit") {
+        openTemplateEditor(id);
+      } else if (action === "container-template-delete") {
+        const template = state.containers.templates.find((t) => t.id === id);
+        if (!template) return;
+        const got = await confirmModal({
+          title: "Delete template",
+          message: `Delete <strong>${esc(template.name)}</strong>?`,
+          detail: "Deployments that use it must be removed or pointed at another template first.",
+          confirmLabel: "Delete template",
+          requireText: template.name,
         });
-        if (!ok) return;
+        if (!got) return;
         try {
-          await api(`/api/stacks/${encodeURIComponent(stack.id)}`, { method: "DELETE" });
-        		  ui.selected = null;
-        		  ui.selectedEnv = null;
-        		  ui.envMenu = false;
-        		  ui.editing = null;
-        		  ui.runResult = null;
-        		  toast("Stack deleted");
+          await api(`/api/stacks/templates/${encodeURIComponent(id)}`, { method: "DELETE" });
+          closeModal();
+          toast("Template deleted");
           await loadAll();
         } catch (err) {
           await handleError(err);
         }
-      } else if (action === "stack-env-menu") {
-        const ui = modUi("stacks");
-        if (!ui.selected) return;
-        ui.envMenu = true;
-        ui.selectedEnv = null;
-        ui.editing = null;
-        ui.formError = null;
-        ui.envError = null;
-        renderPage();
-      } else if (action === "stack-env-back") {
-        const ui = modUi("stacks");
-        ui.envMenu = false;
-        ui.selectedEnv = null;
-        ui.editing = null;
-        ui.formError = null;
-        ui.envError = null;
-        renderPage();
-      } else if (action === "stack-env-new") {
-        const ui = modUi("stacks");
-        if (!ui.selected) return;
-        ui.envMenu = true;
-        ui.selectedEnv = null;
-        ui.editing = `env:${ui.selected}:new`;
-        ui.formError = null;
-        ui.envError = null;
-        ui.envContent = "";
-        renderPage();
-      } else if (action === "stack-env-cancel") {
-        const ui = modUi("stacks");
-        ui.editing = null;
-        ui.selectedEnv = null;
-        ui.formError = null;
-        ui.envError = null;
-        renderPage();
-  } else if (action === "stack-env-delete") {
-    const ui = modUi("stacks");
-    const stack = state.stacks.find((s) => s.id === ui.selected);
-    const env = stack && (stack.envFiles || []).find((e) => e.name === ui.selectedEnv);
-    if (!stack || !env) return;
-    const ok = await confirmModal({
-      title: "Delete env file",
-      message: `Delete <strong>${esc(env.name)}</strong>?`,
-      detail: "The file and its assignments are removed from this stack.",
-      confirmLabel: "Delete env file",
-      requireText: env.name,
-    });
-    if (!ok) return;
-    try {
-      await api(`/api/stacks/${encodeURIComponent(stack.id)}/envs/${encodeURIComponent(env.name)}`, { method: "DELETE" });
-      ui.selectedEnv = null;
-      ui.editing = null;
-      ui.envContent = "";
-      toast("Env file deleted");
-      await loadAll();
-    } catch (err) {
-      await handleError(err);
-    }
-  } else if (action === "stack-var-targets") {
-    openVarTargetsModal(modUi("stacks"));
-  } else if (action === "stack-var-new") {
-    const ui = modUi("stacks");
-    ui.varTargets = [];
-    ui.varStacks = [];
-    ui.varEditing = "new";
-    ui.varError = null;
-    renderPage();
-  } else if (action === "stack-var-edit") {
-    const ui = modUi("stacks");
-    const variable = state.stackVars.find((v) => v.id === id);
-    ui.varTargets = variable && Array.isArray(variable.targets) ? variable.targets.map((t) => ({ ...t })) : [];
-    ui.varStacks = variable && Array.isArray(variable.stacks) ? [...variable.stacks] : [];
-    ui.varEditing = id;
-    ui.varError = null;
-    renderPage();
-  } else if (action === "stack-var-cancel") {
-    const ui = modUi("stacks");
-    ui.varTargets = [];
-    ui.varStacks = [];
-    ui.varEditing = null;
-    ui.varError = null;
-    renderPage();
-  } else if (action === "stack-var-delete") {
-    const ui = modUi("stacks");
-    const variable = state.stackVars.find((v) => v.id === id);
-    if (!variable) return;
-    const ok = await confirmModal({
-      title: "Delete Compose variable",
-      message: `Delete <strong>${esc(variable.name)}</strong>?`,
-      detail: "The encrypted value and metadata are removed. Placeholders in stacks and env files are left unresolved.",
-      confirmLabel: "Delete variable",
-      requireText: variable.name,
-    });
-    if (!ok) return;
-    try {
-      await api(`/api/stack-vars/${encodeURIComponent(id)}`, { method: "DELETE" });
-      if (ui.varEditing === id) {
-        ui.varEditing = null;
-        ui.varTargets = [];
-        ui.varStacks = [];
-      }
-      toast("Variable deleted");
-      await loadAll();
-    } catch (err) {
-      await handleError(err);
-    }
-  } else if (action === "stack-var-clear") {
-    const ui = modUi("stacks");
-    const variable = state.stackVars.find((v) => v.id === id);
-    if (!variable) return;
-    if (!confirm(`Clear the stored value for ${variable.name}? Placeholders stay unresolved until a new value is set.`)) return;
-    try {
-      await api(`/api/stack-vars/${encodeURIComponent(id)}`, {
-        method: "PUT",
-        body: { name: variable.name, description: variable.description || "", value: "", targets: variable.targets || [], stacks: variable.stacks || [] },
-      });
-      toast("Value cleared");
-      await loadAll();
-    } catch (err) {
-      await handleError(err);
-    }
+      } else if (action === "container-env-new") {
+        try {
+          await openEnvEditor(null);
+        } catch (err) {
+          await handleError(err);
+        }
+      } else if (action === "container-env-edit") {
+        try {
+          await openEnvEditor(button.dataset.name || "");
+        } catch (err) {
+          await handleError(err);
+        }
+      } else if (action === "container-env-secret-add") {
+        const list = document.querySelector("#modal-root .env-secret-list");
+        if (list) list.insertAdjacentHTML("beforeend", envSecretRowHTML({}));
+      } else if (action === "container-env-secret-remove") {
+        button.closest(".env-secret-row")?.remove();
+      } else if (action === "container-env-delete") {
+        const name = button.dataset.name || "";
+        if (!name) return;
+        const got = await confirmModal({
+          title: "Delete env file",
+          message: `Delete <strong>${esc(name)}</strong>?`,
+          detail: "It is removed from every deployment that uses it. The template and other env files are untouched.",
+          confirmLabel: "Delete env file",
+          requireText: name,
+        });
+        if (!got) return;
+        try {
+          await api(`/api/stacks/envs/${encodeURIComponent(name)}`, { method: "DELETE" });
+          closeModal();
+          toast("Env file deleted");
+          await loadAll();
+        } catch (err) {
+          await handleError(err);
+        }
+      } else if (action === "container-deployment-new") {
+        openDeploymentEditor(null);
+      } else if (action === "container-deployment-edit") {
+        openDeploymentEditor(id);
+      } else if (action === "container-deployment-delete") {
+        const deployment = state.containers.deployments.find((d) => d.id === id);
+        if (!deployment) return;
+        const got = await confirmModal({
+          title: "Delete deployment",
+          message: `Delete <strong>${esc(deployment.name)}</strong>?`,
+          detail: "Stopping runs first where possible; failures are reported but do not block deletion. Volumes are kept.",
+          confirmLabel: "Delete deployment",
+          requireText: deployment.name,
+        });
+        if (!got) return;
+        try {
+          const res = await api(`/api/stacks/deployments/${encodeURIComponent(id)}`, { method: "DELETE" });
+          toast("Deployment deleted");
+          if (res && Array.isArray(res.warnings) && res.warnings.length) {
+            toast(`Deleted; could not stop: ${res.warnings.join("; ")}`, "error");
+          }
+          await loadAll();
+          await runModuleAction("stacks", "discover");
+        } catch (err) {
+          await handleError(err);
+        }
+      } else if (action === "container-resource-add") {
+        openResourceCreate(button.dataset.kind || "network");
+      } else if (action === "container-resource-delete") {
+        const kind = button.dataset.kind || "network";
+        const hostId = button.dataset.host || "";
+        const name = button.dataset.name || "";
+        if (!hostId || !name) return;
+        const host = state.hosts.find((h) => h.id === hostId);
+        const got = await confirmModal({
+          title: `Delete ${kind}`,
+          message: `Delete <strong>${esc(name)}</strong> on ${esc(host ? host.name : hostId)}?`,
+          detail: "The daemon refuses if it is still in use.",
+          confirmLabel: `Delete ${kind}`,
+          requireText: name,
+        });
+        if (!got) return;
+        try {
+          await api(`/api/stacks/resources/${kind}s/delete`, {
+            method: "POST",
+            body: { hostId, name, id: button.dataset.id || "" },
+          });
+          toast(`${kind === "network" ? "Network" : "Volume"} deleted`);
+          await runModuleAction("stacks", "discover");
+        } catch (err) {
+          await handleError(err);
+        }
   } else if (action === "settings-tab") {
       state.settingsTab = button.dataset.tab;
       renderPage();
@@ -612,152 +504,147 @@ document.addEventListener("submit", async (event) => {
     } catch (err) {
       await handleError(err);
     }
-    } else if (form.classList.contains("stack-form")) {
+    } else if (form.classList.contains("container-template-form")) {
       event.preventDefault();
-      const ui = modUi("stacks");
-      const editing = String(ui.editing || "");
-      const isNew = editing === "stack:new";
-      const id = editing.startsWith("stack:") ? editing.slice("stack:".length) : "";
-      if (!id) return;
+      const id = form.dataset.id || "";
+      const isNew = !id;
       const f = new FormData(form);
       const body = {
         name: String(f.get("name") || "").trim(),
         compose: String(f.get("compose") || ""),
+      };
+      const submit = form.querySelector('button[type="submit"]');
+      if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
+      try {
+        if (isNew) await api("/api/stacks/templates", { method: "POST", body });
+        else await api(`/api/stacks/templates/${encodeURIComponent(id)}`, { method: "PUT", body });
+        closeModal();
+        toast(isNew ? "Template created" : "Template saved");
+        await loadAll();
+      } catch (err) {
+        if (err.code === "unauthorized") {
+          await handleError(err);
+          return;
+        }
+        if (submit) {
+          submit.disabled = false;
+          submit.textContent = isNew ? "Create template" : "Save template";
+        }
+        toast(err.message, "error");
+      }
+    } else if (form.classList.contains("container-env-form")) {
+      event.preventDefault();
+      const oldName = form.dataset.name || "";
+      const isNew = !oldName;
+      const f = new FormData(form);
+      const secrets = Array.from(form.querySelectorAll(".env-secret-row"))
+        .map((row) => {
+          const secret = {
+            id: row.dataset.id || "",
+            name: String(row.querySelector('[data-field="name"]')?.value || "").trim(),
+            description: String(row.querySelector('[data-field="description"]')?.value || "").trim(),
+          };
+          const value = row.querySelector('[data-field="value"]');
+          if (value && value.value !== "") secret.value = value.value;
+          const clear = row.querySelector('[data-field="clear"]');
+          if (clear && clear.checked) secret.clear = true;
+          return secret;
+        })
+        .filter((secret) => secret.name);
+      const body = {
+        name: String(f.get("name") || "").trim(),
+        description: String(f.get("description") || "").trim(),
+        content: String(f.get("content") || ""),
+        secrets,
+      };
+      const submit = form.querySelector('button[type="submit"]');
+      if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
+      try {
+        if (isNew) await api("/api/stacks/envs", { method: "POST", body });
+        else await api(`/api/stacks/envs/${encodeURIComponent(oldName)}`, { method: "PUT", body });
+        closeModal();
+        toast(isNew ? "Env file created" : "Env file saved");
+        await loadAll();
+      } catch (err) {
+        if (err.code === "unauthorized") {
+          await handleError(err);
+          return;
+        }
+        if (submit) {
+          submit.disabled = false;
+          submit.textContent = isNew ? "Create env file" : "Save env file";
+        }
+        toast(err.message, "error");
+      }
+    } else if (form.classList.contains("container-deployment-form")) {
+      event.preventDefault();
+      const id = form.dataset.id || "";
+      const isNew = !id;
+      const f = new FormData(form);
+      const envFiles = Array.from(form.querySelectorAll('input[name="envFiles"]:checked')).map((node) => node.value);
+      const body = {
+        name: String(f.get("name") || "").trim(),
+        template: String(f.get("template") || "").trim(),
+        envFiles,
         targets: stackTargets(form),
       };
       const submit = form.querySelector('button[type="submit"]');
       if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
       try {
-        const saved = isNew
-          ? await api("/api/stacks", { method: "POST", body })
-          : await api(`/api/stacks/${encodeURIComponent(id)}`, { method: "PUT", body });
-      ui.editing = null;
-      ui.formError = null;
-      ui.selected = saved.id;
-      ui.selectedEnv = null;
-      toast(isNew ? "Stack created" : "Stack saved");
-      await loadAll();
-    } catch (err) {
-      if (err.code === "unauthorized") {
-        await handleError(err);
-        return;
+        if (isNew) await api("/api/stacks/deployments", { method: "POST", body });
+        else await api(`/api/stacks/deployments/${encodeURIComponent(id)}`, { method: "PUT", body });
+        closeModal();
+        toast(isNew ? "Deployment created" : "Deployment saved");
+        await loadAll();
+        await runModuleAction("stacks", "discover");
+      } catch (err) {
+        if (err.code === "unauthorized") {
+          await handleError(err);
+          return;
+        }
+        if (submit) {
+          submit.disabled = false;
+          submit.textContent = isNew ? "Create deployment" : "Save deployment";
+        }
+        toast(err.message, "error");
       }
-      if (submit) {
-        submit.disabled = false;
-        submit.textContent = isNew ? "Create stack" : "Save stack";
-      }
-      toast(err.message, "error");
-    }
-    } else if (form.classList.contains("stack-env-form")) {
+    } else if (form.classList.contains("container-resource-form")) {
       event.preventDefault();
-      const ui = modUi("stacks");
-      const stackId = form.dataset.stackId || "";
-      const envName = form.dataset.envName || "";
-      const isNew = !envName;
-      if (!stackId) return;
+      const kind = form.dataset.kind || "network";
       const f = new FormData(form);
       const body = {
-        label: String(f.get("label") || "").trim(),
-        content: String(f.get("content") || ""),
-        targets: stackTargets(form),
+        hostId: String(f.get("hostId") || ""),
+        name: String(f.get("name") || "").trim(),
+        driver: String(f.get("driver") || "").trim(),
       };
       const submit = form.querySelector('button[type="submit"]');
-      if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
+      if (submit) { submit.disabled = true; submit.textContent = "Creating..."; }
       try {
-        const base = `/api/stacks/${encodeURIComponent(stackId)}/envs`;
-        const saved = isNew
-          ? await api(base, { method: "POST", body })
-          : await api(`${base}/${encodeURIComponent(envName)}`, { method: "PUT", body });
-      ui.editing = null;
-      ui.formError = null;
-      ui.envError = null;
-      ui.envLoading = false;
-      ui.selected = stackId;
-      ui.selectedEnv = null;
-      ui.envContent = "";
-      toast(isNew ? "Env file created" : "Env file saved");
-      await loadAll();
-    } catch (err) {
-      if (err.code === "unauthorized") {
-        await handleError(err);
-        return;
+        await api(`/api/stacks/resources/${kind}s`, { method: "POST", body });
+        closeModal();
+        toast(kind === "network" ? "Network created" : "Volume created");
+        await runModuleAction("stacks", "discover");
+      } catch (err) {
+        if (err.code === "unauthorized") {
+          await handleError(err);
+          return;
+        }
+        if (submit) {
+          submit.disabled = false;
+          submit.textContent = kind === "network" ? "Create network" : "Create volume";
+        }
+        toast(err.message, "error");
       }
-      if (submit) {
-        submit.disabled = false;
-        submit.textContent = isNew ? "Create env file" : "Save env file";
-      }
-      toast(err.message, "error");
-    }
-  } else if (form.classList.contains("stack-settings-form")) {
-    event.preventDefault();
-    const ui = modUi("stacks");
-    const f = new FormData(form);
-    const hostDirs = {};
-    for (const h of state.hosts) {
-      const dir = String(f.get(`hostDir:${h.id}`) || "").trim();
-      if (dir) hostDirs[h.id] = dir;
-    }
-    const submit = form.querySelector('button[type="submit"]');
-    if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
-    try {
-      await api("/api/stack-settings", {
-        method: "PUT",
-        body: { remoteDir: String(f.get("remoteDir") || "").trim(), hostDirs },
-      });
-      ui.editing = null;
-      toast("Remote location saved");
-      await loadAll();
-    } catch (err) {
-      if (submit) { submit.disabled = false; submit.textContent = "Save location"; }
-      toast(err.message, "error");
-    }
   } else if (form.classList.contains("stack-run-form")) {
     event.preventDefault();
     const action = form.dataset.run || "deploy";
     await runModuleAction("stacks", action, {
-      stackId: form.dataset.stackId,
+      deploymentId: form.dataset.deploymentId,
       hostId: form.dataset.hostId || "",
     });
     // A mutating run changes what discovery would report; refresh it instead of
     // waiting for the next collector interval.
     await runModuleAction("stacks", "discover");
-  } else if (form.classList.contains("stack-var-form")) {
-    event.preventDefault();
-    const ui = modUi("stacks");
-    const id = form.dataset.id;
-    const isNew = id === "new";
-    const f = new FormData(form);
-    const body = {
-      name: String(f.get("name") || "").trim(),
-      description: String(f.get("description") || "").trim(),
-      targets: Array.isArray(ui.varTargets) ? ui.varTargets : [],
-      stacks: Array.isArray(ui.varStacks) ? ui.varStacks : [],
-    };
-    const value = String(f.get("value") || "");
-    if (value !== "" || isNew) body.value = value;
-    const submit = form.querySelector('button[type="submit"]');
-    if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
-    try {
-      await (isNew
-        ? api("/api/stack-vars", { method: "POST", body })
-        : api(`/api/stack-vars/${encodeURIComponent(id)}`, { method: "PUT", body }));
-      ui.varEditing = null;
-      ui.varError = null;
-      ui.varTargets = [];
-      ui.varStacks = [];
-      toast(isNew ? "Variable added" : "Variable saved");
-      await loadAll();
-    } catch (err) {
-      if (err.code === "unauthorized") {
-        await handleError(err);
-        return;
-      }
-      if (submit) {
-        submit.disabled = false;
-        submit.textContent = isNew ? "Add variable" : "Save variable";
-      }
-      toast(err.message, "error");
-    }
   } else if (form.classList.contains("module-action-form")) {
     event.preventDefault();
     const moduleId = form.dataset.module;

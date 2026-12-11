@@ -4,7 +4,7 @@ import { viewModuleGeneric, probeTable } from "./views/module.js";
 import { viewWireGuard } from "./modules/wireguard.js";
 import { viewDisks } from "./modules/disks.js";
 import { viewKernel } from "./modules/kernel.js";
-import { viewStacks, viewStackSecrets } from "./modules/stacks.js";
+import { viewStacks } from "./modules/stacks.js";
 
 // Each module owns its rail glyph: a product mark where one exists, an inline
 // stroke glyph otherwise, so the sidebar never repeats a generic cube.
@@ -57,7 +57,6 @@ const MODULE_UI = {
   stacks: {
     autoAction: "discover",
     view: viewStacks,
-    secretsView: viewStackSecrets,
     onStart: (actionId) => {
       if (actionId === "deploy" || actionId === "down") modUi("stacks").runResult = null;
     },

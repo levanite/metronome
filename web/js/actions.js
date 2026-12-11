@@ -53,11 +53,10 @@ function applyConfigFiles(doc) {
 }
 
 function applyStacks(doc) {
-  state.stacks = asArray(doc && doc.stacks).filter((s) => s && typeof s.id === "string");
-  state.stackVars = asArray(doc && doc.variables).filter((v) => v && typeof v.id === "string");
-  state.stackSettings = {
-    remoteDir: doc && typeof doc.remoteDir === "string" ? doc.remoteDir : "",
-    hostDirs: doc && doc.hostDirs && typeof doc.hostDirs === "object" ? doc.hostDirs : {},
+  state.containers = {
+    templates: asArray(doc && doc.templates).filter((t) => t && typeof t.id === "string"),
+    envFiles: asArray(doc && doc.envFiles).filter((e) => e && typeof e.name === "string"),
+    deployments: asArray(doc && doc.deployments).filter((d) => d && typeof d.id === "string"),
   };
 }
 

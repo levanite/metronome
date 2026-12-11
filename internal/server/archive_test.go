@@ -124,29 +124,28 @@ func TestExportImportMovesSecretsAndConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	stackCfg := modules.StacksConfig{
-		Stacks: map[string]modules.Stack{
-			"app": {
-				Name: "App",
-				EnvFiles: []modules.StackEnv{
-					{Name: "app.env", Label: "app", Targets: []modules.StackTarget{{Type: "host", ID: host.ID}}},
-				},
-				Targets: []modules.StackTarget{{Type: "host", ID: host.ID}},
-			},
+		Templates: map[string]modules.Template{
+			"app": {Name: "App"},
 		},
-		Variables: map[string]modules.StackVariable{
-			"db-pass": {Name: "DB_PASSWORD", Description: "Postgres password", Targets: []modules.StackTarget{{Type: "host", ID: host.ID}}},
+		EnvFiles: map[string]modules.EnvFile{
+			"app.env": {Name: "app.env", Secrets: []modules.EnvSecret{
+				{ID: "0123456789abcdef", Name: "DB_PASSWORD", Description: "Postgres password"},
+			}},
+		},
+		Deployments: map[string]modules.Deployment{
+			"app": {Name: "App", Template: "app", EnvFiles: []string{"app.env"}, Targets: []modules.StackTarget{{Type: "host", ID: host.ID}}},
 		},
 	}
 	if err := modules.SaveStacksWithFiles(st1, func(cfg *modules.StacksConfig) error {
 		*cfg = stackCfg
 		return nil
 	}, map[string]string{
-		modules.StackComposePath("app"):        "services: {}",
-		modules.StackEnvPath("app", "app.env"): "PUBLIC_SETTING=enabled\nDB_PASSWORD=${DB_PASSWORD}\n",
+		modules.StackComposePath("app"):  "services: {}",
+		modules.SharedEnvPath("app.env"): "PUBLIC_SETTING=enabled\nDB_PASSWORD=${DB_PASSWORD}\n",
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := modules.SaveStackVariableValue(st1, v1, "db-pass", "s3cret-var-value"); err != nil {
+	if err := modules.SaveEnvSecretValue(st1, v1, "0123456789abcdef", "s3cret-env-value"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -236,22 +235,26 @@ func TestExportImportMovesSecretsAndConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stack := importedStacks.Stacks["app"]
+	stack := importedStacks.Deployments["app"]
 	if len(stack.Targets) != 1 || stack.Targets[0].ID != got.ID {
-		t.Fatalf("stack host target not remapped: %+v", stack.Targets)
+		t.Fatalf("deployment host target not remapped: %+v", stack.Targets)
 	}
-	if content := modules.StackEnvContent(st2, "app", "app.env"); content != "PUBLIC_SETTING=enabled\nDB_PASSWORD=${DB_PASSWORD}\n" {
+	if content := modules.StackEnvContent(st2, "app.env"); content != "PUBLIC_SETTING=enabled\nDB_PASSWORD=${DB_PASSWORD}\n" {
 		t.Fatalf("env content did not round-trip: %q", content)
 	}
 	if content := modules.StackCompose(st2, "app"); content != "services: {}" {
 		t.Fatalf("compose content did not round-trip: %q", content)
 	}
-	varValue, ok, err := modules.LoadStackVariableValue(st2, v2, "db-pass")
-	if err != nil || !ok || varValue != "s3cret-var-value" {
-		t.Fatalf("compose variable did not round-trip: %q ok=%v err=%v", varValue, ok, err)
+	enc, ok := st2.GetSecret("stack-env-secret/0123456789abcdef")
+	if !ok {
+		t.Fatal("env secret did not round-trip")
 	}
-	if importedStacks.Variables["db-pass"].Name != "DB_PASSWORD" {
-		t.Fatalf("variable metadata not restored: %+v", importedStacks.Variables)
+	plain, err := v2.Decrypt(enc)
+	if err != nil || plain != "s3cret-env-value" {
+		t.Fatalf("env secret value = %q err=%v", plain, err)
+	}
+	if len(importedStacks.EnvFiles["app.env"].Secrets) != 1 || importedStacks.EnvFiles["app.env"].Secrets[0].Name != "DB_PASSWORD" {
+		t.Fatalf("env secret metadata not restored: %+v", importedStacks.EnvFiles)
 	}
 
 	// Wrong password must be rejected and must not mutate the destination.

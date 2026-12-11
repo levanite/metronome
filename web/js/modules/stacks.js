@@ -1,358 +1,398 @@
 import { state, modState, modUi } from "../state.js";
 import { asArray, esc, timeAgo } from "../util.js";
-import { section, panel, panelEmpty, splitList } from "../layout.js";
+import { section } from "../layout.js";
 import { openModal, closeModal } from "../modal.js";
+import { api } from "../api.js";
 
-function remoteDirFor(hostId) {
-  const settings = state.stackSettings || {};
-  const hostDirs = settings.hostDirs || {};
-  return hostDirs[hostId] || settings.remoteDir || "/var/lib/homelab/stacks";
-}
+const SYSTEM_NETWORKS = new Set(["bridge", "host", "none", "podman"]);
+const DEPLOYMENT_TABS = [
+  ["overview", "Overview"],
+  ["config", "Configurations"],
+  ["networks", "Networks"],
+  ["volumes", "Volumes"],
+  ["settings", "Settings"],
+];
 
-export function viewStacks(mod) {
+export function viewStacks() {
   const ms = modState("stacks");
   const ui = modUi("stacks");
-  const updated = ms.updatedAt ? ` · updated ${timeAgo(ms.updatedAt)}` : "";
-  const error = ms.error ? `<div class="warnbox">${esc(ms.error)}</div>` : "";
-  const header = section(mod.name, error, {
-    cls: "stack-head",
-    note: `One folder per stack: <span class="mono">compose.yaml</span> and its env files.${esc(updated)}`,
-    action: `<div class="action-row"><button class="btn" type="button" data-action="stack-settings">Location</button><button class="btn primary" data-action="module-run" data-module="stacks" data-module-action="discover" ${ms.loading ? "disabled" : ""}>${ms.loading ? "Scanning..." : "Re-scan"}</button></div>`,
+  if (!ui.tab) ui.tab = "overview";
+  const tabs = DEPLOYMENT_TABS
+    .map(([id, label]) => `<button class="subtab ${ui.tab === id ? "active" : ""}" type="button" data-action="container-tab" data-tab="${id}">${label}</button>`)
+    .join("");
+  const updated = ms.updatedAt ? `<p class="muted small container-updated">Updated ${esc(timeAgo(ms.updatedAt))}</p>` : "";
+  const warn = ms.error ? `<div class="warnbox">${esc(ms.error)}</div>` : "";
+  let body;
+  if (ui.tab === "config") body = configView(ms);
+  else if (ui.tab === "networks") body = resourceView("network", ms);
+  else if (ui.tab === "volumes") body = resourceView("volume", ms);
+  else if (ui.tab === "settings") body = settingsView(ms);
+  else body = overviewView(ui, ms);
+  return `<div class="subtabs">${tabs}</div>${updated}${warn}${body}`;
+}
+
+/* ---------------- Overview ---------------- */
+
+function overviewView(ui, ms) {
+  const deployments = asArray(state.containers.deployments);
+  const rows = deployments.length
+    ? deployments.map((dep) => deploymentRow(dep, ms)).join("")
+    : `<p class="empty small">No deployments yet. Run a template to start one.</p>`;
+  const main = section("Deployments", `<p class="hint">Live projects on each target host. Deploy is idempotent; Stop keeps volumes.</p>
+    ${runResult(ui)}
+    <div class="deployment-list">${rows}</div>
+    ${unmanagedSection(ms)}`, {
+    action: `<button class="btn primary" type="button" data-action="container-deployment-new">Run new</button>`,
   });
-  return header + splitList(stackList(ui), stackDetail(ui, ms));
+  return main;
 }
 
-function stackList(ui) {
-  const stacks = asArray(state.stacks).slice().sort((a, b) => a.name.localeCompare(b.name));
-  const rows = stacks.length
-    ? stacks.map((s) => stackRow(s, ui)).join("")
-    : `<p class="empty small">No stacks yet.</p>`;
-  return section("Stacks", `<div class="pick">${rows}</div>`, {
-    action: `<button class="btn xs primary" data-action="stack-new">New stack</button>`,
-  });
-}
-
-function stackRow(s, ui) {
-  const selected = s.id === ui.selected;
-  const envCount = asArray(s.envFiles).length;
-  const hostCount = asArray(s.hostIds).length;
-  return `<button class="pick-item ${selected ? "active" : ""}" data-stack="${esc(s.id)}">
-    <div class="disk-host-row-top">
-      <span class="strong">${esc(s.name)}</span>
-      <span class="muted small mono">${esc(s.id)}</span>
+function deploymentRow(dep, ms) {
+  const status = deploymentStatus(dep, ms);
+  const hosts = hostMap();
+  const chips = status.hosts.length
+    ? status.hosts.map((s) => {
+        const host = hosts.get(s.hostId);
+        return `<span class="pill ${s.tone}" title="${esc(s.label)}">${esc(host ? host.name : s.hostId)}</span>`;
+      }).join(" ")
+    : `<span class="muted small">no targets</span>`;
+  const envs = asArray(dep.envFiles);
+  const canRun = asArray(dep.hostIds).length > 0;
+  return `<div class="deployment-row">
+    <div class="grow">
+      <div class="deployment-title">
+        <span class="strong">${esc(dep.name)}</span>
+        <span class="tag mono">${esc(dep.templateName || dep.template || "template")}</span>
+        <span class="pill ${status.tone}">${esc(status.overall)}</span>
+      </div>
+      <div class="muted small">${esc(targetSummary(dep.targets))} &middot; ${envs.length ? envs.map(esc).join(", ") : "no env files"}</div>
+      <div class="deployment-hosts">${chips}</div>
     </div>
-    <div class="disk-host-row-sub small muted">${esc(targetSummary(s.targets))}</div>
-    <div class="disk-host-row-meta small muted">${hostCount} host${hostCount === 1 ? "" : "s"} &middot; ${envCount} env</div>
-  </button>`;
-}
-
-function stackDetail(ui, ms) {
-  if (ui.editing === "settings") return settingsForm();
-  if (ui.editing && ui.editing.startsWith("stack:")) return stackForm(ui);
-  if (ui.editing && ui.editing.startsWith("env:")) return envForm(ui);
-  if (ui.envMenu) return envMenu(ui);
-  if (ui.selected) return stackPanel(ui, ms);
-  return panelEmpty("Select a stack.", "A stack owns its Compose file and env files, and deploys to every assigned host and group.");
-}
-
-function stackForm(ui) {
-  const editing = String(ui.editing || "").slice("stack:".length);
-  const isNew = editing === "new";
-  const s = isNew
-    ? { name: "", compose: "", targets: [] }
-    : stackById(editing);
-  if (!s) return panelEmpty("Stack not found.");
-  const title = isNew ? "New stack" : s.name;
-
-  const groupChecks = groupNames().map((name) => {
-    const checked = hasTarget(s.targets, "group", name);
-    return `<label class="target-chip${checked ? " on" : ""}"><input type="checkbox" name="targets" value="group:${esc(name)}" ${checked ? "checked" : ""}><span class="mono">${esc(name)}</span><small>${hostCountInGroup(name)}</small></label>`;
-  }).join("");
-  const hostChecks = asArray(state.hosts).map((h) => {
-    const checked = hasTarget(s.targets, "host", h.id);
-    return `<label class="target-chip${checked ? " on" : ""}"><input type="checkbox" name="targets" value="host:${esc(h.id)}" ${checked ? "checked" : ""}><span>${esc(h.name)}</span></label>`;
-  }).join("");
-
-  return panel(`<div class="panel-head">
-      <div class="grow">
-        <div class="panel-title">${esc(title)}</div>
-        <div class="muted small">The Compose file is written as <span class="mono">compose.yaml</span> beside a merged <span class="mono">.env</span>.</div>
-      </div>
+    <div class="action-row">
+      ${runForm("deploy", dep.id, "Deploy", "xs primary", ms.loading || !canRun)}
+      ${runForm("down", dep.id, "Stop", "xs ghost", ms.loading || !canRun)}
+      <button class="btn xs" type="button" data-action="container-deployment-edit" data-id="${esc(dep.id)}">Edit</button>
+      <button class="btn xs danger" type="button" data-action="container-deployment-delete" data-id="${esc(dep.id)}">Delete</button>
     </div>
-    ${ui.formError ? `<div class="warnbox">${esc(ui.formError)}</div>` : ""}
-    <form class="stack-form" data-stack-id="${isNew ? "" : esc(s.id)}">
-      <div class="formgrid">
-        <label>Name<input name="name" required value="${esc(s.name)}" placeholder="app"></label>
-      </div>
-      <label>Compose file<textarea class="stack-compose" name="compose" spellcheck="false" placeholder="services:&#10;  web:&#10;    image: nginx">${esc(s.compose)}</textarea></label>
-      ${targetSelector({
-        label: "Assignments",
-        hint: "Deploy to every selected host and group.",
-        targets: s.targets,
-        groups: groupChecks,
-        hosts: hostChecks,
-      })}
-      ${secretPlaceholders()}
-      <div class="modal-actions stack-form-actions">
-        <button class="btn ghost" type="button" data-action="stack-cancel">Cancel</button>
-        <button class="btn primary" type="submit">${isNew ? "Create stack" : "Save stack"}</button>
-      </div>
-    </form>`);
+  </div>`;
 }
 
-function envForm(ui) {
-  const parts = String(ui.editing || "").split(":");
-  const stackId = parts[1] || "";
-  const envName = parts[2] || "";
-  const isNew = envName === "new";
-  const stack = stackById(stackId);
-  if (!stack) return panelEmpty("Stack not found.");
-  const e = isNew ? { name: "", label: "", targets: [] } : envInStack(stack, envName);
-  if (!e) return panelEmpty("Env file not found.");
-  if (!isNew && ui.envLoading) {
-    return panel(`<div class="panel-head"><div class="panel-title">${esc(e.name)}</div></div>
-      <p class="muted">Loading env file...</p>
-      <div class="modal-actions"><button class="btn ghost" type="button" data-action="stack-env-cancel">Cancel</button></div>`);
+function unmanagedSection(ms) {
+  const known = new Set(asArray(state.containers.deployments).map((d) => d.id));
+  const rows = [];
+  for (const scan of asArray(ms.data && ms.data.hosts)) {
+    for (const project of asArray(scan.projects)) {
+      if (!project || known.has(project.name)) continue;
+      rows.push({ host: scan.hostName, name: project.name, status: project.status });
+    }
   }
-  if (!isNew && ui.envError) {
-    return panel(`<div class="panel-head"><div class="panel-title">${esc(e.name)}</div></div>
-      <div class="warnbox">${esc(ui.envError)}</div>
-      <div class="modal-actions"><button class="btn ghost" type="button" data-action="stack-env-cancel">Cancel</button></div>`);
-  }
-
-  const label = e.label || (e.name ? e.name.replace(/\.env$/i, "") : "");
-  const stackHosts = new Set(asArray(stack.hostIds));
-  const groupCovered = (name) => {
-    const members = asArray(state.hosts).filter((h) => h.groupName === name);
-    return members.length > 0 && members.every((h) => stackHosts.has(h.id));
-  };
-  const groupChecks = groupNames().map((name) => {
-    const checked = hasTarget(e.targets, "group", name);
-    const covered = groupCovered(name);
-    const disabled = !covered && !checked;
-    const why = covered ? "" : "Not every host in this group is assigned to the stack. Assign the group or all of its hosts first.";
-    const cls = `target-chip${checked ? " on" : ""}${disabled ? " is-disabled" : ""}`;
-    return `<label class="${cls}" ${why ? `title="${esc(why)}"` : ""}><input type="checkbox" name="targets" value="group:${esc(name)}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}><span class="mono">${esc(name)}</span><small>${hostCountInGroup(name)}</small></label>`;
-  }).join("");
-  const hostChecks = asArray(state.hosts).map((h) => {
-    const checked = hasTarget(e.targets, "host", h.id);
-    const inScope = stackHosts.has(h.id);
-    const disabled = !inScope && !checked;
-    const why = inScope ? "" : "This host is not assigned to the stack. Add it under the stack's assignments first.";
-    const cls = `target-chip${checked ? " on" : ""}${disabled ? " is-disabled" : ""}`;
-    return `<label class="${cls}" ${why ? `title="${esc(why)}"` : ""}><input type="checkbox" name="targets" value="host:${esc(h.id)}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}><span>${esc(h.name)}</span></label>`;
-  }).join("");
-
-  return panel(`<div class="panel-head">
-      <div class="grow">
-        <div class="panel-title">${esc(isNew ? "New env file" : e.name)}</div>
-        <div class="muted small">Stored at <span class="mono">stacks/${esc(stack.id)}/&lt;name&gt;</span> and merged into the stack's <span class="mono">.env</span> on deploy.</div>
-      </div>
-    </div>
-    ${ui.formError ? `<div class="warnbox">${esc(ui.formError)}</div>` : ""}
-    <form class="stack-env-form" data-stack-id="${esc(stack.id)}" data-env-name="${isNew ? "" : esc(e.name)}">
-      <div class="formgrid">
-        <label>Name<input name="label" required value="${esc(label)}" placeholder="app"></label>
-        <p class="hint">The program names the file <span class="mono">&lt;name&gt;-&lt;target&gt;.env</span>, for example <span class="mono">app-media.env</span> for the <span class="mono">media</span> group.</p>
-      </div>
-      ${targetSelector({
-        label: "Assignments",
-        hint: "Only stack hosts can be selected. No assignments means every stack host.",
-        targets: e.targets,
-        groups: groupChecks,
-        hosts: hostChecks,
-        emptyLabel: "All stack hosts",
-      })}
-      ${secretPlaceholders()}
-      <label>Content<textarea class="stack-env-content" name="content" spellcheck="false" placeholder="TZ=Etc/UTC&#10;DB_PASSWORD=${esc(placeholder("DB_PASSWORD"))}">${esc(ui.envContent || "")}</textarea></label>
-      <div class="modal-actions stack-form-actions">
-        ${isNew ? "" : `<button class="btn danger stack-delete-away" type="button" data-action="stack-env-delete">Delete</button>`}
-        <button class="btn ghost" type="button" data-action="stack-env-cancel">Cancel</button>
-        <button class="btn primary" type="submit">${isNew ? "Create env file" : "Save env file"}</button>
-      </div>
-    </form>`);
+  if (!rows.length) return "";
+  const list = rows.map((r) => `<div class="kv"><span class="mono">${esc(r.name)}</span><span class="muted small">${esc(r.host)} &middot; ${esc(r.status || "unknown")}</span></div>`).join("");
+  return `<div class="stack-block container-unmanaged"><div class="strong small">Other projects on these hosts</div>
+    <p class="hint">Found on the daemons but not managed by a deployment here.</p>${list}</div>`;
 }
 
-function stackPanel(ui, ms) {
-  const s = stackById(ui.selected);
-  if (!s) return panelEmpty("Stack not found.");
-  const hosts = asArray(s.hostIds).map(hostById).filter(Boolean);
+function deploymentStatus(dep, ms) {
   const discovery = new Map(asArray(ms.data && ms.data.hosts).map((h) => [h.hostId, h]));
-  const issues = envScopeIssues(s);
-
-  const targetChips = asArray(s.targets).length
-    ? asArray(s.targets).map((t) => `<span class="tag">${esc(targetLabel(t))}</span>`).join(" ")
-    : `<span class="muted small">none</span>`;
-
-  const envs = asArray(s.envFiles);
-
-  const hostRows = hosts.length
-    ? hosts.map((h) => {
-        const scan = discovery.get(h.id);
-        const status = hostStatus(scan, s);
-        const applied = asArray(s.envFiles).filter((env) => !asArray(env.targets).length || targetCoversHost(env.targets, h.id));
-        return `<div class="stack-host-row">
-          <div class="grow">
-            <div class="strong">${esc(h.name)}</div>
-            <div class="muted small mono">${esc(h.username)}@${esc(h.address)}</div>
-            ${scan && scan.compose ? `<div class="muted small mono">${esc(scan.compose)}</div>` : ""}
-            <div class="muted small mono">${esc(remoteDirFor(h.id))}/${esc(s.id)}</div>
-            <div class="muted small">${applied.length ? `env: ${applied.map((env) => esc(env.name)).join(", ")}` : "no env files apply"}</div>
-            ${scan && scan.error ? `<div class="stack-inline-warn">${esc(scan.error)}</div>` : ""}
-          </div>
-          <span class="pill ${status.tone}">${esc(status.label)}</span>
-          <div class="action-row">
-            ${runForm("deploy", s.id, h.id, "Deploy", "xs primary", ms.loading)}
-            ${runForm("down", s.id, h.id, "Stop", "xs ghost", ms.loading)}
-          </div>
-        </div>`;
-      }).join("")
-    : `<p class="muted small">No hosts are assigned.</p>`;
-
-  const head = `<div class="panel-head">
-      <div class="grow">
-        <div class="panel-title">${esc(s.name)}</div>
-        <div class="muted small mono">project ${esc(s.id)} &middot; default ${esc(remoteDirFor(""))}/${esc(s.id)}</div>
-      </div>
-      <div class="action-row">
-        <button class="btn xs" type="button" data-action="stack-edit">Edit</button>
-        <button class="btn xs danger" type="button" data-action="stack-delete">Delete</button>
-      </div>
-    </div>`;
-
-  const overall = hosts.length
-    ? runForm("deploy", s.id, "", "Deploy all", "xs primary", ms.loading)
-    : "";
-
-  return panel(`${head}
-    ${issues.length ? `<div class="warnbox">${issues.map(esc).join("<br>")}</div>` : ""}
-    <div class="stack-meta"><span class="muted small">Assignments</span> ${targetChips}</div>
-    ${overall ? `<div class="stack-toolbar">${overall}<span class="muted small">Run the detected Compose provider on every assigned host.</span></div>` : ""}
-    ${stackResult(ui, s.id)}
-    <div class="stack-block"><div class="strong small">Hosts</div><div class="stack-host-list">${hostRows}</div></div>
-    <div class="stack-block"><button class="pick-item stack-env-link" type="button" data-action="stack-env-menu"><div class="disk-host-row-top"><span class="strong">Env files</span><span class="stack-env-count">${envs.length}</span></div></button></div>
-    <div class="stack-block"><div class="strong small">Compose</div><pre class="module-result stack-preview">${esc(s.compose || "No compose file yet.")}</pre></div>`);
+  const states = asArray(dep.hostIds).map((hostId) => {
+    const scan = discovery.get(hostId);
+    if (!scan) return { hostId, label: "not scanned", tone: "unknown" };
+    if (scan.error) return { hostId, label: "error", tone: "down" };
+    if (!scan.socket) return { hostId, label: "no daemon socket", tone: "down" };
+    const project = asArray(scan.projects).find((p) => p && p.name === dep.id);
+    if (!project) return { hostId, label: "not deployed", tone: "unknown" };
+    const running = /running/i.test(project.status || "");
+    return { hostId, label: running ? "running" : "stopped", tone: running ? "up" : "unknown" };
+  });
+  let overall = "not deployed";
+  let tone = "unknown";
+  if (states.some((s) => s.tone === "up")) {
+    overall = "running";
+    tone = "up";
+  } else if (states.some((s) => s.label === "stopped")) {
+    overall = "stopped";
+  } else if (states.some((s) => s.tone === "down")) {
+    overall = "error";
+    tone = "down";
+  }
+  return { overall, tone, hosts: states };
 }
 
-function envMenu(ui) {
-  const s = stackById(ui.selected);
-  if (!s) return panelEmpty("Stack not found.");
-  const envs = asArray(s.envFiles);
-  const stackHostCount = asArray(s.hostIds).length;
-  const rows = envs.length
-    ? envs.map((env) => {
-        const scoped = asArray(env.targets).length > 0;
-        const scope = scoped ? targetSummary(env.targets) : "all stack hosts";
-        const hostCount = scoped ? asArray(env.hostIds).length : stackHostCount;
-        return `<button class="pick-item" type="button" data-stack-env="${esc(env.name)}">
-          <div class="disk-host-row-top">
-            <span class="strong mono">${esc(env.name)}</span>
-            ${env.hasContent ? "" : `<span class="tag">no content</span>`}
-          </div>
-          <div class="disk-host-row-sub small muted">${esc(scope)}</div>
-          <div class="disk-host-row-meta small muted">${hostCount} host${hostCount === 1 ? "" : "s"}</div>
-        </button>`;
-      }).join("")
+function resourceView(kind, ms) {
+  const resources = asArray(ms.data && ms.data.resources);
+  const network = kind === "network";
+  const intro = network
+    ? "Networks reported by each host's daemon. Compose creates a project network automatically; these are for extra or shared networks."
+    : "Volumes reported by each host's daemon. Stop and delete keep them; remove one here only when you mean to.";
+  return `<p class="hint">${intro} The daemon refuses to delete one that is still in use.</p>` +
+    resourceCard(kind, resources, network ? "networks" : "volumes", network ? "Add network" : "Add volume");
+}
+
+function resourceCard(kind, resources, key, addLabel) {
+  const title = kind === "network" ? "Networks" : "Volumes";
+  const blocks = resources
+    .map((h) => {
+      const items = asArray(h[key]).filter((item) => kind !== "network" || !SYSTEM_NETWORKS.has(String(item.name).toLowerCase()));
+      if (!items.length && !h.error) return "";
+      const rows = items
+        .map(
+          (item) => `<div class="resource-row">
+            <div class="grow"><div class="mono small">${esc(item.name)}</div>${item.driver ? `<div class="muted small">${esc(item.driver)}</div>` : ""}</div>
+            <button class="btn xs ghost" type="button" title="Delete ${esc(kind)}" data-action="container-resource-delete" data-kind="${esc(kind)}" data-host="${esc(h.hostId)}" data-name="${esc(item.name)}" data-id="${esc(item.id || "")}">Delete</button>
+          </div>`
+        )
+        .join("");
+      return `<div class="resource-host">
+        <div class="strong small">${esc(h.hostName)}</div>
+        ${rows || `<p class="muted small">No ${title.toLowerCase()}.</p>`}
+        ${h.error ? `<div class="stack-inline-warn">${esc(h.error)}</div>` : ""}
+      </div>`;
+    })
+    .join("");
+  return section(title, blocks || `<p class="empty small">Scan a host to list ${title.toLowerCase()}.</p>`, {
+    action: `<button class="btn xs" type="button" data-action="container-resource-add" data-kind="${esc(kind)}">${esc(addLabel)}</button>`,
+  });
+}
+
+/* ---------------- Configurations ---------------- */
+
+function configView(ms) {
+  const templates = asArray(state.containers.templates);
+  const envs = asArray(state.containers.envFiles);
+  const tRows = templates.length
+    ? templates
+        .map((t) => {
+          const used = asArray(t.deployments);
+          const size = t.compose ? `${t.compose.split("\n").length} lines` : "no Compose file";
+          return `<div class="config-row">
+            <div class="grow">
+              <div class="strong">${esc(t.name)}</div>
+              <div class="muted small">${used.length ? `used by ${used.length} deployment${used.length === 1 ? "" : "s"}` : "unused"} &middot; ${size}</div>
+            </div>
+            <div class="action-row">
+              <button class="btn xs" type="button" data-action="container-template-edit" data-id="${esc(t.id)}">Edit</button>
+              <button class="btn xs danger" type="button" data-action="container-template-delete" data-id="${esc(t.id)}">Delete</button>
+            </div>
+          </div>`;
+        })
+        .join("")
+    : `<p class="empty small">No templates yet.</p>`;
+  const eRows = envs.length
+    ? envs
+        .map((e) => {
+          const used = asArray(e.deployments);
+          const secrets = asArray(e.secrets).length;
+          return `<div class="config-row">
+            <div class="grow">
+              <div class="strong mono">${esc(e.name)}</div>
+              <div class="muted small">${esc(e.description || "no description")} &middot; ${used.length ? `used by ${used.length}` : "unused"} &middot; ${secrets} secret${secrets === 1 ? "" : "s"}${e.hasContent ? "" : " · empty"}</div>
+            </div>
+            <div class="action-row">
+              <button class="btn xs" type="button" data-action="container-env-edit" data-name="${esc(e.name)}">Edit</button>
+              <button class="btn xs danger" type="button" data-action="container-env-delete" data-name="${esc(e.name)}">Delete</button>
+            </div>
+          </div>`;
+        })
+        .join("")
     : `<p class="empty small">No env files yet.</p>`;
-  return panel(`<div class="panel-head">
-      <div class="grow">
-        <div class="panel-title">Env files</div>
-        <div class="muted small">${esc(s.name)} &middot; merged in order, later files win.</div>
-      </div>
-      <div class="action-row">
-        <button class="btn xs ghost" type="button" data-action="stack-env-back">Back</button>
-        <button class="btn xs primary" type="button" data-action="stack-env-new">New env file</button>
-      </div>
-    </div>
-    <div class="pick">${rows}</div>
-    <p class="hint">Only hosts assigned to the stack can be covered.</p>`);
+  return `<div class="config-grid">
+    ${section("Templates", `<p class="hint">Compose files. A deployment picks one template and adds env files.</p><div class="config-list">${tRows}</div>`, {
+      action: `<button class="btn primary" type="button" data-action="container-template-new">New template</button>`,
+    })}
+    ${section("Env files", `<p class="hint">Shared, user-named files. A deployment selects which ones to apply; later files win.</p><div class="config-list">${eRows}</div>`, {
+      action: `<button class="btn primary" type="button" data-action="container-env-new">New env file</button>`,
+    })}
+  </div>${ms.data && ms.data.compose ? `<p class="hint">Compose client: <span class="mono">${esc(ms.data.compose)}</span></p>` : ""}`;
 }
 
-function settingsForm() {
-  const settings = state.stackSettings || {};
-  const defaultDir = settings.remoteDir || "/var/lib/homelab/stacks";
-  const hostDirs = settings.hostDirs || {};
-  const rows = asArray(state.hosts).map((h) => `
-    <label>${esc(h.name)}<input name="hostDir:${esc(h.id)}" value="${esc(hostDirs[h.id] || "")}" placeholder="${esc(defaultDir)}"></label>`).join("");
-  return panel(`<div class="panel-head">
-      <div class="grow">
-        <div class="panel-title">Remote location</div>
-        <div class="muted small">Stack folders are written to <span class="mono">&lt;base&gt;/&lt;stack-id&gt;/</span>. Leave a host blank to use the default.</div>
-      </div>
-    </div>
-    <form class="stack-settings-form">
-      <div class="formgrid">
-        <label>Default base directory<input name="remoteDir" value="${esc(settings.remoteDir || "")}" placeholder="/var/lib/homelab/stacks"></label>
-      </div>
-      <div class="stack-block">
-        <div class="strong small">Per-host override</div>
-        <div class="formgrid">${rows || `<p class="muted small">No hosts yet.</p>`}</div>
-      </div>
-      <div class="modal-actions">
-        <button class="btn ghost" type="button" data-action="stack-cancel">Cancel</button>
-        <button class="btn primary" type="submit">Save location</button>
-      </div>
-    </form>`);
+/* ---------------- Settings ---------------- */
+
+function settingsView(ms) {
+  const compose = ms.data && ms.data.compose;
+  const discovery = section(
+    "Discovery",
+    `<p class="hint">Hosts are scanned automatically when this page opens, after a change, and every five minutes. The controller runs Compose locally against each host's daemon socket over SSH.</p>
+    <div class="list">
+      <div class="list-row"><div class="grow muted">Compose client</div><div class="mono">${esc(compose || "not detected")}</div></div>
+      <div class="list-row"><div class="grow muted">Secrets</div><div>Attached to env files under Configurations</div></div>
+    </div>`
+  );
+  return discovery;
 }
 
-function runForm(action, stackId, hostId, label, cls, loading) {
-  return `<form class="stack-run-form" data-run="${esc(action)}" data-stack-id="${esc(stackId)}" data-host-id="${esc(hostId)}">
+/* ---------------- Editors ---------------- */
+
+export function openTemplateEditor(id) {
+  const template = id ? asArray(state.containers.templates).find((t) => t.id === id) : null;
+  const body = `<form class="container-template-form" data-id="${template ? esc(template.id) : ""}">
+    <label>Name<input name="name" required value="${template ? esc(template.name) : ""}" placeholder="immich"></label>
+    <p class="hint">The slug of the name becomes the template id. Renaming does not change deployments that use it.</p>
+    <label>Compose file<textarea class="stack-compose" name="compose" spellcheck="false" placeholder="services:&#10;  web:&#10;    image: nginx">${esc(template ? template.compose : "")}</textarea></label>
+    <p class="hint">Deployment env files are written beside this file under their own names and merged into <span class="mono">stack.env</span> and <span class="mono">.env</span> for <span class="mono">${esc(placeholder("VAR"))}</span> interpolation. Use <span class="mono">env_file: stack.env</span> to pass the merged set into a container.</p>
+    <div class="modal-actions">
+      ${template ? `<button class="btn danger stack-delete-away" type="button" data-action="container-template-delete" data-id="${esc(template.id)}">Delete</button>` : ""}
+      <button class="btn ghost" type="button" data-modal-close>Cancel</button>
+      <button class="btn primary" type="submit">${template ? "Save template" : "Create template"}</button>
+    </div>
+  </form>`;
+  openModal({ owner: "containers", title: template ? "Edit template" : "New template", subtitle: "A Compose file stored as a reusable template.", body, size: "lg" });
+}
+
+export async function openEnvEditor(name) {
+  const existing = name ? asArray(state.containers.envFiles).find((e) => e.name === name) : null;
+  let content = "";
+  let secrets = [];
+  if (existing) {
+    const res = await api(`/api/stacks/envs/${encodeURIComponent(name)}`);
+    content = typeof res.content === "string" ? res.content : "";
+    secrets = asArray(res.secrets);
+  }
+  const body = `<form class="container-env-form" data-name="${existing ? esc(existing.name) : ""}">
+    <div class="formgrid">
+      <label>Name<input name="name" required value="${existing ? esc(existing.name) : ""}" placeholder="app.default.env"></label>
+      <label>Description<input name="description" value="${existing ? esc(existing.description || "") : ""}" placeholder="Shared app values"></label>
+    </div>
+    <p class="hint">Names must end in <span class="mono">.env</span>. Renaming updates every deployment that uses this file.</p>
+    <div class="stack-block">
+      <div class="target-head"><span class="strong small">Secrets</span><span class="muted small">Injected into this file on deploy</span></div>
+      <p class="hint">Values are encrypted in the vault and never stored in the file. A line in the content with the same name wins. Use different env files to give different hosts different values.</p>
+      <div class="env-secret-list">${secrets.map(envSecretRowHTML).join("")}</div>
+      <div><button class="btn xs" type="button" data-action="container-env-secret-add">Add secret</button></div>
+    </div>
+    <label>Content<textarea class="stack-env-content" name="content" spellcheck="false" placeholder="TZ=Etc/UTC">${esc(content)}</textarea></label>
+    <div class="modal-actions">
+      ${existing ? `<button class="btn danger stack-delete-away" type="button" data-action="container-env-delete" data-name="${esc(existing.name)}">Delete</button>` : ""}
+      <button class="btn ghost" type="button" data-modal-close>Cancel</button>
+      <button class="btn primary" type="submit">${existing ? "Save env file" : "Create env file"}</button>
+    </div>
+  </form>`;
+  openModal({ owner: "containers", title: existing ? "Edit env file" : "New env file", subtitle: "Shared by deployments; secrets ride along with the file.", body, size: "lg" });
+}
+
+export function openDeploymentEditor(id) {
+  const deployment = id ? asArray(state.containers.deployments).find((d) => d.id === id) : null;
+  const templates = asArray(state.containers.templates);
+  if (!templates.length) {
+    openModal({
+      owner: "containers",
+      title: "New deployment",
+      subtitle: "A template is required first.",
+      body: `<p class="muted">Create a template under Configurations, then run it here.</p><div class="modal-actions"><button class="btn ghost" type="button" data-modal-close>Close</button></div>`,
+    });
+    return;
+  }
+  const templateOptions = templates
+    .map((t) => `<option value="${esc(t.id)}" ${deployment && deployment.template === t.id ? "selected" : ""}>${esc(t.name)}</option>`)
+    .join("");
+  const selectedEnvs = new Set(asArray(deployment && deployment.envFiles));
+  const envChecks = asArray(state.containers.envFiles)
+    .map((e) => `<label class="check-row"><input type="checkbox" name="envFiles" value="${esc(e.name)}" ${selectedEnvs.has(e.name) ? "checked" : ""}><span class="mono">${esc(e.name)}</span>${e.hasContent ? "" : `<span class="tag">empty</span>`}</label>`)
+    .join("");
+  const groupChecks = groupNames()
+    .map((name) => {
+      const checked = hasTarget(deployment && deployment.targets, "group", name);
+      return `<label class="target-chip${checked ? " on" : ""}"><input type="checkbox" name="targets" value="group:${esc(name)}" ${checked ? "checked" : ""}><span class="mono">${esc(name)}</span><small>${hostCountInGroup(name)}</small></label>`;
+    })
+    .join("");
+  const hostChecks = asArray(state.hosts)
+    .map((h) => {
+      const checked = hasTarget(deployment && deployment.targets, "host", h.id);
+      return `<label class="target-chip${checked ? " on" : ""}"><input type="checkbox" name="targets" value="host:${esc(h.id)}" ${checked ? "checked" : ""}><span>${esc(h.name)}</span></label>`;
+    })
+    .join("");
+  const body = `<form class="container-deployment-form" data-id="${deployment ? esc(deployment.id) : ""}">
+    <div class="formgrid">
+      <label>Name<input name="name" required value="${deployment ? esc(deployment.name) : ""}" placeholder="Immich"></label>
+      <label>Template<select name="template" required>${templateOptions}</select></label>
+    </div>
+    <div class="stack-block">
+      <div class="target-head"><span class="strong small">Env files</span><span class="muted small">Applied in list order; later files win</span></div>
+      <p class="hint">Selected files fill <span class="mono">${esc(placeholder("VAR"))}</span> interpolation automatically. Use <span class="mono">env_file: stack.env</span> in the template to pass the merged set into the container.</p>
+      <div class="check-list">${envChecks || `<p class="muted small">No env files yet. Create one under Configurations.</p>`}</div>
+      <p class="hint">Secrets are attached to env files. Edit an env file under Configurations to add them.</p>
+    </div>
+    <div class="stack-block">
+      <div class="target-head"><span class="strong small">Targets</span><span class="muted small">Each host runs its own Compose project</span></div>
+      <div class="stack-subhead">Groups</div>
+      <div class="target-chips">${groupChecks || `<p class="muted small">No groups.</p>`}</div>
+      <div class="stack-subhead">Hosts</div>
+      <div class="target-chips">${hostChecks || `<p class="muted small">No hosts yet.</p>`}</div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn ghost" type="button" data-modal-close>Cancel</button>
+      <button class="btn primary" type="submit">${deployment ? "Save deployment" : "Create deployment"}</button>
+    </div>
+  </form>`;
+  openModal({ owner: "containers", title: deployment ? "Edit deployment" : "Run new", subtitle: "A template plus env files on one or more targets.", body, size: "lg" });
+}
+
+export function openResourceCreate(kind) {
+  const hostOptions = asArray(state.hosts)
+    .map((h) => `<option value="${esc(h.id)}">${esc(h.name)}</option>`)
+    .join("");
+  if (!hostOptions) {
+    openModal({
+      owner: "containers",
+      title: kind === "network" ? "Add network" : "Add volume",
+      subtitle: "No hosts yet.",
+      body: `<p class="muted">Add a host first.</p><div class="modal-actions"><button class="btn ghost" type="button" data-modal-close>Close</button></div>`,
+    });
+    return;
+  }
+  const isNetwork = kind === "network";
+  const body = `<form class="container-resource-form" data-kind="${esc(kind)}">
+    <label>Host<select name="hostId" required>${hostOptions}</select></label>
+    <label>Name<input name="name" required placeholder="${isNetwork ? "app_net" : "app_data"}"></label>
+    ${isNetwork ? `<label>Driver<input name="driver" placeholder="bridge (default)"></label>` : ""}
+    <div class="modal-actions">
+      <button class="btn ghost" type="button" data-modal-close>Cancel</button>
+      <button class="btn primary" type="submit">${isNetwork ? "Create network" : "Create volume"}</button>
+    </div>
+  </form>`;
+  openModal({ owner: "containers", title: isNetwork ? "Add network" : "Add volume", subtitle: "Created on one host's daemon.", body });
+}
+
+export function runForm(action, deploymentId, label, cls, loading) {
+  return `<form class="stack-run-form" data-run="${esc(action)}" data-deployment-id="${esc(deploymentId)}">
     <button class="btn ${esc(cls)}" type="submit" ${loading ? "disabled" : ""}>${esc(label)}</button>
   </form>`;
 }
 
-function stackResult(ui, stackId) {
-  const result = ui.runResult;
-  if (!result || result.stack !== stackId) return "";
-  const hosts = asArray(result.hosts);
-  const verb = result.action === "down" ? "Stopped" : "Deployed";
-  const rows = hosts.length
-    ? hosts.map((h) => `<div class="kv"><span>${esc(h.hostName)}</span><span class="${h.ok ? "muted" : "bad"}">${h.ok ? verb : esc(h.error || "failed")}</span></div>`).join("")
-    : `<p class="muted small">No hosts were run.</p>`;
-  const warnings = [...new Set(hosts.flatMap((h) => asArray(h.envWarnings)))];
-  const dirs = [...new Set(hosts.map((h) => h.dir).filter(Boolean))];
-  const where = dirs.length === 1 ? ` &rarr; <span class="mono">${esc(dirs[0])}</span>` : "";
-  return `<div class="stack-run-result">
-    <div class="muted small">${verb}: ${esc(result.name || result.stack)}${where}</div>
-    ${rows}
-    ${warnings.length ? `<p class="hint">Env values overridden by later files: ${warnings.map(esc).join(", ")}</p>` : ""}
+/* ---------------- Env secrets ---------------- */
+
+export function envSecretRowHTML(secret = {}) {
+  return `<div class="env-secret-row" data-id="${esc(secret.id || "")}">
+    <input data-field="name" value="${esc(secret.name || "")}" placeholder="DB_PASSWORD" aria-label="Secret name" spellcheck="false">
+    <input data-field="description" value="${esc(secret.description || "")}" placeholder="Description" aria-label="Secret description">
+    <input data-field="value" type="password" autocomplete="new-password" placeholder="${secret.hasValue ? "set - blank keeps it" : "value"}" aria-label="Secret value">
+    <label class="checkline env-secret-clear"><input type="checkbox" data-field="clear"> Clear</label>
+    <button class="btn xs ghost" type="button" data-action="container-env-secret-remove" title="Remove secret">&times;</button>
   </div>`;
 }
 
-function hostStatus(host, stack) {
-  if (!host) return { label: "not scanned", tone: "unknown" };
-  if (host.error) return { label: "error", tone: "down" };
-  if (!host.compose) return { label: "compose missing", tone: "down" };
-  const project = asArray(host.projects).find((p) => p && p.name === stack.id);
-  if (project) {
-    const running = /running/i.test(project.status || "");
-    return { label: running ? "running" : "stopped", tone: running ? "up" : "unknown" };
-  }
-  if (asArray(host.stacks).includes(stack.id)) return { label: "files present", tone: "unknown" };
-  return { label: "not deployed", tone: "unknown" };
+/* ---------------- Helpers ---------------- */
+
+function runResult(ui) {
+  const result = ui.runResult;
+  if (!result || !Array.isArray(result.hosts) || !result.hosts.length) return "";
+  const verb = result.action === "down" ? "Stopped" : "Deployed";
+  const rows = result.hosts
+    .map((h) => `<div class="kv"><span>${esc(h.hostName)}</span><span class="${h.ok ? "muted" : "bad"}">${h.ok ? verb : esc(h.error || "failed")}</span></div>`)
+    .join("");
+  const warnings = [...new Set(result.hosts.flatMap((h) => asArray(h.envWarnings)))];
+  return `<div class="stack-run-result">
+    <div class="muted small">${verb} ${esc(result.name || result.deployment || "")}</div>
+    ${rows}
+    ${warnings.length ? `<p class="hint">Env keys overridden by a later file: ${warnings.map(esc).join(", ")}</p>` : ""}
+  </div>`;
 }
 
-function envScopeIssues(stack) {
-  const out = [];
-  const stackHosts = new Set(asArray(stack.hostIds));
-  for (const env of asArray(stack.envFiles)) {
-    if (!asArray(env.targets).length) continue;
-    const covered = asArray(env.hostIds);
-    if (!covered.length) {
-      out.push(`${env.name} matches no hosts`);
-    } else if (covered.some((id) => !stackHosts.has(id))) {
-      out.push(`${env.name} targets hosts outside this stack`);
-    }
-  }
-  return out;
+function placeholder(name) {
+  return "${" + name + "}";
 }
 
-function stackById(id) {
-  return asArray(state.stacks).find((s) => s.id === id) || null;
-}
-
-function envInStack(stack, name) {
-  return asArray(stack.envFiles).find((e) => e.name === name) || null;
+function hostMap() {
+  return new Map(asArray(state.hosts).map((h) => [h.id, h]));
 }
 
 function hostById(id) {
@@ -371,14 +411,6 @@ function hasTarget(targets, type, value) {
   return asArray(targets).some((t) => (type === "group" ? t.type === "group" && t.name === value : t.type === "host" && t.id === value));
 }
 
-function targetCoversHost(targets, hostId) {
-  const host = hostById(hostId);
-  return asArray(targets).some((t) => {
-    if (t.type === "host") return t.id === hostId;
-    return t.type === "group" && host && t.name === host.groupName;
-  });
-}
-
 function targetLabel(target) {
   if (target.type === "group") return `group:${target.name}`;
   const host = hostById(target.id);
@@ -387,281 +419,6 @@ function targetLabel(target) {
 
 function targetSummary(targets) {
   const labels = asArray(targets).map(targetLabel);
-  if (!labels.length) return "no assignments";
+  if (!labels.length) return "no targets";
   return labels.slice(0, 3).join(", ") + (labels.length > 3 ? ` +${labels.length - 3}` : "");
-}
-
-function scopeSummary(v) {
-  const hosts = asArray(v.targets).length ? targetSummary(v.targets) : "all hosts";
-  const stacks = asArray(v.stacks).length ? `${v.stacks.length} stack${v.stacks.length === 1 ? "" : "s"}` : "all applicable stacks";
-  return `${hosts} · ${stacks}`;
-}
-
-function parseTarget(value) {
-  const text = String(value || "");
-  const at = text.indexOf(":");
-  if (at < 0) return null;
-  const type = text.slice(0, at);
-  const name = text.slice(at + 1);
-  if (!name) return null;
-  if (type === "group") return { type: "group", name };
-  if (type === "host") return { type: "host", id: name };
-  return null;
-}
-
-function stackChips(selected) {
-  return asArray(state.stacks).map((s) => {
-    const on = selected.has(s.id);
-    return `<label class="target-chip${on ? " on" : ""}"><input type="checkbox" data-stack-value value="${esc(s.id)}" ${on ? "checked" : ""}><span>${esc(s.name)}</span></label>`;
-  }).join("");
-}
-
-function targetChips(selected, disabled) {
-  const groups = groupNames().map((name) => {
-    const key = `group:${name}`;
-    const on = selected.has(key);
-    return `<label class="target-chip${on ? " on" : ""}${disabled ? " is-disabled" : ""}"><input type="checkbox" data-target-value value="${esc(key)}" ${on ? "checked" : ""} ${disabled ? "disabled" : ""}><span class="mono">${esc(name)}</span><small>${hostCountInGroup(name)}</small></label>`;
-  }).join("");
-  const hosts = asArray(state.hosts).map((h) => {
-    const key = `host:${h.id}`;
-    const on = selected.has(key);
-    return `<label class="target-chip${on ? " on" : ""}${disabled ? " is-disabled" : ""}"><input type="checkbox" data-target-value value="${esc(key)}" ${on ? "checked" : ""} ${disabled ? "disabled" : ""}><span>${esc(h.name)}</span></label>`;
-  }).join("");
-  return { groups, hosts };
-}
-
-export function openVarTargetsModal(ui) {
-  const selectedHosts = new Set(asArray(ui.varTargets).map((t) => t.type === "group" ? `group:${t.name}` : `host:${t.id}`));
-  const selectedStacks = new Set(asArray(ui.varStacks));
-  const allHosts = selectedHosts.size === 0;
-  const allStacks = selectedStacks.size === 0;
-  const hosts = targetChips(selectedHosts, allHosts);
-  const stacks = stackChips(selectedStacks);
-  openModal({
-    owner: "stack-var-targets",
-    title: "Configure targets",
-    subtitle: "Pick hosts first, then the stacks that run on them.",
-    body: `<div class="modal-targets">
-      <label class="target-all"><input type="checkbox" data-host-all ${allHosts ? "checked" : ""}> All hosts</label>
-      <div class="stack-subhead">Groups</div>
-      <div class="target-chips">${hosts.groups || `<p class="muted small">No groups.</p>`}</div>
-      <div class="stack-subhead">Hosts</div>
-      <div class="target-chips">${hosts.hosts || `<p class="muted small">No hosts.</p>`}</div>
-      <div class="stack-subhead">Stacks</div>
-      <label class="target-all"><input type="checkbox" data-stack-all ${allStacks ? "checked" : ""}> All applicable stacks</label>
-      <div class="target-chips">${stacks || `<p class="muted small">No stacks.</p>`}</div>
-    </div>
-    <div class="warnbox" data-target-error hidden></div>
-    <div class="modal-actions">
-      <button class="btn ghost" type="button" data-modal-close>Cancel</button>
-      <button class="btn primary" type="button" data-target-apply>Apply</button>
-    </div>`,
-  });
-  const root = document.querySelector("#modal-root");
-  const card = root && root.querySelector(".modal-card");
-  if (!card || card.dataset.targetsBound) return;
-  card.dataset.targetsBound = "1";
-  const hostAll = card.querySelector("[data-host-all]");
-  const stackAll = card.querySelector("[data-stack-all]");
-  const hostBoxes = () => Array.from(card.querySelectorAll("[data-target-value]"));
-  const stackBoxes = () => Array.from(card.querySelectorAll("[data-stack-value]"));
-
-  const selectedHostIDs = () => {
-    const out = new Set();
-    for (const box of hostBoxes()) {
-      if (!box.checked) continue;
-      const target = parseTarget(box.value);
-      if (!target) continue;
-      if (target.type === "host") {
-        out.add(target.id);
-      } else {
-        for (const h of asArray(state.hosts)) {
-          if (h.groupName === target.name) out.add(h.id);
-        }
-      }
-    }
-    return out;
-  };
-
-  const syncHosts = () => {
-    for (const box of hostBoxes()) {
-      box.disabled = hostAll.checked;
-      const chip = box.closest(".target-chip");
-      if (chip) chip.classList.toggle("is-disabled", hostAll.checked);
-    }
-  };
-
-  const syncStacks = () => {
-    const hostIDs = hostAll.checked ? null : selectedHostIDs();
-    for (const box of stackBoxes()) {
-      const stack = asArray(state.stacks).find((s) => s.id === box.value);
-      const applicable = hostIDs === null
-        ? Boolean(stack && asArray(stack.hostIds).length)
-        : Boolean(stack && asArray(stack.hostIds).some((id) => hostIDs.has(id)));
-      const chip = box.closest(".target-chip");
-      if (!applicable) {
-        box.checked = false;
-        box.disabled = true;
-        if (chip) {
-          chip.classList.remove("on");
-          chip.classList.add("is-disabled");
-          chip.title = "Not deployed to the selected hosts.";
-        }
-      } else {
-        box.disabled = stackAll.checked;
-        if (chip) {
-          chip.classList.toggle("is-disabled", stackAll.checked);
-          chip.removeAttribute("title");
-        }
-      }
-    }
-  };
-
-  hostAll.addEventListener("change", () => {
-    syncHosts();
-    syncStacks();
-  });
-  stackAll.addEventListener("change", () => {
-    if (stackAll.checked) {
-      for (const box of stackBoxes()) {
-        box.checked = false;
-        box.closest(".target-chip")?.classList.remove("on");
-      }
-    }
-    syncStacks();
-  });
-  card.addEventListener("change", (event) => {
-    const hostBox = event.target.closest("[data-target-value]");
-    if (hostBox) {
-      if (hostBox.checked) hostAll.checked = false;
-      hostBox.closest(".target-chip")?.classList.toggle("on", hostBox.checked);
-      syncStacks();
-      return;
-    }
-    const stackBox = event.target.closest("[data-stack-value]");
-    if (stackBox) {
-      if (stackBox.checked) stackAll.checked = false;
-      stackBox.closest(".target-chip")?.classList.toggle("on", stackBox.checked);
-    }
-  });
-  syncHosts();
-  syncStacks();
-
-  card.querySelector("[data-target-apply]").addEventListener("click", () => {
-    const error = card.querySelector("[data-target-error]");
-    let targets = [];
-    if (!hostAll.checked) {
-      targets = hostBoxes().filter((b) => b.checked).map((b) => parseTarget(b.value)).filter(Boolean);
-      if (!targets.length) {
-        error.textContent = "Pick at least one host or group, or choose All hosts.";
-        error.hidden = false;
-        return;
-      }
-    }
-    let stacks = [];
-    if (!stackAll.checked) {
-      stacks = stackBoxes().filter((b) => b.checked).map((b) => b.value);
-      if (!stacks.length) {
-        error.textContent = "Pick at least one stack, or choose All applicable stacks.";
-        error.hidden = false;
-        return;
-      }
-    }
-    ui.varTargets = targets;
-    ui.varStacks = stacks;
-    closeModal();
-    const summary = document.querySelector("[data-var-target-summary]");
-    if (summary) {
-      summary.textContent = `${targets.length ? `${targets.length} hosts` : "All hosts"} · ${stacks.length ? `${stacks.length} stacks` : "All applicable"}`;
-    }
-  });
-}
-
-function targetSelector({ label, hint, targets, groups, hosts, emptyLabel = "None selected" }) {
-  const count = asArray(targets).length;
-  const summary = count ? `${count} selected` : emptyLabel;
-  return `<div class="stack-block" data-empty-label="${esc(emptyLabel)}">
-    <div class="target-head">
-      <span class="strong small">${esc(label)}</span>
-      <span class="muted small" data-target-count>${esc(summary)}</span>
-    </div>
-    ${hint ? `<p class="hint">${hint}</p>` : ""}
-    <div class="target-picker-body">
-      <div class="stack-subhead">Groups</div>
-      <div class="target-chips">${groups || `<p class="muted small">No groups.</p>`}</div>
-      <div class="stack-subhead">Hosts</div>
-      <div class="target-chips">${hosts || `<p class="muted small">No hosts yet.</p>`}</div>
-    </div>
-  </div>`;
-}
-
-function placeholder(name) {
-  return "${" + name + "}";
-}
-
-function secretPlaceholders() {
-  const vars = asArray(state.stackVars);
-  if (!vars.length) return "";
-  return `<div class="stack-block">
-    <div class="strong small">Secret placeholders</div>
-    <p class="hint">Values live under <a href="#/secrets">Secrets</a>. Copy a placeholder into the Compose or env file; it is replaced on deploy only when the variable has a value and applies to the host.</p>
-    <div class="stack-chips">${vars.map((v) => `<button type="button" class="btn xs ghost" data-action="copy-value" data-value="${esc(placeholder(v.name))}" title="${esc(scopeSummary(v))}">${esc(placeholder(v.name))}</button>`).join("")}</div>
-  </div>`;
-}
-
-export function viewStackSecrets() {
-  const ui = modUi("stacks");
-  const vars = asArray(state.stackVars).slice().sort((a, b) => a.name.localeCompare(b.name));
-  const rows = vars.length
-    ? vars.map((v) => `<div class="stack-var-row">
-        <div class="grow">
-          <div class="strong mono">${esc(v.name)}</div>
-          ${v.description ? `<div class="muted small">${esc(v.description)}</div>` : ""}
-          <div class="muted small">${esc(scopeSummary(v))}</div>
-        </div>
-        <span class="tag">${v.hasValue ? "set" : "unset"}</span>
-        <div class="action-row">
-          <button class="btn xs ghost" type="button" data-action="copy-value" data-value="${esc(placeholder(v.name))}">Copy ${esc(placeholder(v.name))}</button>
-          <button class="btn xs" type="button" data-action="stack-var-edit" data-id="${esc(v.id)}">Edit</button>
-          <button class="btn xs danger" type="button" data-action="stack-var-delete" data-id="${esc(v.id)}">Delete</button>
-        </div>
-      </div>`).join("")
-    : `<p class="empty small">No Compose variables yet.</p>`;
-  const form = ui.varEditing ? stackVarForm(ui.varEditing) : "";
-  return section("Compose variables", `
-    <p class="hint">Values are encrypted in the vault and never returned. Copy a <span class="mono">\${NAME}</span> placeholder into a stack or env file; deploy substitutes it only when the variable has a value and applies to the host.</p>
-    ${ui.varError ? `<div class="warnbox">${esc(ui.varError)}</div>` : ""}
-    <div class="stack-var-list">${rows}</div>
-    ${form}
-  `, { action: form ? "" : `<button class="btn xs primary" type="button" data-action="stack-var-new">Add variable</button>` });
-}
-
-function stackVarForm(editing) {
-  const ui = modUi("stacks");
-  const isNew = editing === "new";
-  const variable = isNew
-    ? { name: "", description: "", hasValue: false, targets: [] }
-    : asArray(state.stackVars).find((v) => v.id === editing);
-  if (!variable) return "";
-  const targets = asArray(ui.varTargets);
-  const stacks = asArray(ui.varStacks);
-  const scope = `${targets.length ? `${targets.length} hosts` : "All hosts"} · ${stacks.length ? `${stacks.length} stacks` : "All applicable"}`;
-  return `<form class="stack-var-form" data-id="${isNew ? "new" : esc(variable.id)}">
-    <div class="formgrid">
-      <label>Name<input name="name" required value="${esc(variable.name)}" placeholder="DB_PASSWORD"></label>
-      <label>Description<input name="description" value="${esc(variable.description || "")}" placeholder="Postgres password"></label>
-      <label>Value<input name="value" type="password" autocomplete="new-password" placeholder="${variable.hasValue ? "set - enter to replace" : "not set"}"></label>
-    </div>
-    <div class="target-head">
-      <span class="strong small">Targets</span>
-      <span class="muted small" data-var-target-summary>${esc(scope)}</span>
-    </div>
-    <p class="hint">Renaming changes the <span class="mono">${esc(placeholder("NAME"))}</span> placeholder; update any stack or env file that uses it.</p>
-    <div class="modal-actions">
-      <button class="btn" type="button" data-action="stack-var-targets">Configure Targets</button>
-      ${!isNew && variable.hasValue ? `<button class="btn danger" type="button" data-action="stack-var-clear" data-id="${esc(variable.id)}">Clear value</button>` : ""}
-      <button class="btn ghost" type="button" data-action="stack-var-cancel">Cancel</button>
-      <button class="btn primary" type="submit">${isNew ? "Add variable" : "Save variable"}</button>
-    </div>
-  </form>`;
 }

@@ -1176,7 +1176,7 @@ func (s *Server) applyConfig(body []byte) (int, any, error) {
 		}
 		return 0, nil, apperr.New(400, "%v", err)
 	}
-	modules.PruneStackVariableSecrets(s.opts.Store)
+	modules.PruneEnvSecrets(s.opts.Store)
 
 	_ = s.opts.Store.Audit("config.update", "maintenance", "", "system")
 	return http.StatusOK, updated, nil

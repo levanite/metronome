@@ -1,14 +1,17 @@
 package modules
 
 import (
-	"encoding/base64"
+	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
-	"path"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -19,21 +22,26 @@ import (
 )
 
 const (
-	defaultStacksDir     = "/var/lib/homelab/stacks"
-	stackComposeName     = "compose.yaml"
-	stackEnvName         = ".env"
-	stackVarSecretPrefix = "stack-var/"
-	StackComposeMax      = 128_000
-	StackEnvMax          = 128_000
-	stackConfigMax       = 220_000
-	StackVarValueMax     = 8_192
-	stackDeployTimeout   = 4 * time.Minute
+	// composeBinary is the controller-side Compose client. The image ships the
+	// standalone binary; the module is gated on it in capabilities.
+	composeBinary      = "docker-compose"
+	stackComposeName   = "compose.yaml"
+	stackEnvName       = ".env"
+	staticEnvName      = "stack.env"
+	sharedEnvDir       = "env"
+	envSecretPrefix    = "stack-env-secret/"
+	StackComposeMax    = 128_000
+	StackEnvMax        = 128_000
+	stackConfigMax     = 220_000
+	EnvSecretValueMax  = 8_192
+	stackDeployTimeout = 4 * time.Minute
 )
 
 var (
 	stackIDRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 	stackEnvNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 	stackEnvKeyRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	envSecretIDRe  = regexp.MustCompile(`^[a-f0-9]{16,64}$`)
 
 	stackPlaceholderRe         = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 	stackEnvWholePlaceholderRe = regexp.MustCompile(`^([ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*)\$\{([A-Za-z_][A-Za-z0-9_]*)\}[ \t]*$`)
@@ -47,41 +55,42 @@ type StackTarget struct {
 	Name string `json:"name,omitempty"` // group name when Type is "group"
 }
 
-// Stack is one Compose project. Compose is a declarative attachment under
-// stacks/<id>/compose.yaml; EnvFiles are owned by the stack and stored beside
-// it as stacks/<id>/<name>. They are merged in list order (later files win).
-type Stack struct {
+// Template is a named Compose file. Deployments reference it; the file is a
+// declarative attachment at stacks/<id>/compose.yaml.
+type Template struct {
+	Name string `json:"name"`
+}
+
+// EnvSecret is one value attached to an env file. The value lives in the vault
+// under the secret id; the metadata is declarative config.
+type EnvSecret struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// EnvFile is a shared, user-named env file. Secrets attached to it are injected
+// as values at deploy time, so the stored file stays plaintext.
+type EnvFile struct {
+	Name        string      `json:"name"`
+	Description string      `json:"description,omitempty"`
+	Secrets     []EnvSecret `json:"secrets,omitempty"`
+}
+
+// Deployment is one named run of a template: a Compose project on a set of
+// hosts with selected env files. Rerunning it is idempotent.
+type Deployment struct {
 	Name     string        `json:"name"`
-	EnvFiles []StackEnv    `json:"envFiles,omitempty"`
+	Template string        `json:"template"`
+	EnvFiles []string      `json:"envFiles,omitempty"`
 	Targets  []StackTarget `json:"targets,omitempty"`
-}
-
-// StackEnv is an environment file owned by a stack. Name is the generated file
-// name (<label>-<targets>.env); Label is the base the user picked. Content is a
-// declarative attachment; use a Compose variable for a secret value.
-type StackEnv struct {
-	Name    string        `json:"name"`
-	Label   string        `json:"label,omitempty"`
-	Targets []StackTarget `json:"targets,omitempty"`
-}
-
-// StackVariable is a named value stored encrypted in the vault. Its value is
-// never returned by the API; the UI copies a ${NAME} placeholder instead.
-type StackVariable struct {
-	Name        string        `json:"name"`
-	Description string        `json:"description,omitempty"`
-	Targets     []StackTarget `json:"targets,omitempty"`
-	Stacks      []string      `json:"stacks,omitempty"`
 }
 
 // StacksConfig is the module config shape stored in modules/stacks.json.
 type StacksConfig struct {
-	Stacks    map[string]Stack         `json:"stacks,omitempty"`
-	Variables map[string]StackVariable `json:"variables,omitempty"`
-	// RemoteDir is the default remote base directory for stack folders. Empty
-	// uses defaultStacksDir; HostDirs overrides it per host id.
-	RemoteDir string            `json:"remoteDir,omitempty"`
-	HostDirs  map[string]string `json:"hostDirs,omitempty"`
+	Templates   map[string]Template   `json:"templates,omitempty"`
+	EnvFiles    map[string]EnvFile    `json:"envFiles,omitempty"`
+	Deployments map[string]Deployment `json:"deployments,omitempty"`
 }
 
 // StackProject is one project reported by `docker compose ls`.
@@ -91,29 +100,29 @@ type StackProject struct {
 	ConfigFiles string `json:"configFiles,omitempty"`
 }
 
-// StackHost is one host's Compose discovery result.
+// StackHost is one host's daemon discovery result.
 type StackHost struct {
-	HostID         string         `json:"hostId"`
-	HostName       string         `json:"hostName"`
-	Address        string         `json:"address"`
-	Username       string         `json:"username"`
-	GroupName      string         `json:"groupName,omitempty"`
-	OK             bool           `json:"ok"`
-	Error          string         `json:"error,omitempty"`
-	BaseDir        string         `json:"dir,omitempty"`
-	Engine         string         `json:"engine,omitempty"`
-	Compose        string         `json:"compose,omitempty"`
-	ComposeVersion string         `json:"composeVersion,omitempty"`
-	Stacks         []string       `json:"stacks"`
-	Projects       []StackProject `json:"projects"`
+	HostID       string         `json:"hostId"`
+	HostName     string         `json:"hostName"`
+	Address      string         `json:"address"`
+	Username     string         `json:"username"`
+	GroupName    string         `json:"groupName,omitempty"`
+	OK           bool           `json:"ok"`
+	Error        string         `json:"error,omitempty"`
+	Engine       string         `json:"engine,omitempty"`
+	Socket       string         `json:"socket,omitempty"`
+	SocketScope  string         `json:"socketScope,omitempty"`
+	SocketEngine string         `json:"socketEngine,omitempty"`
+	Projects     []StackProject `json:"projects"`
 }
 
 // StackDiscovery is the read-only snapshot shown on the module page.
 type StackDiscovery struct {
-	ReadOnly bool        `json:"readOnly"`
-	Notice   string      `json:"notice"`
-	Dir      string      `json:"dir"`
-	Hosts    []StackHost `json:"hosts"`
+	ReadOnly  bool             `json:"readOnly"`
+	Notice    string           `json:"notice"`
+	Compose   string           `json:"compose,omitempty"`
+	Hosts     []StackHost      `json:"hosts"`
+	Resources []StackResources `json:"resources"`
 }
 
 // StackHostResult is one host's deploy or down outcome.
@@ -122,21 +131,22 @@ type StackHostResult struct {
 	HostName    string   `json:"hostName"`
 	Address     string   `json:"address"`
 	Username    string   `json:"username"`
-	Dir         string   `json:"dir,omitempty"`
 	OK          bool     `json:"ok"`
 	Error       string   `json:"error,omitempty"`
 	Output      string   `json:"output,omitempty"`
 	EnvWarnings []string `json:"envWarnings,omitempty"`
 }
 
-// Stacks registers the Compose stacks module.
+// Stacks registers the containers module. Compose stacks are its current
+// feature; the module ID stays "stacks" so saved config and API routes keep
+// working.
 func Stacks() *Module {
 	return &Module{
 		ID:             "stacks",
-		Name:           "Compose stacks",
-		Description:    "Manage Docker or Podman Compose stacks and their environment files, then deploy to hosts and groups.",
+		Name:           "Containers",
+		Description:    "Manage Compose templates, shared env files, and deployments on hosts and groups.",
 		Category:       "containers",
-		Requires:       []string{"ssh"},
+		Requires:       []string{"ssh", "docker-compose"},
 		ConfigSchema:   []Field{},
 		ValidateConfig: validateStacksConfig,
 		RemapHostIDs:   remapStacksHostIDs,
@@ -144,7 +154,7 @@ func Stacks() *Module {
 			{
 				ID:          "discover",
 				Name:        "Scan hosts",
-				Description: "Check Docker and Compose availability and list managed stacks (read-only).",
+				Description: "Detect each host's daemon socket, list Compose projects, networks, and volumes through it (read-only).",
 				InputSchema: []Field{{Name: "hostId", Type: "string", Label: "Host (optional)"}},
 				Background:  true,
 				ReadOnly:    true,
@@ -153,9 +163,9 @@ func Stacks() *Module {
 			{
 				ID:          "deploy",
 				Name:        "Deploy",
-				Description: "Write the Compose file and merged env, validate it, and run docker compose up -d.",
+				Description: "Run Compose from the controller against each host's daemon socket.",
 				InputSchema: []Field{
-					{Name: "stackId", Type: "string", Label: "Stack", Required: true},
+					{Name: "deploymentId", Type: "string", Label: "Deployment", Required: true},
 					{Name: "hostId", Type: "string", Label: "Host (optional)"},
 				},
 				Run: deployStack,
@@ -163,9 +173,9 @@ func Stacks() *Module {
 			{
 				ID:          "down",
 				Name:        "Stop",
-				Description: "Run docker compose down --remove-orphans for a stack. Volumes are kept.",
+				Description: "Run compose down --remove-orphans for a deployment. Volumes are kept.",
 				InputSchema: []Field{
-					{Name: "stackId", Type: "string", Label: "Stack", Required: true},
+					{Name: "deploymentId", Type: "string", Label: "Deployment", Required: true},
 					{Name: "hostId", Type: "string", Label: "Host (optional)"},
 				},
 				Run: downStack,
@@ -180,13 +190,22 @@ func ValidStackID(id string) bool {
 	return stackIDRe.MatchString(id)
 }
 
-// ValidStackSecretName reports whether name is a vault key owned by the Stacks
-// module, so imports cannot write arbitrary secrets.
-func ValidStackSecretName(name string) bool {
-	if !strings.HasPrefix(name, stackVarSecretPrefix) {
+// ValidEnvSecretKey reports whether name is a vault key owned by the
+// Containers module, so imports cannot write arbitrary secrets.
+func ValidEnvSecretKey(name string) bool {
+	if !strings.HasPrefix(name, envSecretPrefix) {
 		return false
 	}
-	return ValidStackID(strings.TrimPrefix(name, stackVarSecretPrefix))
+	return envSecretIDRe.MatchString(strings.TrimPrefix(name, envSecretPrefix))
+}
+
+// NewEnvSecretID returns a random id for an env secret.
+func NewEnvSecretID() string {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%x", buf)
 }
 
 // Slugify turns a display name into a stable-looking id. Callers still check
@@ -216,82 +235,33 @@ func Slugify(name string) string {
 	return out
 }
 
-// StackComposePath is the declarative attachment path for a stack's compose
-// file.
+// StackComposePath is the declarative attachment path for a template's
+// Compose file.
 func StackComposePath(id string) string {
 	return "stacks/" + id + "/compose.yaml"
 }
 
-// StackEnvPath is the declarative attachment path for an env file owned by a
-// stack.
-func StackEnvPath(stackID, name string) string {
-	return "stacks/" + stackID + "/" + name
+// SharedEnvPath is the declarative attachment path for a shared env file.
+func SharedEnvPath(name string) string {
+	return "stacks/" + sharedEnvDir + "/" + name
 }
 
-// StackCompose returns a stack's compose content from the declarative files.
+// StackCompose returns a template's compose content from the declarative
+// files.
 func StackCompose(st *store.Store, id string) string {
 	content, _ := st.Attachment(StackComposePath(id))
 	return content
 }
 
-// StackEnvContent returns an env file's content from the declarative files.
-func StackEnvContent(st *store.Store, stackID, name string) string {
-	content, _ := st.Attachment(StackEnvPath(stackID, name))
+// StackEnvContent returns a shared env file's content.
+func StackEnvContent(st *store.Store, name string) string {
+	content, _ := st.Attachment(SharedEnvPath(name))
 	return content
 }
 
-// EnvFileName builds the standard env file name from a label and assignments,
-// e.g. ("app", group media) -> "app-media.env". Parts are sorted and
-// de-duplicated so the name is stable regardless of selection order.
-func EnvFileName(label string, targets []StackTarget, hostName func(string) string) string {
-	base := Slugify(label)
-	parts := make([]string, 0, len(targets))
-	seen := make(map[string]bool, len(targets))
-	for _, t := range targets {
-		var part string
-		switch t.Type {
-		case "group":
-			part = slugMaybe(t.Name)
-		case "host":
-			if hostName != nil {
-				part = slugMaybe(hostName(t.ID))
-			}
-		}
-		if part == "" || seen[part] {
-			continue
-		}
-		seen[part] = true
-		parts = append(parts, part)
-	}
-	sort.Strings(parts)
-	if len(parts) == 0 {
-		return base + ".env"
-	}
-	return base + "-" + strings.Join(parts, "-") + ".env"
-}
-
-func slugMaybe(value string) string {
-	if strings.TrimSpace(value) == "" {
-		return ""
-	}
-	return Slugify(value)
-}
-
-// DefaultRemoteDir returns the configured default remote base directory.
-func (c StacksConfig) DefaultRemoteDir() string {
-	if dir := strings.TrimSpace(c.RemoteDir); dir != "" {
-		return dir
-	}
-	return defaultStacksDir
-}
-
-// RemoteDirFor returns the base directory for one host, honoring a per-host
-// override before the module default.
-func (c StacksConfig) RemoteDirFor(hostID string) string {
-	if dir := strings.TrimSpace(c.HostDirs[hostID]); dir != "" {
-		return dir
-	}
-	return c.DefaultRemoteDir()
+// EnvAttachmentPaths lists the declarative path for an env file.
+func EnvAttachmentPaths(st *store.Store, name string) []string {
+	return []string{SharedEnvPath(name)}
 }
 
 // LoadStacks decodes the module config into a normalized value. A missing or
@@ -302,8 +272,9 @@ func LoadStacks(st *store.Store) (StacksConfig, error) {
 
 func parseStacksConfig(raw json.RawMessage) (StacksConfig, error) {
 	cfg := StacksConfig{
-		Stacks:    map[string]Stack{},
-		Variables: map[string]StackVariable{},
+		Templates:   map[string]Template{},
+		EnvFiles:    map[string]EnvFile{},
+		Deployments: map[string]Deployment{},
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 || strings.TrimSpace(string(raw)) == "null" {
 		return cfg, nil
@@ -411,137 +382,52 @@ func (c StacksConfig) targetHosts(st *store.Store, targets []StackTarget) []stor
 	return out
 }
 
-func stackVarSecretKey(id string) string {
-	return stackVarSecretPrefix + id
+func envSecretKey(id string) string {
+	return envSecretPrefix + id
 }
 
-// HasStackVariableValue reports whether a Compose variable has a stored value.
-func HasStackVariableValue(st *store.Store, id string) bool {
-	_, ok := st.GetSecret(stackVarSecretKey(id))
+// HasEnvSecretValue reports whether an env secret has a stored value.
+func HasEnvSecretValue(st *store.Store, id string) bool {
+	_, ok := st.GetSecret(envSecretKey(id))
 	return ok
 }
 
-// LoadStackVariableValue decrypts a Compose variable. A missing value is not an
-// error; the bool reports whether a value was stored.
-func LoadStackVariableValue(st *store.Store, v *vault.Vault, id string) (string, bool, error) {
-	enc, ok := st.GetSecret(stackVarSecretKey(id))
-	if !ok {
-		return "", false, nil
-	}
-	plain, err := v.Decrypt(enc)
-	if err != nil {
-		return "", true, err
-	}
-	return plain, true, nil
-}
-
-// SaveStackVariableValue encrypts and stores a Compose variable. An empty value
-// removes it.
-func SaveStackVariableValue(st *store.Store, v *vault.Vault, id, value string) error {
+// SaveEnvSecretValue encrypts and stores an env secret. An empty value removes
+// it.
+func SaveEnvSecretValue(st *store.Store, v *vault.Vault, id, value string) error {
 	if value == "" {
-		return st.DeleteSecret(stackVarSecretKey(id))
+		return st.DeleteSecret(envSecretKey(id))
 	}
 	enc, err := v.Encrypt(value)
 	if err != nil {
 		return err
 	}
-	return st.SetSecret(stackVarSecretKey(id), enc)
+	return st.SetSecret(envSecretKey(id), enc)
 }
 
-// DeleteStackVariableValue removes a Compose variable's stored value.
-func DeleteStackVariableValue(st *store.Store, id string) error {
-	return st.DeleteSecret(stackVarSecretKey(id))
+// DeleteEnvSecretValue removes an env secret's stored value.
+func DeleteEnvSecretValue(st *store.Store, id string) error {
+	return st.DeleteSecret(envSecretKey(id))
 }
 
-// ScopedStackVariable is a decrypted Compose variable plus the hosts its value
-// applies to.
-type ScopedStackVariable struct {
-	Name   string
-	Value  string
-	Hosts  map[string]bool
-	Stacks map[string]bool
-}
-
-// StackVariableScopes decrypts every variable that has a value and resolves its
-// targets to host ids.
-func StackVariableScopes(st *store.Store, v *vault.Vault) ([]ScopedStackVariable, error) {
-	cfg, err := LoadStacks(st)
-	if err != nil {
-		return nil, err
-	}
-	hosts := st.ListHosts()
-	out := make([]ScopedStackVariable, 0, len(cfg.Variables))
-	for id, variable := range cfg.Variables {
-		enc, ok := st.GetSecret(stackVarSecretKey(id))
-		if !ok {
-			continue
-		}
-		plain, err := v.Decrypt(enc)
-		if err != nil {
-			return nil, fmt.Errorf("variable %q: %w", variable.Name, err)
-		}
-		hostSet := resolveTargetSet(hosts, variable.Targets)
-		if len(variable.Targets) == 0 {
-			hostSet = allHostSet(hosts)
-		}
-		out = append(out, ScopedStackVariable{
-			Name:   variable.Name,
-			Value:  plain,
-			Hosts:  hostSet,
-			Stacks: stringSet(variable.Stacks),
-		})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
-}
-
-// StackVariablesForHost returns the values whose scope covers hostID and
-// stackID. An empty stack set means every stack.
-func StackVariablesForHost(vars []ScopedStackVariable, hostID, stackID string) map[string]string {
-	out := make(map[string]string, len(vars))
-	for _, v := range vars {
-		if !v.Hosts[hostID] {
-			continue
-		}
-		if len(v.Stacks) > 0 && !v.Stacks[stackID] {
-			continue
-		}
-		out[v.Name] = v.Value
-	}
-	return out
-}
-
-func allHostSet(hosts []store.Host) map[string]bool {
-	out := make(map[string]bool, len(hosts))
-	for _, h := range hosts {
-		out[h.ID] = true
-	}
-	return out
-}
-
-func stringSet(values []string) map[string]bool {
-	out := make(map[string]bool, len(values))
-	for _, v := range values {
-		if v = strings.TrimSpace(v); v != "" {
-			out[v] = true
-		}
-	}
-	return out
-}
-
-// PruneStackVariableSecrets deletes values whose metadata is no longer in the
-// config, for example after the definitive config editor removes a variable.
-func PruneStackVariableSecrets(st *store.Store) {
+// PruneEnvSecrets deletes values no longer referenced by an env file, for
+// example after the definitive config editor removes a secret.
+func PruneEnvSecrets(st *store.Store) {
 	cfg, err := LoadStacks(st)
 	if err != nil {
 		return
 	}
+	keep := map[string]bool{}
+	for _, env := range cfg.EnvFiles {
+		for _, secret := range env.Secrets {
+			keep[envSecretKey(secret.ID)] = true
+		}
+	}
 	for name := range st.ListSecrets() {
-		if !strings.HasPrefix(name, stackVarSecretPrefix) {
+		if !strings.HasPrefix(name, envSecretPrefix) {
 			continue
 		}
-		id := strings.TrimPrefix(name, stackVarSecretPrefix)
-		if _, ok := cfg.Variables[id]; !ok {
+		if !keep[name] {
 			_ = st.DeleteSecret(name)
 		}
 	}
@@ -560,140 +446,92 @@ func validateStacksConfig(hosts []store.Host, raw json.RawMessage) error {
 // for hand-edited config and for API writes.
 func ValidateStacks(hosts []store.Host, cfg StacksConfig) error {
 	hostIDs := hostIDSet(hosts)
-	if err := validateRemoteDir(cfg.RemoteDir, "default remote directory"); err != nil {
-		return err
-	}
-	for id, dir := range cfg.HostDirs {
-		if !hostIDs[id] {
-			return apperr.New(400, "stacks: remote directory set for unknown host %q", id)
+	templateNames := map[string]string{}
+	for _, id := range slices.Sorted(maps.Keys(cfg.Templates)) {
+		t := cfg.Templates[id]
+		if !ValidStackID(id) || id == sharedEnvDir {
+			return apperr.New(400, "stacks: invalid template id %q", id)
 		}
-		if err := validateRemoteDir(dir, fmt.Sprintf("host %q remote directory", id)); err != nil {
+		t.Name = strings.TrimSpace(t.Name)
+		if t.Name == "" || len(t.Name) > 80 || strings.ContainsAny(t.Name, "\r\n\t") {
+			return apperr.New(400, "stacks: template %q needs a name of 1-80 printable characters", id)
+		}
+		lower := strings.ToLower(t.Name)
+		if prev, ok := templateNames[lower]; ok {
+			return apperr.New(400, "stacks: template name %q is already used by %q", t.Name, prev)
+		}
+		templateNames[lower] = id
+	}
+
+	envNames := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(cfg.EnvFiles)) {
+		e := cfg.EnvFiles[name]
+		if !stackEnvNameRe.MatchString(name) || name == "." || name == ".." || !strings.HasSuffix(strings.ToLower(name), ".env") {
+			return apperr.New(400, "stacks: env file %q needs a name like app.env", name)
+		}
+		lower := strings.ToLower(name)
+		if lower == staticEnvName || lower == stackEnvName {
+			return apperr.New(400, "stacks: env file name %q is reserved", name)
+		}
+		if prev, ok := envNames[lower]; ok {
+			return apperr.New(400, "stacks: env file name %q is already used by %q", name, prev)
+		}
+		envNames[lower] = name
+		if len(e.Description) > 256 || strings.ContainsAny(e.Description, "\r\n") {
+			return apperr.New(400, "stacks: env file %q description is too long", name)
+		}
+		secretNames := map[string]bool{}
+		secretIDs := map[string]bool{}
+		for _, secret := range e.Secrets {
+			if !envSecretIDRe.MatchString(secret.ID) {
+				return apperr.New(400, "stacks: env file %q has an invalid secret id", name)
+			}
+			if secretIDs[secret.ID] {
+				return apperr.New(400, "stacks: env file %q has a duplicate secret id", name)
+			}
+			secretIDs[secret.ID] = true
+			if !stackEnvKeyRe.MatchString(secret.Name) || len(secret.Name) > 128 {
+				return apperr.New(400, "stacks: env file %q secret %q needs an env-style name", name, secret.Name)
+			}
+			key := strings.ToLower(secret.Name)
+			if secretNames[key] {
+				return apperr.New(400, "stacks: env file %q has a duplicate secret %q", name, secret.Name)
+			}
+			secretNames[key] = true
+			if len(secret.Description) > 256 || strings.ContainsAny(secret.Description, "\r\n") {
+				return apperr.New(400, "stacks: env file %q secret %q description is too long", name, secret.Name)
+			}
+		}
+	}
+
+	deploymentNames := map[string]string{}
+	for _, id := range slices.Sorted(maps.Keys(cfg.Deployments)) {
+		d := cfg.Deployments[id]
+		if !ValidStackID(id) {
+			return apperr.New(400, "stacks: invalid deployment id %q", id)
+		}
+		d.Name = strings.TrimSpace(d.Name)
+		if d.Name == "" || len(d.Name) > 80 || strings.ContainsAny(d.Name, "\r\n\t") {
+			return apperr.New(400, "stacks: deployment %q needs a name of 1-80 printable characters", id)
+		}
+		lower := strings.ToLower(d.Name)
+		if prev, ok := deploymentNames[lower]; ok {
+			return apperr.New(400, "stacks: deployment name %q is already used by %q", d.Name, prev)
+		}
+		deploymentNames[lower] = id
+		if _, ok := cfg.Templates[d.Template]; !ok {
+			return apperr.New(400, "stacks: deployment %q references unknown template %q", d.Name, d.Template)
+		}
+		for _, name := range d.EnvFiles {
+			if _, ok := cfg.EnvFiles[name]; !ok {
+				return apperr.New(400, "stacks: deployment %q references unknown env file %q", d.Name, name)
+			}
+		}
+		if err := validateStackTargets(hostIDs, d.Targets, fmt.Sprintf("deployment %q", d.Name)); err != nil {
 			return err
 		}
 	}
-	names := map[string]string{}
-	stackIDs := slices.Sorted(maps.Keys(cfg.Stacks))
-	for _, id := range stackIDs {
-		s := cfg.Stacks[id]
-		if !ValidStackID(id) {
-			return apperr.New(400, "stacks: invalid stack id %q", id)
-		}
-		s.Name = strings.TrimSpace(s.Name)
-		if s.Name == "" || len(s.Name) > 80 || strings.ContainsAny(s.Name, "\r\n\t") {
-			return apperr.New(400, "stacks: stack %q needs a name of 1-80 printable characters", id)
-		}
-		lower := strings.ToLower(s.Name)
-		if prev, ok := names[lower]; ok {
-			return apperr.New(400, "stacks: stack name %q is already used by %q", s.Name, prev)
-		}
-		names[lower] = id
-
-		if err := validateStackTargets(hostIDs, s.Targets, fmt.Sprintf("stack %q", s.Name)); err != nil {
-			return err
-		}
-		stackHosts := resolveTargetSet(hosts, s.Targets)
-		seenEnv := map[string]bool{}
-		for _, env := range s.EnvFiles {
-			if err := validateStackEnv(hostIDs, env, fmt.Sprintf("stack %q", s.Name)); err != nil {
-				return err
-			}
-			if err := validateEnvScope(hosts, stackHosts, s.Name, env); err != nil {
-				return err
-			}
-			key := strings.ToLower(strings.TrimSpace(env.Name))
-			if seenEnv[key] {
-				return apperr.New(400, "stacks: stack %q has a duplicate env file %q", s.Name, env.Name)
-			}
-			seenEnv[key] = true
-		}
-	}
-
-	varNames := map[string]string{}
-	varIDs := slices.Sorted(maps.Keys(cfg.Variables))
-	for _, id := range varIDs {
-		variable := cfg.Variables[id]
-		if !ValidStackID(id) {
-			return apperr.New(400, "stacks: invalid variable id %q", id)
-		}
-		variable.Name = strings.TrimSpace(variable.Name)
-		if !stackEnvKeyRe.MatchString(variable.Name) || len(variable.Name) > 128 {
-			return apperr.New(400, "stacks: variable %q needs an env-style name", id)
-		}
-		if prev, ok := varNames[variable.Name]; ok {
-			return apperr.New(400, "stacks: variable name %q is already used by %q", variable.Name, prev)
-		}
-		varNames[variable.Name] = id
-		variable.Description = strings.TrimSpace(variable.Description)
-		if len(variable.Description) > 256 || strings.ContainsAny(variable.Description, "\r\n") {
-			return apperr.New(400, "stacks: variable %q description is too long", variable.Name)
-		}
-		if len(variable.Targets) > 0 {
-			if err := validateStackTargets(hostIDs, variable.Targets, fmt.Sprintf("variable %q", variable.Name)); err != nil {
-				return err
-			}
-			if len(resolveTargetSet(hosts, variable.Targets)) == 0 {
-				return apperr.New(400, "stacks: variable %q targets no hosts", variable.Name)
-			}
-		}
-		if len(variable.Stacks) > 0 {
-			varHosts := resolveTargetSet(hosts, variable.Targets)
-			for _, stackID := range variable.Stacks {
-				stack, ok := cfg.Stacks[stackID]
-				if !ok {
-					return apperr.New(400, "stacks: variable %q references unknown stack %q", variable.Name, stackID)
-				}
-				if len(variable.Targets) > 0 {
-					stackHosts := resolveTargetSet(hosts, stack.Targets)
-					overlap := false
-					for hostID := range varHosts {
-						if stackHosts[hostID] {
-							overlap = true
-							break
-						}
-					}
-					if !overlap {
-						return apperr.New(400, "stacks: variable %q: stack %q does not deploy to the selected hosts", variable.Name, stackID)
-					}
-				}
-			}
-		}
-	}
 	return nil
-}
-
-// validateRemoteDir accepts an empty value (meaning "use the default") or a
-// clean, absolute path without control characters.
-func validateRemoteDir(dir, where string) error {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return nil
-	}
-	if !strings.HasPrefix(dir, "/") {
-		return apperr.New(400, "stacks: %s must be an absolute path", where)
-	}
-	if path.Clean(dir) != dir {
-		return apperr.New(400, "stacks: %s must be a clean path without trailing, double, or . segments", where)
-	}
-	if dir == "/" {
-		return apperr.New(400, "stacks: %s cannot be the root directory", where)
-	}
-	if len(dir) > 200 {
-		return apperr.New(400, "stacks: %s is too long", where)
-	}
-	if strings.ContainsAny(dir, "\r\n\x00") {
-		return apperr.New(400, "stacks: %s contains invalid characters", where)
-	}
-	return nil
-}
-
-func validateStackEnv(hostIDs map[string]bool, env StackEnv, where string) error {
-	if !stackEnvNameRe.MatchString(env.Name) || env.Name == "." || env.Name == ".." || !strings.HasSuffix(strings.ToLower(env.Name), ".env") {
-		return apperr.New(400, "stacks: %s: env file %q needs a name like app-media.env", where, env.Name)
-	}
-	if env.Label != "" && (len(env.Label) > 64 || strings.ContainsAny(env.Label, "\r\n")) {
-		return apperr.New(400, "stacks: %s: env file %q has an invalid label", where, env.Name)
-	}
-	return validateStackTargets(hostIDs, env.Targets, fmt.Sprintf("%s env file %q", where, env.Name))
 }
 
 func validateStackTargets(hostIDs map[string]bool, targets []StackTarget, where string) error {
@@ -718,91 +556,66 @@ func validateStackTargets(hostIDs map[string]bool, targets []StackTarget, where 
 	return nil
 }
 
-func validateEnvScope(hosts []store.Host, stackHosts map[string]bool, stackName string, env StackEnv) error {
-	if len(env.Targets) == 0 {
-		return nil
-	}
-	envHosts := resolveTargetSet(hosts, env.Targets)
-	outside := []string{}
-	for _, h := range hosts {
-		if !envHosts[h.ID] || stackHosts[h.ID] {
-			continue
-		}
-		name := strings.TrimSpace(h.Name)
-		if name == "" {
-			name = h.ID
-		}
-		outside = append(outside, name)
-	}
-	if len(outside) > 0 {
-		return apperr.New(400, "stacks: stack %q: env file %q targets hosts outside the stack: %s", stackName, env.Name, strings.Join(outside, ", "))
-	}
-	return nil
-}
-
 func normalizeStacksConfig(cfg *StacksConfig) {
-	cfg.RemoteDir = strings.TrimSpace(cfg.RemoteDir)
-	if len(cfg.HostDirs) > 0 {
-		dirs := make(map[string]string, len(cfg.HostDirs))
-		for id, dir := range cfg.HostDirs {
-			id = strings.TrimSpace(id)
-			dir = strings.TrimSpace(dir)
-			if id == "" || dir == "" {
+	if cfg.Templates == nil {
+		cfg.Templates = map[string]Template{}
+	}
+	for id, t := range cfg.Templates {
+		t.Name = strings.TrimSpace(t.Name)
+		cfg.Templates[id] = t
+	}
+	if cfg.EnvFiles == nil {
+		cfg.EnvFiles = map[string]EnvFile{}
+	}
+	for name, e := range cfg.EnvFiles {
+		e.Name = strings.TrimSpace(e.Name)
+		e.Description = strings.TrimSpace(e.Description)
+		secrets := make([]EnvSecret, 0, len(e.Secrets))
+		seen := map[string]bool{}
+		for _, secret := range e.Secrets {
+			secret.ID = strings.TrimSpace(secret.ID)
+			if secret.ID == "" {
+				secret.ID = NewEnvSecretID()
+			}
+			secret.Name = strings.TrimSpace(secret.Name)
+			secret.Description = strings.TrimSpace(secret.Description)
+			if seen[secret.ID] {
 				continue
 			}
-			dirs[id] = dir
+			seen[secret.ID] = true
+			secrets = append(secrets, secret)
 		}
-		cfg.HostDirs = dirs
-	}
-	if len(cfg.HostDirs) == 0 {
-		cfg.HostDirs = nil
-	}
-	if cfg.Stacks == nil {
-		cfg.Stacks = map[string]Stack{}
-	}
-	for id, s := range cfg.Stacks {
-		s.Name = strings.TrimSpace(s.Name)
-		s.Targets = normalizeStackTargets(s.Targets)
-		envs := make([]StackEnv, 0, len(s.EnvFiles))
-		for _, env := range s.EnvFiles {
-			env.Name = strings.TrimSpace(env.Name)
-			env.Label = strings.TrimSpace(env.Label)
-			env.Targets = normalizeStackTargets(env.Targets)
-			envs = append(envs, env)
+		if len(secrets) == 0 {
+			e.Secrets = nil
+		} else {
+			e.Secrets = secrets
 		}
-		s.EnvFiles = envs
-		if len(s.EnvFiles) == 0 {
-			s.EnvFiles = nil
+		cfg.EnvFiles[name] = e
+	}
+	if cfg.Deployments == nil {
+		cfg.Deployments = map[string]Deployment{}
+	}
+	for id, d := range cfg.Deployments {
+		d.Name = strings.TrimSpace(d.Name)
+		d.Template = strings.TrimSpace(d.Template)
+		d.Targets = normalizeStackTargets(d.Targets)
+		envs := make([]string, 0, len(d.EnvFiles))
+		seen := map[string]bool{}
+		for _, name := range d.EnvFiles {
+			name = strings.TrimSpace(name)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			envs = append(envs, name)
 		}
-		cfg.Stacks[id] = s
-	}
-	if cfg.Variables == nil {
-		cfg.Variables = map[string]StackVariable{}
-	}
-	for id, variable := range cfg.Variables {
-		variable.Name = strings.TrimSpace(variable.Name)
-		variable.Description = strings.TrimSpace(variable.Description)
-		variable.Targets = normalizeStackTargets(variable.Targets)
-		variable.Stacks = normalizeStackIDs(variable.Stacks)
-		cfg.Variables[id] = variable
-	}
-}
-
-func normalizeStackIDs(ids []string) []string {
-	out := make([]string, 0, len(ids))
-	seen := map[string]bool{}
-	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] {
-			continue
+		if len(envs) == 0 {
+			d.EnvFiles = nil
+		} else {
+			d.EnvFiles = envs
 		}
-		seen[id] = true
-		out = append(out, id)
+		cfg.Deployments[id] = d
 	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func normalizeStackTargets(targets []StackTarget) []StackTarget {
@@ -834,26 +647,9 @@ func remapStacksHostIDs(raw json.RawMessage, ids map[string]string) (json.RawMes
 		return nil, err
 	}
 	normalizeStacksConfig(&cfg)
-	for id, s := range cfg.Stacks {
-		s.Targets = remapStackTargets(s.Targets, ids)
-		for i, env := range s.EnvFiles {
-			env.Targets = remapStackTargets(env.Targets, ids)
-			s.EnvFiles[i] = env
-		}
-		cfg.Stacks[id] = s
-	}
-	if len(cfg.HostDirs) > 0 {
-		dirs := make(map[string]string, len(cfg.HostDirs))
-		for id, dir := range cfg.HostDirs {
-			if mapped, ok := ids[id]; ok {
-				dirs[mapped] = dir
-			}
-		}
-		cfg.HostDirs = dirs
-	}
-	for id, variable := range cfg.Variables {
-		variable.Targets = remapStackTargets(variable.Targets, ids)
-		cfg.Variables[id] = variable
+	for id, d := range cfg.Deployments {
+		d.Targets = remapStackTargets(d.Targets, ids)
+		cfg.Deployments[id] = d
 	}
 	return json.Marshal(cfg)
 }
@@ -875,31 +671,55 @@ func remapStackTargets(targets []StackTarget, ids map[string]string) []StackTarg
 
 func discoverStacks(ctx *Context, input map[string]any) (any, error) {
 	hostID, _ := input["hostId"].(string)
-	cfg, err := LoadStacks(ctx.Store)
-	if err != nil {
-		return nil, apperr.New(400, "stack config: %v", err)
-	}
 	hosts := selectHosts(ctx.Store, hostID)
 	results := scanHosts(hosts, 6, func(h store.Host) StackHost {
-		return scanStackHost(h, cfg.RemoteDirFor(h.ID), ctx.Store, ctx.Vault)
+		return scanStackHost(h, ctx.Store, ctx.Vault)
+	})
+	resources := scanHosts(hosts, 6, func(h store.Host) StackResources {
+		return scanHostResources(h, ctx.Store, ctx.Vault)
 	})
 	return StackDiscovery{
-		ReadOnly: true,
-		Notice:   "Read-only. Only Docker/Compose versions, the managed stack directory, and compose project names are read.",
-		Dir:      cfg.DefaultRemoteDir(),
-		Hosts:    results,
+		ReadOnly:  true,
+		Notice:    "Read-only. Detects each host's daemon socket, Compose projects, networks, and volumes through it.",
+		Compose:   composeVersion(),
+		Hosts:     results,
+		Resources: resources,
 	}, nil
 }
 
-func scanStackHost(host store.Host, baseDir string, st *store.Store, v *vault.Vault) StackHost {
+func scanHostResources(host store.Host, st *store.Store, v *vault.Vault) StackResources {
+	res := StackResources{
+		HostID:   host.ID,
+		HostName: host.Name,
+		Networks: []DaemonNetwork{},
+		Volumes:  []DaemonVolume{},
+	}
+	target, err := sshTarget(host, st, v)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	sock, err := stackHostSocket(target)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	networks, volumes, err := readHostResources(target, sock.Path)
+	res.Networks = networks
+	res.Volumes = volumes
+	if err != nil {
+		res.Error = err.Error()
+	}
+	return res
+}
+
+func scanStackHost(host store.Host, st *store.Store, v *vault.Vault) StackHost {
 	res := StackHost{
 		HostID:    host.ID,
 		HostName:  host.Name,
 		Address:   host.Address,
 		Username:  host.Username,
 		GroupName: host.GroupName,
-		BaseDir:   baseDir,
-		Stacks:    []string{},
 		Projects:  []StackProject{},
 	}
 	target, err := sshTarget(host, st, v)
@@ -907,10 +727,98 @@ func scanStackHost(host store.Host, baseDir string, st *store.Store, v *vault.Va
 		res.Error = err.Error()
 		return res
 	}
-	out, err := remote.Run(target, stackDiscoverScript(baseDir))
+	engine, sockets, err := probeStackHost(target)
 	if err != nil {
 		res.Error = err.Error()
 		return res
+	}
+	res.Engine = engine
+	res.OK = true
+	sock, ok := pickStackSocket(sockets)
+	if !ok {
+		return res
+	}
+	res.Socket = sock.Path
+	res.SocketScope = sock.Scope
+	res.SocketEngine = sock.Engine
+	if !sock.Ready {
+		res.Error = "daemon socket is not accessible to the SSH user"
+		return res
+	}
+	projects, err := listStackProjects(target, sock.Path)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	res.Projects = projects
+	return res
+}
+
+// stackSocket is one daemon socket found on a target host.
+type stackSocket struct {
+	Scope  string // "rootless" or "rootful"
+	Engine string // "docker" or "podman"
+	Path   string
+	Ready  bool // readable and writable by the SSH user
+}
+
+func parseStackSockets(raw string) []stackSocket {
+	out := []stackSocket{}
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Split(strings.TrimSpace(line), "\t")
+		if len(fields) != 4 || fields[2] == "" {
+			continue
+		}
+		out = append(out, stackSocket{
+			Scope:  fields[0],
+			Engine: fields[1],
+			Path:   fields[2],
+			Ready:  fields[3] == "1",
+		})
+	}
+	return out
+}
+
+// pickStackSocket prefers a usable rootless socket over a rootful one, and
+// Docker over Podman within the same scope.
+func pickStackSocket(socks []stackSocket) (stackSocket, bool) {
+	var best stackSocket
+	found := false
+	for _, s := range socks {
+		if !found {
+			best, found = s, true
+			continue
+		}
+		if s.Ready != best.Ready {
+			if s.Ready {
+				best = s
+			}
+			continue
+		}
+		if stackSocketRank(s) > stackSocketRank(best) {
+			best = s
+		}
+	}
+	return best, found
+}
+
+func stackSocketRank(s stackSocket) int {
+	rank := 0
+	if s.Scope == "rootless" {
+		rank += 2
+	}
+	if s.Engine == "docker" {
+		rank++
+	}
+	return rank
+}
+
+// probeStackHost reads the engine versions and daemon sockets as the SSH login
+// user, because the socket forward also runs as that user.
+func probeStackHost(target remote.Target) (string, []stackSocket, error) {
+	out, err := remote.RunUser(target, stackSocketScript())
+	if err != nil {
+		return "", nil, err
 	}
 	sections := map[string]string{}
 	for _, section := range splitOutput(out, func(line string) bool {
@@ -918,36 +826,12 @@ func scanStackHost(host store.Host, baseDir string, st *store.Store, v *vault.Va
 	}) {
 		sections[section.header] = strings.TrimSpace(section.body)
 	}
-	res.Engine = strings.TrimSpace(sections["@@ENGINE"])
-	res.Compose = firstLine(sections["@@COMPOSE"])
-	res.ComposeVersion = secondLine(sections["@@COMPOSE"])
-	if res.Compose == "missing" {
-		res.Compose = ""
-	}
-	for _, line := range strings.Split(sections["@@STACKS"], "\n") {
-		if name := strings.TrimSpace(line); name != "" {
-			res.Stacks = append(res.Stacks, name)
-		}
-	}
-	res.Projects = parseStackProjects(sections["@@PROJECTS"])
-	res.OK = true
-	return res
+	return strings.TrimSpace(sections["@@ENGINE"]), parseStackSockets(sections["@@SOCKETS"]), nil
 }
 
-func firstLine(value string) string {
-	lines := strings.Split(strings.TrimSpace(value), "\n")
-	if len(lines) == 0 {
-		return ""
-	}
-	return strings.TrimSpace(lines[0])
-}
-
-func secondLine(value string) string {
-	lines := strings.Split(strings.TrimSpace(value), "\n")
-	if len(lines) < 2 {
-		return ""
-	}
-	return strings.TrimSpace(lines[1])
+func probeStackSockets(target remote.Target) ([]stackSocket, error) {
+	_, sockets, err := probeStackHost(target)
+	return sockets, err
 }
 
 func parseStackProjects(raw string) []StackProject {
@@ -972,11 +856,8 @@ func parseStackProjects(raw string) []StackProject {
 	return out
 }
 
-func stackDiscoverScript(dir string) string {
+func stackSocketScript() string {
 	return `set -u
-base=` + remote.ShellQuote(dir) + `
-compose_cmd=''
-validate=0
 echo @@ENGINE
 if command -v docker >/dev/null 2>&1; then
   docker --version 2>/dev/null || true
@@ -984,154 +865,187 @@ fi
 if command -v podman >/dev/null 2>&1; then
   podman --version 2>/dev/null || true
 fi
-echo @@COMPOSE
-if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-  compose_cmd='docker compose'; validate=1
-elif command -v docker-compose >/dev/null 2>&1; then
-  compose_cmd='docker-compose'; validate=1
-elif command -v podman >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then
-  compose_cmd='podman compose'
-elif command -v podman-compose >/dev/null 2>&1; then
-  compose_cmd='podman-compose'
-fi
-if [ -n "$compose_cmd" ]; then
-  echo "$compose_cmd"
-  $compose_cmd version 2>/dev/null | head -n 1 || true
-else
-  echo missing
-  echo missing
-fi
-echo @@STACKS
-if [ -d "$base" ]; then
-  for d in "$base"/*/; do
-    [ -d "$d" ] && basename "$d"
-  done
-fi
-echo @@PROJECTS
-if [ -n "$compose_cmd" ]; then
-  $compose_cmd ls --all --format json 2>/dev/null || echo "[]"
-else
-  echo "[]"
-fi`
+echo @@SOCKETS
+rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+emit_socket() {
+  scope="$1"; engine="$2"; sock="$3"
+  if [ -S "$sock" ]; then
+    if [ -r "$sock" ] && [ -w "$sock" ]; then ok=1; else ok=0; fi
+    printf '%s\t%s\t%s\t%s\n' "$scope" "$engine" "$sock" "$ok"
+  fi
+}
+emit_socket rootless docker "$rt/docker.sock"
+emit_socket rootless podman "$rt/podman/podman.sock"
+emit_socket rootful docker /var/run/docker.sock
+emit_socket rootful podman /run/podman/podman.sock`
 }
 
-func stackDeployScript(baseDir, stackID, project, compose, envContent string) string {
-	composeB64 := base64.StdEncoding.EncodeToString([]byte(compose))
-	envB64 := base64.StdEncoding.EncodeToString([]byte(envContent))
-	dir := path.Join(baseDir, stackID)
-	return fmt.Sprintf(`set -eu
-dir=%s
-umask 077
-mkdir -p "$dir"
-chmod 700 "$dir"
-if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-  compose_cmd='docker compose'; validate=1
-elif command -v docker-compose >/dev/null 2>&1; then
-  compose_cmd='docker-compose'; validate=1
-elif command -v podman >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then
-  compose_cmd='podman compose'; validate=0
-elif command -v podman-compose >/dev/null 2>&1; then
-  compose_cmd='podman-compose'; validate=0
-else
-  echo "no compose provider found (docker compose, docker-compose, podman compose, or podman-compose)" >&2
-  exit 3
-fi
-printf '%%s' %s | base64 -d > "$dir/%s.tmp"
-mv "$dir/%s.tmp" "$dir/%s"
-printf '%%s' %s | base64 -d > "$dir/%s.tmp"
-mv "$dir/%s.tmp" "$dir/%s"
-chmod 600 "$dir/%s" "$dir/%s"
-cd "$dir"
-if [ "$validate" = 1 ]; then
-  $compose_cmd -p %s -f %s config -q
-fi
-$compose_cmd -p %s -f %s up -d --remove-orphans
-echo @@OK`,
-		remote.ShellQuote(dir),
-		remote.ShellQuote(composeB64), stackComposeName, stackComposeName, stackComposeName,
-		remote.ShellQuote(envB64), stackEnvName, stackEnvName, stackEnvName,
-		stackComposeName, stackEnvName,
-		remote.ShellQuote(project), stackComposeName,
-		remote.ShellQuote(project), stackComposeName,
-	)
+// composeVersion is the controller-side Compose client version, shown once in
+// discovery.
+func composeVersion() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, composeBinary, "version").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
 }
 
-func stackDownScript(baseDir, stackID, project string) string {
-	dir := path.Join(baseDir, stackID)
-	return fmt.Sprintf(`set -eu
-dir=%s
-if [ ! -f "$dir/%s" ]; then
-  echo "compose file not found under $dir; nothing to stop" >&2
-  exit 4
-fi
-if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-  compose_cmd='docker compose'
-elif command -v docker-compose >/dev/null 2>&1; then
-  compose_cmd='docker-compose'
-elif command -v podman >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then
-  compose_cmd='podman compose'
-elif command -v podman-compose >/dev/null 2>&1; then
-  compose_cmd='podman-compose'
-else
-  echo "no compose provider found (docker compose, docker-compose, podman compose, or podman-compose)" >&2
-  exit 3
-fi
-cd "$dir"
-$compose_cmd -p %s -f %s down --remove-orphans
-echo @@OK`,
-		remote.ShellQuote(dir), stackComposeName,
-		remote.ShellQuote(project), stackComposeName,
-	)
+// listStackProjects asks the target daemon for its Compose projects through a
+// forwarded socket.
+func listStackProjects(target remote.Target, socketPath string) ([]StackProject, error) {
+	tun, err := remote.ForwardUnix(target, socketPath, 20*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer tun.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, composeBinary, "ls", "--all", "--format", "json")
+	cmd.Env = remote.LocalEnv("DOCKER_HOST=unix://" + tun.Path)
+	out, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+			return nil, errors.New(strings.TrimSpace(string(exitErr.Stderr)))
+		}
+		return nil, err
+	}
+	return parseStackProjects(string(out)), nil
+}
+
+// writeStackProject writes the Compose file and every env file into a private
+// temp directory. The merged env is also written as .env for interpolation, so
+// service-level env_file references and ${VAR} lookups both resolve.
+func writeStackProject(compose string, files map[string]string) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "homelab-stack-")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	if err := os.WriteFile(filepath.Join(dir, stackComposeName), []byte(compose), 0o600); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	for name, content := range files {
+		if name == "" || name == "." || name == ".." || name == stackComposeName || strings.ContainsAny(name, "/\\") {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+	}
+	return dir, cleanup, nil
+}
+
+// runCompose forwards a host's daemon socket and runs the local Compose client
+// against it. Bind mounts in the Compose file are resolved by the controller, so
+// they must be absolute paths that exist on the target host.
+func runCompose(target remote.Target, socketPath, project, dir string, deadline time.Time, args ...string) (string, error) {
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return "", errors.New("deployment budget exhausted")
+	}
+	tun, err := remote.ForwardUnix(target, socketPath, shortest(remaining, 30*time.Second))
+	if err != nil {
+		return "", err
+	}
+	defer tun.Stop()
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	base := []string{"--project-name", project, "--file", stackComposeName}
+	cmd := exec.CommandContext(ctx, composeBinary, append(base, args...)...)
+	cmd.Dir = dir
+	cmd.Env = remote.LocalEnv("DOCKER_HOST=unix://" + tun.Path)
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		if text != "" {
+			return text, errors.New(text)
+		}
+		return text, err
+	}
+	return text, nil
+}
+
+func shortest(a, b time.Duration) time.Duration {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// runComposeDown removes a project by name. It deliberately does not read the
+// Compose file: down must work when env values or bind mounts are incomplete,
+// which is common while removing a deployment.
+func runComposeDown(target remote.Target, socketPath, project string, deadline time.Time) (string, error) {
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return "", errors.New("deployment budget exhausted")
+	}
+	tun, err := remote.ForwardUnix(target, socketPath, shortest(remaining, 30*time.Second))
+	if err != nil {
+		return "", err
+	}
+	defer tun.Stop()
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, composeBinary, "--project-name", project, "down", "--remove-orphans")
+	cmd.Dir = os.TempDir()
+	cmd.Env = remote.LocalEnv("DOCKER_HOST=unix://" + tun.Path)
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		if text != "" {
+			return text, errors.New(text)
+		}
+		return text, err
+	}
+	return text, nil
+}
+
+// inputID reads the first non-empty string among keys. It keeps the old
+// stackId action input working while the UI moves to deploymentId.
+func inputID(input map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value, _ := input[key].(string); strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }
 
 func deployStack(ctx *Context, input map[string]any) (any, error) {
-	stackID, _ := input["stackId"].(string)
 	hostID, _ := input["hostId"].(string)
-	stackID = strings.TrimSpace(stackID)
-	if !ValidStackID(stackID) {
-		return nil, apperr.New(400, "invalid stack id")
+	deploymentID := inputID(input, "deploymentId", "stackId")
+	if !ValidStackID(deploymentID) {
+		return nil, apperr.New(400, "invalid deployment id")
 	}
 	cfg, err := LoadStacks(ctx.Store)
 	if err != nil {
 		return nil, apperr.New(400, "stack config: %v", err)
 	}
-	stack, ok := cfg.Stacks[stackID]
+	dep, ok := cfg.Deployments[deploymentID]
 	if !ok {
-		return nil, apperr.New(404, "stack not found")
+		return nil, apperr.New(404, "deployment not found")
 	}
-	rawCompose := StackCompose(ctx.Store, stackID)
+	rawCompose := StackCompose(ctx.Store, dep.Template)
 	if strings.TrimSpace(rawCompose) == "" {
-		return nil, apperr.New(400, "stack has no compose file")
+		return nil, apperr.New(400, "template has no Compose file")
 	}
-	hosts, err := stackRunHosts(ctx, cfg, stack, hostID)
+	hosts, err := deploymentRunHosts(ctx, cfg, dep, hostID)
 	if err != nil {
 		return nil, err
 	}
-	scopedVars, err := StackVariableScopes(ctx.Store, ctx.Vault)
+	envs, vars, err := envFilesForDeployment(ctx, cfg, dep)
 	if err != nil {
-		return nil, apperr.New(500, "cannot decrypt Compose variables")
+		return nil, apperr.New(500, "cannot decrypt env secrets")
 	}
 
-	type envFile struct {
-		name    string
-		content string          // raw; variables are resolved per host
-		allowed map[string]bool // nil means every stack host
-	}
-	envs := make([]envFile, 0, len(stack.EnvFiles))
-	for _, env := range stack.EnvFiles {
-		var allowed map[string]bool
-		if len(env.Targets) > 0 {
-			allowed = cfg.targetHostSet(ctx.Store, env.Targets)
-		}
-		envs = append(envs, envFile{
-			name:    env.Name,
-			content: StackEnvContent(ctx.Store, stackID, env.Name),
-			allowed: allowed,
-		})
-	}
-
-	// The Compose project is the immutable stack slug.
-	project := stackID
+	// The Compose project is the immutable deployment slug.
+	project := deploymentID
 	deadline := time.Now().Add(stackDeployTimeout)
 	results := scanHosts(hosts, 4, func(h store.Host) StackHostResult {
 		res := StackHostResult{
@@ -1140,122 +1054,234 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 			Address:  h.Address,
 			Username: h.Username,
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		if time.Until(deadline) <= 0 {
 			res.Error = "deployment budget exhausted before this host started"
 			return res
 		}
-		vars := StackVariablesForHost(scopedVars, h.ID, stackID)
-		compose := resolveComposePlaceholders(rawCompose, vars)
-		contents := make([]string, 0, len(envs))
-		for _, env := range envs {
-			if env.allowed == nil || env.allowed[h.ID] {
-				contents = append(contents, resolveStackEnvContent(env.content, vars))
-			}
-		}
-		merged, warnings := mergeEnvFiles(contents)
-		res.EnvWarnings = warnings
-		baseDir := cfg.RemoteDirFor(h.ID)
-		res.Dir = path.Join(baseDir, stackID)
 		target, err := sshTarget(h, ctx.Store, ctx.Vault)
 		if err != nil {
 			res.Error = err.Error()
 			return res
 		}
-		out, err := remote.RunTimeout(target, stackDeployScript(baseDir, stackID, project, compose, merged), remaining)
+		sock, err := stackHostSocket(target)
 		if err != nil {
 			res.Error = err.Error()
 			return res
 		}
-		if !strings.Contains(out, "@@OK") {
-			res.Error = "host did not confirm the deployment"
+		compose, files, warnings := composeForHost(rawCompose, envs, vars)
+		res.EnvWarnings = warnings
+		dir, cleanup, err := writeStackProject(compose, files)
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		defer cleanup()
+		out, err := runCompose(target, sock.Path, project, dir, deadline, "up", "-d", "--remove-orphans")
+		if err != nil {
+			res.Error = err.Error()
 			return res
 		}
 		res.OK = true
-		res.Output = strings.TrimSpace(out)
+		res.Output = out
 		return res
 	})
 
-	_ = ctx.Store.Audit("stack.deploy", stack.Name, path.Join(cfg.DefaultRemoteDir(), stackID), "system")
+	_ = ctx.Store.Audit("stack.deploy", dep.Name, deploymentID, "system")
 	return map[string]any{
-		"stack":   stackID,
-		"name":    stack.Name,
-		"project": project,
-		"dir":     path.Join(cfg.DefaultRemoteDir(), stackID),
-		"hosts":   results,
+		"deployment": deploymentID,
+		"name":       dep.Name,
+		"project":    project,
+		"hosts":      results,
 	}, nil
 }
 
 func downStack(ctx *Context, input map[string]any) (any, error) {
-	stackID, _ := input["stackId"].(string)
 	hostID, _ := input["hostId"].(string)
-	stackID = strings.TrimSpace(stackID)
-	if !ValidStackID(stackID) {
-		return nil, apperr.New(400, "invalid stack id")
+	deploymentID := inputID(input, "deploymentId", "stackId")
+	if !ValidStackID(deploymentID) {
+		return nil, apperr.New(400, "invalid deployment id")
 	}
 	cfg, err := LoadStacks(ctx.Store)
 	if err != nil {
 		return nil, apperr.New(400, "stack config: %v", err)
 	}
-	stack, ok := cfg.Stacks[stackID]
+	dep, ok := cfg.Deployments[deploymentID]
 	if !ok {
-		return nil, apperr.New(404, "stack not found")
+		return nil, apperr.New(404, "deployment not found")
 	}
-	hosts, err := stackRunHosts(ctx, cfg, stack, hostID)
+	hosts, err := deploymentRunHosts(ctx, cfg, dep, hostID)
 	if err != nil {
 		return nil, err
 	}
-	// The Compose project is the immutable stack slug.
-	project := stackID
+	results := stopProjectOnHosts(ctx, deploymentID, hosts)
+	_ = ctx.Store.Audit("stack.down", dep.Name, deploymentID, "system")
+	return map[string]any{
+		"deployment": deploymentID,
+		"name":       dep.Name,
+		"project":    deploymentID,
+		"hosts":      results,
+	}, nil
+}
+
+// StopStackOnHosts stops a deployment on every host it targets. The server
+// calls it before deleting a definition so remote containers and networks are
+// removed first. Per-host failures are reported in the results.
+func StopStackOnHosts(ctx *Context, deploymentID string) ([]StackHostResult, error) {
+	cfg, err := LoadStacks(ctx.Store)
+	if err != nil {
+		return nil, apperr.New(400, "stack config: %v", err)
+	}
+	dep, ok := cfg.Deployments[deploymentID]
+	if !ok {
+		return nil, apperr.New(404, "deployment not found")
+	}
+	hosts := cfg.targetHosts(ctx.Store, dep.Targets)
+	return stopProjectOnHosts(ctx, deploymentID, hosts), nil
+}
+
+func stopProjectOnHosts(ctx *Context, project string, hosts []store.Host) []StackHostResult {
 	deadline := time.Now().Add(stackDeployTimeout)
-	results := scanHosts(hosts, 4, func(h store.Host) StackHostResult {
+	return scanHosts(hosts, 4, func(h store.Host) StackHostResult {
 		res := StackHostResult{
 			HostID:   h.ID,
 			HostName: h.Name,
 			Address:  h.Address,
 			Username: h.Username,
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		if time.Until(deadline) <= 0 {
 			res.Error = "stop budget exhausted before this host started"
 			return res
 		}
-		baseDir := cfg.RemoteDirFor(h.ID)
-		res.Dir = path.Join(baseDir, stackID)
 		target, err := sshTarget(h, ctx.Store, ctx.Vault)
 		if err != nil {
 			res.Error = err.Error()
 			return res
 		}
-		out, err := remote.RunTimeout(target, stackDownScript(baseDir, stackID, project), remaining)
+		sock, err := stackHostSocket(target)
 		if err != nil {
 			res.Error = err.Error()
 			return res
 		}
-		if !strings.Contains(out, "@@OK") {
-			res.Error = "host did not confirm the stop"
+		out, err := runComposeDown(target, sock.Path, project, deadline)
+		if err != nil {
+			res.Error = err.Error()
 			return res
 		}
 		res.OK = true
-		res.Output = strings.TrimSpace(out)
+		res.Output = out
 		return res
 	})
-
-	_ = ctx.Store.Audit("stack.down", stack.Name, path.Join(cfg.DefaultRemoteDir(), stackID), "system")
-	return map[string]any{
-		"stack":   stackID,
-		"name":    stack.Name,
-		"project": project,
-		"dir":     path.Join(cfg.DefaultRemoteDir(), stackID),
-		"hosts":   results,
-	}, nil
 }
 
-func stackRunHosts(ctx *Context, cfg StacksConfig, stack Stack, hostID string) ([]store.Host, error) {
-	hosts := cfg.targetHosts(ctx.Store, stack.Targets)
+// stackHostSocket probes a host and returns its preferred usable socket.
+func stackHostSocket(target remote.Target) (stackSocket, error) {
+	sockets, err := probeStackSockets(target)
+	if err != nil {
+		return stackSocket{}, err
+	}
+	sock, ok := pickStackSocket(sockets)
+	if !ok {
+		return stackSocket{}, errors.New("no Docker or Podman daemon socket found")
+	}
+	if !sock.Ready {
+		return stackSocket{}, errors.New("daemon socket is not accessible to the SSH user")
+	}
+	return sock, nil
+}
+
+type stackEnvFile struct {
+	name    string
+	content string
+	secrets map[string]string
+}
+
+// envFilesForDeployment loads the selected env files and decrypts the secrets
+// attached to each one. The returned vars map covers every attached secret so
+// ${NAME} placeholders in the Compose file resolve too.
+func envFilesForDeployment(ctx *Context, cfg StacksConfig, dep Deployment) ([]stackEnvFile, map[string]string, error) {
+	envs := make([]stackEnvFile, 0, len(dep.EnvFiles))
+	vars := map[string]string{}
+	for _, name := range dep.EnvFiles {
+		entry := cfg.EnvFiles[name]
+		secrets := map[string]string{}
+		for _, secret := range entry.Secrets {
+			enc, ok := ctx.Store.GetSecret(envSecretKey(secret.ID))
+			if !ok {
+				continue
+			}
+			plain, err := ctx.Vault.Decrypt(enc)
+			if err != nil {
+				return nil, nil, fmt.Errorf("secret %q: %w", secret.Name, err)
+			}
+			secrets[secret.Name] = plain
+			vars[secret.Name] = plain
+		}
+		envs = append(envs, stackEnvFile{
+			name:    name,
+			content: StackEnvContent(ctx.Store, name),
+			secrets: secrets,
+		})
+	}
+	return envs, vars, nil
+}
+
+// composeForHost resolves secrets and returns the Compose file plus the files
+// to materialize: each selected env file under its own name, the merged content
+// as stack.env (the stable name templates inject), and the same content as .env
+// for interpolation.
+func composeForHost(rawCompose string, envs []stackEnvFile, vars map[string]string) (string, map[string]string, []string) {
+	compose := resolveComposePlaceholders(rawCompose, vars)
+	files := map[string]string{}
+	contents := make([]string, 0, len(envs))
+	for _, env := range envs {
+		resolved := resolveStackEnvContent(env.content, vars)
+		resolved = appendEnvSecrets(resolved, env.secrets)
+		if env.name != "" {
+			files[env.name] = resolved
+		}
+		contents = append(contents, resolved)
+	}
+	merged, warnings := mergeEnvFiles(contents)
+	files[stackEnvName] = merged
+	files[staticEnvName] = merged
+	return compose, files, warnings
+}
+
+// appendEnvSecrets adds attached values as env lines. Keys already present in
+// the file are left alone, so a placeholder written by hand still wins.
+func appendEnvSecrets(content string, secrets map[string]string) string {
+	if len(secrets) == 0 {
+		return content
+	}
+	present := map[string]bool{}
+	for _, line := range strings.Split(content, "\n") {
+		if key := parseEnvKey(line); key != "" {
+			present[key] = true
+		}
+	}
+	names := slices.Sorted(maps.Keys(secrets))
+	var b strings.Builder
+	b.WriteString(content)
+	if content != "" && !strings.HasSuffix(content, "\n") {
+		b.WriteByte('\n')
+	}
+	for _, name := range names {
+		if present[name] {
+			continue
+		}
+		b.WriteString(name)
+		b.WriteByte('=')
+		b.WriteString(dotenvQuote(secrets[name]))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func deploymentRunHosts(ctx *Context, cfg StacksConfig, dep Deployment, hostID string) ([]store.Host, error) {
+	hosts := cfg.targetHosts(ctx.Store, dep.Targets)
 	if hostID == "" {
 		if len(hosts) == 0 {
-			return nil, apperr.New(400, "stack has no assigned hosts")
+			return nil, apperr.New(400, "deployment has no target hosts")
 		}
 		return hosts, nil
 	}
@@ -1265,7 +1291,7 @@ func stackRunHosts(ctx *Context, cfg StacksConfig, stack Stack, hostID string) (
 		}
 	}
 	if _, ok := ctx.Store.GetHost(hostID); ok {
-		return nil, apperr.New(400, "host is not assigned to this stack")
+		return nil, apperr.New(400, "host is not a target of this deployment")
 	}
 	return nil, apperr.New(404, "host not found")
 }
