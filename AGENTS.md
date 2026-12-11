@@ -14,24 +14,27 @@ covers conventions and work that is **planned but not built**.
 - Modules declare required tools in `Requires`. The registry hides a module when
   a tool is missing; do not add separate tool checks elsewhere.
 - Preserve the security invariants: private keys and host passwords are
-  encrypted at rest and never returned; discovery never reads WireGuard private
-  or preshared keys, private-key file contents (metadata only), or disk serial
-  numbers, WWNs, or keys.
+  encrypted at rest and never returned; Compose variable values are encrypted
+  at rest and never returned; Compose and env files are plaintext config;
+  discovery never reads WireGuard private or preshared keys, private-key file
+  contents (metadata only), or disk serial numbers, WWNs, or keys.
 - The UI is plain ES modules with no bundler. CSP blocks inline styles, so
   dynamic styles use `data-*` attributes and `paintDynamic()`. Routing is
   hash-based.
 - The definitive config editor reads and writes the split declarative files
-  (`hosts.json`, `keys.json`, `modules/*.json`) through `/api/config/files`.
+  (`hosts.json`, `keys.json`, `modules/*.json`) plus module attachments
+  (`stacks/*/compose.yaml`, `stacks/*/*.env`) through `/api/config/files`.
   `state.json` is a controller-managed manifest (`schemaVersion`, `revision`).
   Everything is recomposed into one document for validation and written
   atomically. The editor is read-only until maintenance mode is on; maintenance
   pauses probes, collectors, and module runs, and blocks other mutations at the
   server, not just the UI.
 - State lives in `state.json` (manifest), `hosts.json`, `keys.json`,
-  `modules/<name>.json`, `vault.json` (encrypted secrets), and `runtime.json`
-  (probe results), plus a JSONL audit log. Writes are atomic; every declarative
-  file and the vault are written through one journal. Keep the `store` interface
-  as the seam for a future database.
+  `modules/<name>.json`, module attachments under `stacks/`,
+  `vault.json` (encrypted secrets), and `runtime.json` (probe results), plus a
+  JSONL audit log. Writes are atomic; every declarative file, attachment, and the
+  vault are written through one journal. Keep the `store` interface as the seam
+  for a future database.
 - Put shipped behavior in `docs/`. Pending work belongs here.
 
 ### WireGuard provisioning
@@ -173,8 +176,28 @@ one installer: detect the package manager (apt, dnf, yum, apk, pacman), check
 what is missing, install only that, and return clear errors. Do not add
 per-module install scripts or duplicate checks.
 
+### Compose stacks follow-ups
+
+- Per-stack export/download (a zip of `compose.yaml` plus referenced env files).
+  The controller layout is already portable for manual copying.
+- Image update/rollback and a per-stack pull policy.
+- Async deploy with a log stream; deploys are currently synchronous and capped
+  at four minutes.
+- Live container status per stack; discovery only reports project presence.
+- Removal currently deletes the definition only. Offer an explicit "remove
+  remote files" scope.
+- Install `docker`/`compose` through the shared package abstraction.
+- Per-host env value overrides, or pulling individual values from the vault.
+- Scope Compose variables per stack or group; they are currently global to the
+  module.
+- Stream Compose/env files to the target over stdin instead of embedding base64
+  content in the remote command line, where local users can briefly see file
+  content and resolved Compose variable values in `ps`.
+
 ### UI follow-ups
 
+- Promote module secret panels to a server-provided registry if a second module
+  needs one; today the Secrets page hook is `MODULE_UI[id].secretsView`.
 - Distro icon chip in the Hosts list, reading `/etc/os-release` over SSH in the
   probe.
 - `scripts/icons.sh` to refresh vendored Simple Icons marks from a pinned

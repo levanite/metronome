@@ -53,6 +53,10 @@ token works like a password.
 Secrets are host-centric: pick a host, then copy its public key, set SSH and sudo
 passwords, or rotate its key. Values are encrypted and never returned.
 
+Modules can contribute a panel to the Secrets page through
+`MODULE_UI[id].secretsView`, so the page does not hardcode module-specific
+secrets. The Stacks module uses this for Compose variables when it is enabled.
+
 Deleting a host or a key opens a confirmation modal that requires typing the
 resource name. Before deleting a key, the server revokes it from every host that
 references it. It refuses to delete a key while it is the only credential for a
@@ -62,8 +66,9 @@ second, explicit force delete).
 ## Modules
 
 All modules render through one pipeline (`js/registry.js`), with custom views
-only where needed (WireGuard topology, storage tables, probe). Action inputs come
-from the module schema, so adding a module with actions needs no frontend change.
+only where needed (WireGuard topology, storage tables, probe, and the Compose
+stacks editor). Action inputs come from the module schema, so adding a module
+with actions needs no frontend change.
 
 ## Maintenance mode
 
@@ -72,10 +77,11 @@ blocks mutations other than the config editor. A banner across the top says so
 on every page; module, host, and secret controls are disabled.
 
 The Definitive config editor lists the split config files (`hosts.json`,
-`keys.json`, and `modules/*.json`) and saves them together. `state.json` is not
-editable. The editor is read-only until maintenance is on, then saves go through
-validation and a revision check. Leaving maintenance resumes collectors
-immediately and probes on the next check cycle.
+`keys.json`, `modules/*.json`, and module files such as `stacks/*`)
+and saves them together. `state.json` is not editable. The editor is read-only
+until maintenance is on, then saves go through validation and a revision check.
+Leaving maintenance resumes collectors immediately and probes on the next check
+cycle.
 
 ## Drift
 
