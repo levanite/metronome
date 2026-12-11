@@ -24,10 +24,13 @@ const IDLE_ACTIONS = new Set([
   "maintenance-enter", "maintenance-leave",
   "wg-clear", "wg-edit-hooks", "wg-cancel-hooks",
   "kernel-add", "kernel-remove",
+  "stack-new", "stack-edit", "stack-cancel",
+  "stack-env-new", "stack-env-edit", "stack-env-cancel",
+  "stack-var-new", "stack-var-edit", "stack-var-cancel",
 ]);
 
 // Selection controls that only change which item a panel shows.
-const IDLE_SELECTORS = "[data-node], [data-disk-host], [data-kernel-host], [data-kernel-group]";
+const IDLE_SELECTORS = "[data-node], [data-disk-host], [data-kernel-host], [data-kernel-group], [data-stack], [data-stack-env]";
 
 function applyMaintenanceGate(root) {
   if (!state.maintenance) return;
@@ -173,7 +176,7 @@ function renderPage() {
         break;
       case "secrets":
         title = "Secrets";
-        sub = "SSH keys and login material";
+        sub = "SSH keys, login material, and module secrets";
         html = viewSecrets();
         break;
       case "settings":

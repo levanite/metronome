@@ -10,6 +10,43 @@ import { kernelEntryValues } from "./modules/kernel.js";
 
 const splitLines = (value) => String(value || "").split("\n").map((s) => s.trim()).filter(Boolean);
 
+function parseStackTarget(value) {
+  const text = String(value || "");
+  const at = text.indexOf(":");
+  if (at < 0) return null;
+  const type = text.slice(0, at);
+  const rest = text.slice(at + 1);
+  if (!rest) return null;
+  return type === "group" ? { type, name: rest } : type === "host" ? { type, id: rest } : null;
+}
+
+function stackTargets(form) {
+  return Array.from(form.querySelectorAll('input[name="targets"]:checked'))
+    .map((node) => parseStackTarget(node.value))
+    .filter(Boolean);
+}
+
+async function loadStackEnv(stackId, name) {
+  const ui = modUi("stacks");
+  const editing = `env:${stackId}:${name}`;
+  try {
+    const res = await api(`/api/stacks/${encodeURIComponent(stackId)}/envs/${encodeURIComponent(name)}`);
+    if (ui.editing !== editing) return;
+    ui.envContent = typeof res.content === "string" ? res.content : "";
+    ui.envLoading = false;
+    renderPage();
+  } catch (err) {
+    if (ui.editing !== editing) return;
+    ui.envLoading = false;
+    if (err.code === "unauthorized") {
+      await handleError(err);
+      return;
+    }
+    ui.envError = err.message;
+    renderPage();
+  }
+}
+
 async function checkProvisionTarget(hostId) {
   const p = modUi("wireguard").provision;
   if (!p) return;
@@ -72,13 +109,35 @@ document.addEventListener("click", async (event) => {
     renderPage();
     return;
   }
-  const kernelGroupEl = event.target.closest("[data-kernel-group]");
-  if (kernelGroupEl) {
-    modUi("kernel").selectedGroup = kernelGroupEl.getAttribute("data-kernel-group");
-    modUi("kernel").selected = null;
-    renderPage();
-    return;
-  }
+    const kernelGroupEl = event.target.closest("[data-kernel-group]");
+    if (kernelGroupEl) {
+      modUi("kernel").selectedGroup = kernelGroupEl.getAttribute("data-kernel-group");
+      modUi("kernel").selected = null;
+      renderPage();
+      return;
+    }
+    const stackEl = event.target.closest("[data-stack]");
+    if (stackEl) {
+      const ui = modUi("stacks");
+      ui.selected = stackEl.getAttribute("data-stack");
+      ui.selectedEnv = null;
+      ui.editing = null;
+      ui.formError = null;
+      ui.envError = null;
+      renderPage();
+      return;
+    }
+    const stackEnvEl = event.target.closest("[data-stack-env]");
+    if (stackEnvEl) {
+      const ui = modUi("stacks");
+      ui.selectedEnv = stackEnvEl.getAttribute("data-stack-env");
+      ui.editing = null;
+      ui.formError = null;
+      ui.envError = null;
+      ui.envContent = "";
+      renderPage();
+      return;
+    }
   const button = event.target.closest("[data-action]");
   if (!button) return;
   const action = button.dataset.action;
@@ -284,7 +343,155 @@ document.addEventListener("click", async (event) => {
       } catch (err) {
         await handleError(err);
       }
-    } else if (action === "settings-tab") {
+      } else if (action === "stack-settings") {
+        const ui = modUi("stacks");
+        ui.selected = null;
+        ui.selectedEnv = null;
+        ui.editing = "settings";
+        ui.formError = null;
+        renderPage();
+      } else if (action === "stack-new") {
+        const ui = modUi("stacks");
+        ui.selected = null;
+        ui.selectedEnv = null;
+        ui.editing = "stack:new";
+        ui.formError = null;
+        ui.runResult = null;
+        renderPage();
+      } else if (action === "stack-edit") {
+        const ui = modUi("stacks");
+        if (!ui.selected) return;
+        ui.editing = `stack:${ui.selected}`;
+        ui.formError = null;
+        renderPage();
+      } else if (action === "stack-cancel") {
+        const ui = modUi("stacks");
+        ui.editing = null;
+        ui.formError = null;
+        ui.runResult = null;
+        renderPage();
+      } else if (action === "stack-delete") {
+        const ui = modUi("stacks");
+        const stack = state.stacks.find((s) => s.id === ui.selected);
+        if (!stack) return;
+        const ok = await confirmModal({
+          title: "Delete stack",
+          message: `Delete <strong>${esc(stack.name)}</strong>?`,
+          detail: "Only the definition is removed. Containers and files already deployed on hosts are left in place.",
+          confirmLabel: "Delete stack",
+          requireText: stack.name,
+        });
+        if (!ok) return;
+        try {
+          await api(`/api/stacks/${encodeURIComponent(stack.id)}`, { method: "DELETE" });
+        		  ui.selected = null;
+        		  ui.selectedEnv = null;
+        		  ui.editing = null;
+        		  ui.runResult = null;
+        		  toast("Stack deleted");
+          await loadAll();
+        } catch (err) {
+          await handleError(err);
+        }
+      } else if (action === "stack-env-new") {
+        const ui = modUi("stacks");
+        if (!ui.selected) return;
+        ui.selectedEnv = null;
+        ui.editing = `env:${ui.selected}:new`;
+        ui.formError = null;
+        ui.envError = null;
+        ui.envContent = "";
+        renderPage();
+      } else if (action === "stack-env-edit") {
+        const ui = modUi("stacks");
+        if (!ui.selected || !ui.selectedEnv) return;
+        ui.editing = `env:${ui.selected}:${ui.selectedEnv}`;
+        ui.formError = null;
+        ui.envError = null;
+        ui.envContent = "";
+        ui.envLoading = true;
+        renderPage();
+        await loadStackEnv(ui.selected, ui.selectedEnv);
+      } else if (action === "stack-env-cancel") {
+        const ui = modUi("stacks");
+        ui.editing = null;
+        ui.formError = null;
+        ui.envError = null;
+        renderPage();
+  } else if (action === "stack-env-delete") {
+    const ui = modUi("stacks");
+    const stack = state.stacks.find((s) => s.id === ui.selected);
+    const env = stack && (stack.envFiles || []).find((e) => e.name === ui.selectedEnv);
+    if (!stack || !env) return;
+    const ok = await confirmModal({
+      title: "Delete env file",
+      message: `Delete <strong>${esc(env.name)}</strong>?`,
+      detail: "The file and its assignments are removed from this stack.",
+      confirmLabel: "Delete env file",
+      requireText: env.name,
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/stacks/${encodeURIComponent(stack.id)}/envs/${encodeURIComponent(env.name)}`, { method: "DELETE" });
+      ui.selectedEnv = null;
+      ui.editing = null;
+      ui.envContent = "";
+      toast("Env file deleted");
+      await loadAll();
+    } catch (err) {
+      await handleError(err);
+    }
+  } else if (action === "stack-var-new") {
+    const ui = modUi("stacks");
+    ui.varEditing = "new";
+    ui.varError = null;
+    renderPage();
+  } else if (action === "stack-var-edit") {
+    const ui = modUi("stacks");
+    ui.varEditing = id;
+    ui.varError = null;
+    renderPage();
+  } else if (action === "stack-var-cancel") {
+    const ui = modUi("stacks");
+    ui.varEditing = null;
+    ui.varError = null;
+    renderPage();
+  } else if (action === "stack-var-delete") {
+    const ui = modUi("stacks");
+    const variable = state.stackVars.find((v) => v.id === id);
+    if (!variable) return;
+    const ok = await confirmModal({
+      title: "Delete Compose variable",
+      message: `Delete <strong>${esc(variable.name)}</strong>?`,
+      detail: "The encrypted value and metadata are removed. Placeholders in stacks and env files are left unresolved.",
+      confirmLabel: "Delete variable",
+      requireText: variable.name,
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/stack-vars/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (ui.varEditing === id) ui.varEditing = null;
+      toast("Variable deleted");
+      await loadAll();
+    } catch (err) {
+      await handleError(err);
+    }
+  } else if (action === "stack-var-clear") {
+    const ui = modUi("stacks");
+    const variable = state.stackVars.find((v) => v.id === id);
+    if (!variable) return;
+    if (!confirm(`Clear the stored value for ${variable.name}? Placeholders stay unresolved until a new value is set.`)) return;
+    try {
+      await api(`/api/stack-vars/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        body: { name: variable.name, description: variable.description || "", value: "" },
+      });
+      toast("Value cleared");
+      await loadAll();
+    } catch (err) {
+      await handleError(err);
+    }
+  } else if (action === "settings-tab") {
       state.settingsTab = button.dataset.tab;
       renderPage();
     } else if (action === "config-file") {
@@ -372,6 +579,148 @@ document.addEventListener("submit", async (event) => {
     } catch (err) {
       await handleError(err);
     }
+    } else if (form.classList.contains("stack-form")) {
+      event.preventDefault();
+      const ui = modUi("stacks");
+      const editing = String(ui.editing || "");
+      const isNew = editing === "stack:new";
+      const id = editing.startsWith("stack:") ? editing.slice("stack:".length) : "";
+      if (!id) return;
+      const f = new FormData(form);
+      const body = {
+        name: String(f.get("name") || "").trim(),
+        compose: String(f.get("compose") || ""),
+        projectName: String(f.get("projectName") || "").trim(),
+        targets: stackTargets(form),
+      };
+      const submit = form.querySelector('button[type="submit"]');
+      if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
+      try {
+        const saved = isNew
+          ? await api("/api/stacks", { method: "POST", body })
+          : await api(`/api/stacks/${encodeURIComponent(id)}`, { method: "PUT", body });
+      ui.editing = null;
+      ui.formError = null;
+      ui.selected = saved.id;
+      ui.selectedEnv = null;
+      toast(isNew ? "Stack created" : "Stack saved");
+      await loadAll();
+    } catch (err) {
+      if (err.code === "unauthorized") {
+        await handleError(err);
+        return;
+      }
+      if (submit) {
+        submit.disabled = false;
+        submit.textContent = isNew ? "Create stack" : "Save stack";
+      }
+      toast(err.message, "error");
+    }
+    } else if (form.classList.contains("stack-env-form")) {
+      event.preventDefault();
+      const ui = modUi("stacks");
+      const stackId = form.dataset.stackId || "";
+      const envName = form.dataset.envName || "";
+      const isNew = !envName;
+      if (!stackId) return;
+      const f = new FormData(form);
+      const body = {
+        label: String(f.get("label") || "").trim(),
+        content: String(f.get("content") || ""),
+        targets: stackTargets(form),
+      };
+      const submit = form.querySelector('button[type="submit"]');
+      if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
+      try {
+        const base = `/api/stacks/${encodeURIComponent(stackId)}/envs`;
+        const saved = isNew
+          ? await api(base, { method: "POST", body })
+          : await api(`${base}/${encodeURIComponent(envName)}`, { method: "PUT", body });
+      ui.editing = null;
+      ui.formError = null;
+      ui.envError = null;
+      ui.selected = stackId;
+      ui.selectedEnv = saved.name;
+      ui.envContent = "";
+      toast(isNew ? "Env file created" : "Env file saved");
+      await loadAll();
+    } catch (err) {
+      if (err.code === "unauthorized") {
+        await handleError(err);
+        return;
+      }
+      if (submit) {
+        submit.disabled = false;
+        submit.textContent = isNew ? "Create env file" : "Save env file";
+      }
+      toast(err.message, "error");
+    }
+  } else if (form.classList.contains("stack-settings-form")) {
+    event.preventDefault();
+    const ui = modUi("stacks");
+    const f = new FormData(form);
+    const hostDirs = {};
+    for (const h of state.hosts) {
+      const dir = String(f.get(`hostDir:${h.id}`) || "").trim();
+      if (dir) hostDirs[h.id] = dir;
+    }
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
+    try {
+      await api("/api/stack-settings", {
+        method: "PUT",
+        body: { remoteDir: String(f.get("remoteDir") || "").trim(), hostDirs },
+      });
+      ui.editing = null;
+      toast("Remote location saved");
+      await loadAll();
+    } catch (err) {
+      if (submit) { submit.disabled = false; submit.textContent = "Save location"; }
+      toast(err.message, "error");
+    }
+  } else if (form.classList.contains("stack-run-form")) {
+    event.preventDefault();
+    const action = form.dataset.run || "deploy";
+    await runModuleAction("stacks", action, {
+      stackId: form.dataset.stackId,
+      hostId: form.dataset.hostId || "",
+    });
+    // A mutating run changes what discovery would report; refresh it instead of
+    // waiting for the next collector interval.
+    await runModuleAction("stacks", "discover");
+  } else if (form.classList.contains("stack-var-form")) {
+    event.preventDefault();
+    const ui = modUi("stacks");
+    const id = form.dataset.id;
+    const isNew = id === "new";
+    const f = new FormData(form);
+    const body = {
+      name: String(f.get("name") || "").trim(),
+      description: String(f.get("description") || "").trim(),
+    };
+    const value = String(f.get("value") || "");
+    if (value !== "" || isNew) body.value = value;
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
+    try {
+      await (isNew
+        ? api("/api/stack-vars", { method: "POST", body })
+        : api(`/api/stack-vars/${encodeURIComponent(id)}`, { method: "PUT", body }));
+      ui.varEditing = null;
+      ui.varError = null;
+      toast(isNew ? "Variable added" : "Variable saved");
+      await loadAll();
+    } catch (err) {
+      if (err.code === "unauthorized") {
+        await handleError(err);
+        return;
+      }
+      if (submit) {
+        submit.disabled = false;
+        submit.textContent = isNew ? "Add variable" : "Save variable";
+      }
+      toast(err.message, "error");
+    }
   } else if (form.classList.contains("module-action-form")) {
     event.preventDefault();
     const moduleId = form.dataset.module;
@@ -443,10 +792,10 @@ document.addEventListener("submit", async (event) => {
         modUi("wireguard").provision = null;
         renderPage();
       }
-	      const failedNames = failed.map((l) => l.hostName || l.hostId).join(", ");
-	      const warnedNames = warned.map((l) => l.hostName || l.hostId).join(", ");
-	      const desired = res.result && res.result.desiredStateError ? `; config not updated: ${res.result.desiredStateError}` : "";
-	      toast(`Provisioned ${res.result.interface}${failed.length ? `; failed: ${failedNames}` : ""}${warned.length ? `; warnings: ${warnedNames}` : ""}${desired}`, failed.length || desired ? "error" : warned.length ? "info" : "ok");
+        const failedNames = failed.map((l) => l.hostName || l.hostId).join(", ");
+        const warnedNames = warned.map((l) => l.hostName || l.hostId).join(", ");
+        const desired = res.result && res.result.desiredStateError ? `; config not updated: ${res.result.desiredStateError}` : "";
+        toast(`Provisioned ${res.result.interface}${failed.length ? `; failed: ${failedNames}` : ""}${warned.length ? `; warnings: ${warnedNames}` : ""}${desired}`, failed.length || desired ? "error" : warned.length ? "info" : "ok");
       await runModuleAction("wireguard", "discover");
     } catch (err) {
       if (err.code === "unauthorized") {
@@ -461,80 +810,81 @@ document.addEventListener("submit", async (event) => {
       p.error = err.message;
       renderPage();
     }
-	  } else if (form.id === "config-form") {
-	    event.preventDefault();
-	    if (!state.maintenance) {
-	      toast("Enter maintenance mode to edit the config", "error");
-	      return;
-	    }
-	    const files = state.configFiles.map((f) => ({ path: f.path, content: f.content }));
-	    for (const f of files) {
-	      try {
-	        JSON.parse(f.content);
-	      } catch (e) {
-	        toast(`Invalid JSON in ${f.path}: ${e.message}`, "error");
-	        return;
-	      }
-	    }
-	    try {
-	      const res = await api("/api/config/files", {
-	        method: "PUT",
-	        body: { revision: state.configRevision, files },
-	      });
-	      applyConfigFiles(res);
-	      toast("Config saved");
-	      await loadAll();
-	    } catch (err) {
-	      if (err.status === 409) {
-	        toast(err.message, "error");
-	        await loadAll();
-	      } else {
-	        await handleError(err);
-	      }
-	    }
-	  } else if (form.id === "wg-adopt-form") {
-	    event.preventDefault();
-	    const a = modUi("wireguard").adopt;
-	    if (!a || !a.hostId || !a.interface) return;
-	    const mode = event.submitter ? event.submitter.value : "preview";
-	    a.error = null;
-	    if (mode === "preview") {
-	      a.loading = true;
-	      renderPage();
-	      try {
-	        a.preview = await api("/api/modules/wireguard/actions/adopt-preview", {
-	          method: "POST",
-	          body: { hostId: a.hostId, interface: a.interface },
-	        });
-	      } catch (err) {
-	        a.error = err.message;
-	      }
-	      a.loading = false;
-	      renderPage();
-	      return;
-	    }
-	    if (mode !== "adopt" || !a.preview) return;
-	    if ((a.preview.inlineKeys || 0) > 0 && a.externalize !== false
-	      && !confirm("Move inline private keys to /etc/wireguard/<iface>.key on each host? The key stays on the host.")) {
-	      return;
-	    }
-	    a.loading = true;
-	    renderPage();
-	    try {
-	      const res = await api("/api/modules/wireguard/actions/adopt", {
-	        method: "POST",
-	        body: { hostId: a.hostId, interface: a.interface, externalizeKey: a.externalize !== false },
-	      });
-	      toast(`Config updated: ${res.create || 0} new, ${res.merge || 0} merged${res.externalized && res.externalized.length ? `; ${res.externalized.length} key(s) moved` : ""}`);
-	      modUi("wireguard").adopt = null;
-	      await loadAll();
-	      await runModuleAction("wireguard", "discover");
-	    } catch (err) {
-	      a.loading = false;
-	      a.error = err.message;
-	      renderPage();
-	    }
-	  } else if (form.id === "export-form") {
+    } else if (form.id === "config-form") {
+      event.preventDefault();
+      if (!state.maintenance) {
+        toast("Enter maintenance mode to edit the config", "error");
+        return;
+      }
+      const files = state.configFiles.map((f) => ({ path: f.path, content: f.content }));
+      for (const f of files) {
+        if (!f.path.endsWith(".json")) continue;
+        try {
+          JSON.parse(f.content);
+        } catch (e) {
+          toast(`Invalid JSON in ${f.path}: ${e.message}`, "error");
+          return;
+        }
+      }
+      try {
+        const res = await api("/api/config/files", {
+          method: "PUT",
+          body: { revision: state.configRevision, files },
+        });
+        applyConfigFiles(res);
+        toast("Config saved");
+        await loadAll();
+      } catch (err) {
+        if (err.status === 409) {
+          toast(err.message, "error");
+          await loadAll();
+        } else {
+          await handleError(err);
+        }
+      }
+    } else if (form.id === "wg-adopt-form") {
+      event.preventDefault();
+      const a = modUi("wireguard").adopt;
+      if (!a || !a.hostId || !a.interface) return;
+      const mode = event.submitter ? event.submitter.value : "preview";
+      a.error = null;
+      if (mode === "preview") {
+        a.loading = true;
+        renderPage();
+        try {
+          a.preview = await api("/api/modules/wireguard/actions/adopt-preview", {
+            method: "POST",
+            body: { hostId: a.hostId, interface: a.interface },
+          });
+        } catch (err) {
+          a.error = err.message;
+        }
+        a.loading = false;
+        renderPage();
+        return;
+      }
+      if (mode !== "adopt" || !a.preview) return;
+      if ((a.preview.inlineKeys || 0) > 0 && a.externalize !== false
+        && !confirm("Move inline private keys to /etc/wireguard/<iface>.key on each host? The key stays on the host.")) {
+        return;
+      }
+      a.loading = true;
+      renderPage();
+      try {
+        const res = await api("/api/modules/wireguard/actions/adopt", {
+          method: "POST",
+          body: { hostId: a.hostId, interface: a.interface, externalizeKey: a.externalize !== false },
+        });
+        toast(`Config updated: ${res.create || 0} new, ${res.merge || 0} merged${res.externalized && res.externalized.length ? `; ${res.externalized.length} key(s) moved` : ""}`);
+        modUi("wireguard").adopt = null;
+        await loadAll();
+        await runModuleAction("wireguard", "discover");
+      } catch (err) {
+        a.loading = false;
+        a.error = err.message;
+        renderPage();
+      }
+    } else if (form.id === "export-form") {
     event.preventDefault();
     const f = new FormData(form);
     const password = String(f.get("password") || "");

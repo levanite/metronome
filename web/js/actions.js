@@ -7,7 +7,7 @@ import { renderPage } from "./render.js";
 
 async function loadAll() {
   try {
-    const [health, caps, hosts, keys, modules, audit, cfg, cfgFiles, maint] = await Promise.all([
+    const [health, caps, hosts, keys, modules, audit, cfg, cfgFiles, maint, stacks] = await Promise.all([
       api("/api/health"),
       api("/api/capabilities"),
       api("/api/hosts"),
@@ -17,6 +17,7 @@ async function loadAll() {
       api("/api/config"),
       api("/api/config/files"),
       api("/api/maintenance"),
+      api("/api/stacks"),
     ]);
 	    state.health = health && typeof health === "object" ? health : { version: "" };
 	    state.caps = caps && typeof caps.tools === "object" && caps.tools ? caps.tools : {};
@@ -26,6 +27,7 @@ async function loadAll() {
 	    state.audit = asArray(audit.entries).filter((e) => e && typeof e === "object");
 	    state.configDoc = cfg && typeof cfg === "object" ? cfg : null;
 	    applyConfigFiles(cfgFiles);
+	    applyStacks(stacks);
 	    state.maintenance = Boolean(maint && maint.active);
     state.unauthorized = false;
   } catch (err) {
@@ -48,6 +50,15 @@ function applyConfigFiles(doc) {
   if (!state.configFiles.some((f) => f.path === state.configFile)) {
     state.configFile = state.configFiles.length ? state.configFiles[0].path : null;
   }
+}
+
+function applyStacks(doc) {
+  state.stacks = asArray(doc && doc.stacks).filter((s) => s && typeof s.id === "string");
+  state.stackVars = asArray(doc && doc.variables).filter((v) => v && typeof v.id === "string");
+  state.stackSettings = {
+    remoteDir: doc && typeof doc.remoteDir === "string" ? doc.remoteDir : "",
+    hostDirs: doc && doc.hostDirs && typeof doc.hostDirs === "object" ? doc.hostDirs : {},
+  };
 }
 
 async function loadConfig() {

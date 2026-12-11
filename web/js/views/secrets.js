@@ -1,6 +1,7 @@
 import { state } from "../state.js";
 import { esc, copyButton } from "../util.js";
 import { section, panel, panelEmpty, splitList } from "../layout.js";
+import { moduleSecretPanels } from "../registry.js";
 
 function credentialEditor(host) {
   const warning = host.authMethod === "password"
@@ -46,7 +47,7 @@ function viewSecrets() {
   return splitList(
     section("Hosts", `<div class="pick">${hostItems}</div>`),
     secPanel(selected),
-  );
+  ) + moduleSecretPanels();
 }
 
 function secPanel(host) {

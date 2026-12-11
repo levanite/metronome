@@ -114,6 +114,16 @@ func TestHealthStaticAndModules(t *testing.T) {
 		t.Fatalf("unexpected app.js content-type: %s", ct)
 	}
 
+	stacksRes, err := http.Get(ts.URL + "/js/modules/stacks.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stacksRes.Body.Close()
+	stacksBody, _ := io.ReadAll(stacksRes.Body)
+	if stacksRes.StatusCode != http.StatusOK || !strings.Contains(string(stacksBody), "viewStacks") {
+		t.Fatal("stacks module view not served")
+	}
+
 	modRes, err := http.Get(ts.URL + "/js/render.js")
 	if err != nil {
 		t.Fatal(err)
@@ -130,13 +140,20 @@ func TestHealthStaticAndModules(t *testing.T) {
 	_, mods := call(t, ts, "GET", "/api/modules", nil, "")
 	list, _ := mods["modules"].([]any)
 	var probe map[string]any
+	var stacks map[string]any
 	for _, m := range list {
 		if mm, ok := m.(map[string]any); ok && mm["id"] == "probe" {
 			probe = mm
 		}
+		if mm, ok := m.(map[string]any); ok && mm["id"] == "stacks" {
+			stacks = mm
+		}
 	}
 	if probe == nil || probe["available"] != true {
 		t.Fatalf("probe module missing or unavailable: %v", probe)
+	}
+	if stacks == nil {
+		t.Fatal("stacks module not registered")
 	}
 }
 

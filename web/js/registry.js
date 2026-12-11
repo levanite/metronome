@@ -1,9 +1,10 @@
-import { modUi } from "./state.js";
+import { isEnabled, modUi, state } from "./state.js";
 import { icon, mark } from "./util.js";
 import { viewModuleGeneric, probeTable } from "./views/module.js";
 import { viewWireGuard } from "./modules/wireguard.js";
 import { viewDisks } from "./modules/disks.js";
 import { viewKernel } from "./modules/kernel.js";
+import { viewStacks, viewStackSecrets } from "./modules/stacks.js";
 
 // Each module owns its rail glyph: a product mark where one exists, an inline
 // stroke glyph otherwise, so the sidebar never repeats a generic cube.
@@ -53,6 +54,22 @@ const MODULE_UI = {
       return result;
     },
   },
+  stacks: {
+    autoAction: "discover",
+    view: viewStacks,
+    secretsView: viewStackSecrets,
+    onStart: (actionId) => {
+      if (actionId === "deploy" || actionId === "down") modUi("stacks").runResult = null;
+    },
+    onResult(prev, result, actionId) {
+      if (actionId === "deploy" || actionId === "down") {
+        // Keep the discovery snapshot and record the run for the selected stack.
+        modUi("stacks").runResult = { ...(result && typeof result === "object" ? result : {}), action: actionId };
+        return prev;
+      }
+      return result;
+    },
+  },
   probe: { glyph: () => icon("activity"), view: (mod) => viewModuleGeneric(mod) + probeTable(), refresh: "hosts" },
 };
 
@@ -66,4 +83,13 @@ function moduleGlyph(id) {
   return ui && ui.glyph ? ui.glyph() : icon("module");
 }
 
-export { MODULE_UI, moduleView, moduleGlyph };
+// Modules can contribute a secrets panel to the Secrets page without the page
+// knowing anything about their data.
+function moduleSecretPanels() {
+  return state.modules
+    .filter((m) => isEnabled(m.id) && MODULE_UI[m.id] && MODULE_UI[m.id].secretsView)
+    .map((m) => MODULE_UI[m.id].secretsView(m))
+    .join("");
+}
+
+export { MODULE_UI, moduleView, moduleGlyph, moduleSecretPanels };
