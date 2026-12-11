@@ -991,7 +991,6 @@ input[type="file"] { padding: 6px 8px; }
   color: var(--ink-3);
 }
 .stack-block { display: flex; flex-direction: column; gap: 6px; }
-.stack-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 6px 14px; }
 .stack-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .stack-var-list { display: flex; flex-direction: column; gap: 2px; margin-bottom: 12px; }
 .stack-var-row {
@@ -1004,8 +1003,6 @@ input[type="file"] { padding: 6px 8px; }
 }
 .stack-var-row:first-child { border-top: none; }
 .stack-var-form { border-top: 1px solid var(--line); padding-top: 12px; }
-.stack-check { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--ink-2); }
-.stack-check input { width: auto; margin: 0; }
 .stack-env-count {
   min-width: 20px;
   padding: 1px 7px;
@@ -1018,9 +1015,18 @@ input[type="file"] { padding: 6px 8px; }
 }
 .stack-env-link { background: var(--card-2); border-color: var(--line); }
 .stack-env-link:hover { background: var(--card-hi); border-color: var(--line-2); }
-.stack-check.is-disabled { opacity: .55; cursor: not-allowed; }
-.stack-check.is-disabled input { cursor: not-allowed; }
-.stack-check .tag { margin-left: auto; }
+.target-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.target-picker-body { max-height: 170px; overflow: auto; padding-right: 4px; }
+.target-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.target-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; color: var(--ink-2); cursor: pointer; }
+.target-chip input { position: absolute; opacity: 0; width: 0; height: 0; pointer-events: none; }
+.target-chip:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.target-chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.target-chip small { opacity: .7; }
+.target-chip.is-disabled { opacity: .5; cursor: not-allowed; }
+.target-all { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--ink-2); }
+.target-all input { width: auto; margin: 0; }
+.modal-targets { display: flex; flex-direction: column; gap: 6px; }
 .stack-compose, .stack-env-content {
   min-height: 220px;
   resize: vertical;

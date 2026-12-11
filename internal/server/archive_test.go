@@ -134,7 +134,7 @@ func TestExportImportMovesSecretsAndConfig(t *testing.T) {
 			},
 		},
 		Variables: map[string]modules.StackVariable{
-			"db-pass": {Name: "DB_PASSWORD", Description: "Postgres password"},
+			"db-pass": {Name: "DB_PASSWORD", Description: "Postgres password", Targets: []modules.StackTarget{{Type: "host", ID: host.ID}}},
 		},
 	}
 	if err := modules.SaveStacksWithFiles(st1, func(cfg *modules.StacksConfig) error {

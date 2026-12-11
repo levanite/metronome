@@ -120,8 +120,18 @@ func TestStackAndEnvLifecycle(t *testing.T) {
 func TestStackVariablesAreVaultBacked(t *testing.T) {
 	ts, st := newTestServer(t, "")
 
+	status, host := call(t, ts, "POST", "/api/hosts", map[string]any{
+		"name": "edge-1", "address": "127.0.0.1", "port": 1, "username": "root",
+	}, "")
+	if status != http.StatusCreated {
+		t.Fatalf("create host: %d %v", status, host)
+	}
+	hostID, _ := host["id"].(string)
+	targets := []map[string]any{{"type": "host", "id": hostID}}
+
 	status, variable := call(t, ts, "POST", "/api/stack-vars", map[string]any{
 		"name": "DB_PASSWORD", "description": "Postgres password", "value": "s3cret-value",
+		"targets": targets,
 	}, "")
 	if status != http.StatusCreated || variable["hasValue"] != true {
 		t.Fatalf("create variable: %d %v", status, variable)
@@ -144,19 +154,24 @@ func TestStackVariablesAreVaultBacked(t *testing.T) {
 	if len(vars) != 1 {
 		t.Fatalf("variables = %v", list["variables"])
 	}
-	if v, _ := vars[0].(map[string]any); v["hasValue"] != true {
+	v, _ := vars[0].(map[string]any)
+	if v["hasValue"] != true {
 		t.Fatalf("variable state = %v", vars[0])
+	}
+	ids, _ := v["hostIds"].([]any)
+	if len(ids) != 1 || ids[0] != hostID {
+		t.Fatalf("variable host ids = %v", vars[0])
 	}
 
 	status, updated := call(t, ts, "PUT", "/api/stack-vars/"+varID, map[string]any{
-		"name": "DB_PASSWORD", "description": "changed",
+		"name": "DB_PASSWORD", "description": "changed", "targets": targets,
 	}, "")
 	if status != http.StatusOK || updated["hasValue"] != true {
 		t.Fatalf("metadata-only update: %d %v", status, updated)
 	}
 
 	status, cleared := call(t, ts, "PUT", "/api/stack-vars/"+varID, map[string]any{
-		"name": "DB_PASSWORD", "description": "changed", "value": "",
+		"name": "DB_PASSWORD", "description": "changed", "value": "", "targets": targets,
 	}, "")
 	if status != http.StatusOK || cleared["hasValue"] != false {
 		t.Fatalf("clear value: %d %v", status, cleared)

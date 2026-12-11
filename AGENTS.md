@@ -188,8 +188,6 @@ per-module install scripts or duplicate checks.
   remote files" scope.
 - Install `docker`/`compose` through the shared package abstraction.
 - Per-host env value overrides, or pulling individual values from the vault.
-- Scope Compose variables per stack or group; they are currently global to the
-  module.
 - Stream Compose/env files to the target over stdin instead of embedding base64
   content in the remote command line, where local users can briefly see file
   content and resolved Compose variable values in `ps`.

@@ -184,7 +184,16 @@ func TestRemapStacksHostIDs(t *testing.T) {
 				}]
 			}
 		},
-		"hostDirs": {"old": "/data/old", "gone": "/data/gone"}
+		"hostDirs": {"old": "/data/old", "gone": "/data/gone"},
+		"variables": {
+			"db-pass": {
+				"name": "DB_PASSWORD",
+				"targets": [
+					{"type": "host", "id": "old"},
+					{"type": "host", "id": "gone"}
+				]
+			}
+		}
 	}`)
 	out, err := remapStacksHostIDs(raw, map[string]string{"old": "new"})
 	if err != nil {
@@ -204,6 +213,10 @@ func TestRemapStacksHostIDs(t *testing.T) {
 	}
 	if cfg.HostDirs["new"] != "/data/old" || len(cfg.HostDirs) != 1 {
 		t.Fatalf("host dirs = %#v", cfg.HostDirs)
+	}
+	varTargets := cfg.Variables["db-pass"].Targets
+	if len(varTargets) != 1 || varTargets[0].ID != "new" {
+		t.Fatalf("variable targets = %#v", varTargets)
 	}
 }
 
@@ -328,27 +341,81 @@ func TestResolveStackPlaceholders(t *testing.T) {
 }
 
 func TestValidateStacksVariables(t *testing.T) {
-	hosts := []store.Host{}
+	hosts := []store.Host{
+		{ID: "h1", Name: "edge-1", GroupName: "edge"},
+		{ID: "h2", Name: "edge-2", GroupName: "edge"},
+	}
 	valid := StacksConfig{
-		Stacks: map[string]Stack{},
+		Stacks: map[string]Stack{
+			"app":   {Name: "App", Targets: []StackTarget{{Type: "host", ID: "h1"}}},
+			"other": {Name: "Other", Targets: []StackTarget{{Type: "host", ID: "h2"}}},
+		},
 		Variables: map[string]StackVariable{
-			"db-pass": {Name: "DB_PASSWORD", Description: "Postgres password"},
+			"db-pass": {Name: "DB_PASSWORD", Description: "Postgres password", Targets: []StackTarget{{Type: "host", ID: "h1"}}, Stacks: []string{"app"}},
 		},
 	}
 	if err := ValidateStacks(hosts, valid); err != nil {
 		t.Fatalf("valid variables rejected: %v", err)
 	}
 	badName := valid
-	badName.Variables = map[string]StackVariable{"db-pass": {Name: "not valid"}}
+	badName.Variables = map[string]StackVariable{"db-pass": {Name: "not valid", Targets: []StackTarget{{Type: "host", ID: "h1"}}}}
 	if err := ValidateStacks(hosts, badName); err == nil {
 		t.Fatal("invalid variable name accepted")
 	}
 	duplicate := valid
 	duplicate.Variables = map[string]StackVariable{
-		"a": {Name: "DB_PASSWORD"},
-		"b": {Name: "DB_PASSWORD"},
+		"a": {Name: "DB_PASSWORD", Targets: []StackTarget{{Type: "host", ID: "h1"}}},
+		"b": {Name: "DB_PASSWORD", Targets: []StackTarget{{Type: "host", ID: "h1"}}},
 	}
 	if err := ValidateStacks(hosts, duplicate); err == nil {
 		t.Fatal("duplicate variable name accepted")
+	}
+	global := valid
+	global.Variables = map[string]StackVariable{"db-pass": {Name: "DB_PASSWORD"}}
+	if err := ValidateStacks(hosts, global); err != nil {
+		t.Fatalf("variable with no targets should apply to all hosts: %v", err)
+	}
+	badTarget := valid
+	badTarget.Variables = map[string]StackVariable{"db-pass": {Name: "DB_PASSWORD", Targets: []StackTarget{{Type: "host", ID: "nope"}}}}
+	if err := ValidateStacks(hosts, badTarget); err == nil {
+		t.Fatal("variable with unknown host accepted")
+	}
+	emptyGroup := valid
+	emptyGroup.Variables = map[string]StackVariable{"db-pass": {Name: "DB_PASSWORD", Targets: []StackTarget{{Type: "group", Name: "media"}}}}
+	if err := ValidateStacks(hosts, emptyGroup); err == nil {
+		t.Fatal("variable targeting no hosts accepted")
+	}
+	badStack := valid
+	badStack.Variables = map[string]StackVariable{"db-pass": {Name: "DB_PASSWORD", Targets: []StackTarget{{Type: "host", ID: "h1"}}, Stacks: []string{"nope"}}}
+	if err := ValidateStacks(hosts, badStack); err == nil {
+		t.Fatal("variable with unknown stack accepted")
+	}
+	notApplicable := valid
+	notApplicable.Variables = map[string]StackVariable{"db-pass": {Name: "DB_PASSWORD", Targets: []StackTarget{{Type: "host", ID: "h1"}}, Stacks: []string{"other"}}}
+	if err := ValidateStacks(hosts, notApplicable); err == nil {
+		t.Fatal("variable with a stack outside the host scope accepted")
+	}
+}
+
+func TestStackVariablesForHost(t *testing.T) {
+	vars := []ScopedStackVariable{
+		{Name: "A", Value: "1", Hosts: map[string]bool{"h1": true}, Stacks: map[string]bool{"app": true}},
+		{Name: "B", Value: "2", Hosts: map[string]bool{"h1": true}},
+		{Name: "C", Value: "3", Hosts: map[string]bool{"h2": true}},
+	}
+	got := StackVariablesForHost(vars, "h1", "app")
+	if len(got) != 2 || got["A"] != "1" || got["B"] != "2" {
+		t.Fatalf("h1/app vars = %#v", got)
+	}
+	got = StackVariablesForHost(vars, "h1", "other")
+	if len(got) != 1 || got["B"] != "2" {
+		t.Fatalf("h1/other vars = %#v", got)
+	}
+	got = StackVariablesForHost(vars, "h2", "app")
+	if len(got) != 1 || got["C"] != "3" {
+		t.Fatalf("h2/app vars = %#v", got)
+	}
+	if got := StackVariablesForHost(vars, "h3", "app"); len(got) != 0 {
+		t.Fatalf("h3 vars = %#v", got)
 	}
 }

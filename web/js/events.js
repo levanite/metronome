@@ -7,6 +7,7 @@ import { renderPage } from "./render.js";
 import { setBase, setMode } from "./theme.js";
 import { confirmModal } from "./modal.js";
 import { kernelEntryValues } from "./modules/kernel.js";
+import { openVarTargetsModal } from "./modules/stacks.js";
 
 const splitLines = (value) => String(value || "").split("\n").map((s) => s.trim()).filter(Boolean);
 
@@ -460,18 +461,27 @@ document.addEventListener("click", async (event) => {
     } catch (err) {
       await handleError(err);
     }
+  } else if (action === "stack-var-targets") {
+    openVarTargetsModal(modUi("stacks"));
   } else if (action === "stack-var-new") {
     const ui = modUi("stacks");
+    ui.varTargets = [];
+    ui.varStacks = [];
     ui.varEditing = "new";
     ui.varError = null;
     renderPage();
   } else if (action === "stack-var-edit") {
     const ui = modUi("stacks");
+    const variable = state.stackVars.find((v) => v.id === id);
+    ui.varTargets = variable && Array.isArray(variable.targets) ? variable.targets.map((t) => ({ ...t })) : [];
+    ui.varStacks = variable && Array.isArray(variable.stacks) ? [...variable.stacks] : [];
     ui.varEditing = id;
     ui.varError = null;
     renderPage();
   } else if (action === "stack-var-cancel") {
     const ui = modUi("stacks");
+    ui.varTargets = [];
+    ui.varStacks = [];
     ui.varEditing = null;
     ui.varError = null;
     renderPage();
@@ -489,7 +499,11 @@ document.addEventListener("click", async (event) => {
     if (!ok) return;
     try {
       await api(`/api/stack-vars/${encodeURIComponent(id)}`, { method: "DELETE" });
-      if (ui.varEditing === id) ui.varEditing = null;
+      if (ui.varEditing === id) {
+        ui.varEditing = null;
+        ui.varTargets = [];
+        ui.varStacks = [];
+      }
       toast("Variable deleted");
       await loadAll();
     } catch (err) {
@@ -503,7 +517,7 @@ document.addEventListener("click", async (event) => {
     try {
       await api(`/api/stack-vars/${encodeURIComponent(id)}`, {
         method: "PUT",
-        body: { name: variable.name, description: variable.description || "", value: "" },
+        body: { name: variable.name, description: variable.description || "", value: "", targets: variable.targets || [], stacks: variable.stacks || [] },
       });
       toast("Value cleared");
       await loadAll();
@@ -716,6 +730,8 @@ document.addEventListener("submit", async (event) => {
     const body = {
       name: String(f.get("name") || "").trim(),
       description: String(f.get("description") || "").trim(),
+      targets: Array.isArray(ui.varTargets) ? ui.varTargets : [],
+      stacks: Array.isArray(ui.varStacks) ? ui.varStacks : [],
     };
     const value = String(f.get("value") || "");
     if (value !== "" || isNew) body.value = value;
@@ -727,6 +743,8 @@ document.addEventListener("submit", async (event) => {
         : api(`/api/stack-vars/${encodeURIComponent(id)}`, { method: "PUT", body }));
       ui.varEditing = null;
       ui.varError = null;
+      ui.varTargets = [];
+      ui.varStacks = [];
       toast(isNew ? "Variable added" : "Variable saved");
       await loadAll();
     } catch (err) {
@@ -1005,6 +1023,18 @@ document.addEventListener("submit", async (event) => {
 });
 
 document.addEventListener("change", (event) => {
+  const targetBox = event.target.closest(".target-chips input[name='targets']");
+  if (targetBox) {
+    const chip = targetBox.closest(".target-chip");
+    if (chip) chip.classList.toggle("on", targetBox.checked);
+    const picker = targetBox.closest("[data-empty-label]");
+    if (picker) {
+      const count = picker.querySelectorAll("input[name='targets']:checked").length;
+      const out = picker.querySelector("[data-target-count]");
+      if (out) out.textContent = count ? `${count} selected` : (picker.dataset.emptyLabel || "None selected");
+    }
+    return;
+  }
   if (event.target.id === "wg-topo") {
     modUi("wireguard").topology = event.target.value;
     localStorage.setItem("homelab.wgTopology", modUi("wireguard").topology);

@@ -23,7 +23,7 @@ const state = {
     wireguard: { selected: null, topology: localStorage.getItem("homelab.wgTopology") || "auto" },
     disks: { selected: null },
     kernel: { selected: null, selectedGroup: null },
-    stacks: { selected: null, selectedEnv: null, envMenu: false, editing: null, formError: null, envContent: "", envError: null, envLoading: false, runResult: null, varEditing: null, varError: null },
+    stacks: { selected: null, selectedEnv: null, envMenu: false, editing: null, formError: null, envContent: "", envError: null, envLoading: false, runResult: null, varEditing: null, varError: null, varTargets: [], varStacks: [] },
   }),
   disabled: loadDisabled(),
 };

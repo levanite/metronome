@@ -68,8 +68,10 @@ type StackEnv struct {
 // StackVariable is a named value stored encrypted in the vault. Its value is
 // never returned by the API; the UI copies a ${NAME} placeholder instead.
 type StackVariable struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	Name        string        `json:"name"`
+	Description string        `json:"description,omitempty"`
+	Targets     []StackTarget `json:"targets,omitempty"`
+	Stacks      []string      `json:"stacks,omitempty"`
 }
 
 // StacksConfig is the module config shape stored in modules/stacks.json.
@@ -451,14 +453,24 @@ func DeleteStackVariableValue(st *store.Store, id string) error {
 	return st.DeleteSecret(stackVarSecretKey(id))
 }
 
-// StackVariableValues decrypts every variable that has a value, keyed by the
-// placeholder name rather than the config id.
-func StackVariableValues(st *store.Store, v *vault.Vault) (map[string]string, error) {
+// ScopedStackVariable is a decrypted Compose variable plus the hosts its value
+// applies to.
+type ScopedStackVariable struct {
+	Name   string
+	Value  string
+	Hosts  map[string]bool
+	Stacks map[string]bool
+}
+
+// StackVariableScopes decrypts every variable that has a value and resolves its
+// targets to host ids.
+func StackVariableScopes(st *store.Store, v *vault.Vault) ([]ScopedStackVariable, error) {
 	cfg, err := LoadStacks(st)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
+	hosts := st.ListHosts()
+	out := make([]ScopedStackVariable, 0, len(cfg.Variables))
 	for id, variable := range cfg.Variables {
 		enc, ok := st.GetSecret(stackVarSecretKey(id))
 		if !ok {
@@ -468,9 +480,53 @@ func StackVariableValues(st *store.Store, v *vault.Vault) (map[string]string, er
 		if err != nil {
 			return nil, fmt.Errorf("variable %q: %w", variable.Name, err)
 		}
-		out[variable.Name] = plain
+		hostSet := resolveTargetSet(hosts, variable.Targets)
+		if len(variable.Targets) == 0 {
+			hostSet = allHostSet(hosts)
+		}
+		out = append(out, ScopedStackVariable{
+			Name:   variable.Name,
+			Value:  plain,
+			Hosts:  hostSet,
+			Stacks: stringSet(variable.Stacks),
+		})
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// StackVariablesForHost returns the values whose scope covers hostID and
+// stackID. An empty stack set means every stack.
+func StackVariablesForHost(vars []ScopedStackVariable, hostID, stackID string) map[string]string {
+	out := make(map[string]string, len(vars))
+	for _, v := range vars {
+		if !v.Hosts[hostID] {
+			continue
+		}
+		if len(v.Stacks) > 0 && !v.Stacks[stackID] {
+			continue
+		}
+		out[v.Name] = v.Value
+	}
+	return out
+}
+
+func allHostSet(hosts []store.Host) map[string]bool {
+	out := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
+		out[h.ID] = true
+	}
+	return out
+}
+
+func stringSet(values []string) map[string]bool {
+	out := make(map[string]bool, len(values))
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			out[v] = true
+		}
+	}
+	return out
 }
 
 // PruneStackVariableSecrets deletes values whose metadata is no longer in the
@@ -570,6 +626,36 @@ func ValidateStacks(hosts []store.Host, cfg StacksConfig) error {
 		variable.Description = strings.TrimSpace(variable.Description)
 		if len(variable.Description) > 256 || strings.ContainsAny(variable.Description, "\r\n") {
 			return apperr.New(400, "stacks: variable %q description is too long", variable.Name)
+		}
+		if len(variable.Targets) > 0 {
+			if err := validateStackTargets(hostIDs, variable.Targets, fmt.Sprintf("variable %q", variable.Name)); err != nil {
+				return err
+			}
+			if len(resolveTargetSet(hosts, variable.Targets)) == 0 {
+				return apperr.New(400, "stacks: variable %q targets no hosts", variable.Name)
+			}
+		}
+		if len(variable.Stacks) > 0 {
+			varHosts := resolveTargetSet(hosts, variable.Targets)
+			for _, stackID := range variable.Stacks {
+				stack, ok := cfg.Stacks[stackID]
+				if !ok {
+					return apperr.New(400, "stacks: variable %q references unknown stack %q", variable.Name, stackID)
+				}
+				if len(variable.Targets) > 0 {
+					stackHosts := resolveTargetSet(hosts, stack.Targets)
+					overlap := false
+					for hostID := range varHosts {
+						if stackHosts[hostID] {
+							overlap = true
+							break
+						}
+					}
+					if !overlap {
+						return apperr.New(400, "stacks: variable %q: stack %q does not deploy to the selected hosts", variable.Name, stackID)
+					}
+				}
+			}
 		}
 	}
 	return nil
@@ -696,8 +782,27 @@ func normalizeStacksConfig(cfg *StacksConfig) {
 	for id, variable := range cfg.Variables {
 		variable.Name = strings.TrimSpace(variable.Name)
 		variable.Description = strings.TrimSpace(variable.Description)
+		variable.Targets = normalizeStackTargets(variable.Targets)
+		variable.Stacks = normalizeStackIDs(variable.Stacks)
 		cfg.Variables[id] = variable
 	}
+}
+
+func normalizeStackIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func normalizeStackTargets(targets []StackTarget) []StackTarget {
@@ -745,6 +850,10 @@ func remapStacksHostIDs(raw json.RawMessage, ids map[string]string) (json.RawMes
 			}
 		}
 		cfg.HostDirs = dirs
+	}
+	for id, variable := range cfg.Variables {
+		variable.Targets = remapStackTargets(variable.Targets, ids)
+		cfg.Variables[id] = variable
 	}
 	return json.Marshal(cfg)
 }
@@ -990,22 +1099,22 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 	if !ok {
 		return nil, apperr.New(404, "stack not found")
 	}
-	if strings.TrimSpace(StackCompose(ctx.Store, stackID)) == "" {
+	rawCompose := StackCompose(ctx.Store, stackID)
+	if strings.TrimSpace(rawCompose) == "" {
 		return nil, apperr.New(400, "stack has no compose file")
 	}
 	hosts, err := stackRunHosts(ctx, cfg, stack, hostID)
 	if err != nil {
 		return nil, err
 	}
-	variables, err := StackVariableValues(ctx.Store, ctx.Vault)
+	scopedVars, err := StackVariableScopes(ctx.Store, ctx.Vault)
 	if err != nil {
 		return nil, apperr.New(500, "cannot decrypt Compose variables")
 	}
-	compose := resolveComposePlaceholders(StackCompose(ctx.Store, stackID), variables)
 
 	type envFile struct {
 		name    string
-		content string
+		content string          // raw; variables are resolved per host
 		allowed map[string]bool // nil means every stack host
 	}
 	envs := make([]envFile, 0, len(stack.EnvFiles))
@@ -1016,7 +1125,7 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 		}
 		envs = append(envs, envFile{
 			name:    env.Name,
-			content: resolveStackEnvContent(StackEnvContent(ctx.Store, stackID, env.Name), variables),
+			content: StackEnvContent(ctx.Store, stackID, env.Name),
 			allowed: allowed,
 		})
 	}
@@ -1036,10 +1145,12 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 			res.Error = "deployment budget exhausted before this host started"
 			return res
 		}
+		vars := StackVariablesForHost(scopedVars, h.ID, stackID)
+		compose := resolveComposePlaceholders(rawCompose, vars)
 		contents := make([]string, 0, len(envs))
 		for _, env := range envs {
 			if env.allowed == nil || env.allowed[h.ID] {
-				contents = append(contents, env.content)
+				contents = append(contents, resolveStackEnvContent(env.content, vars))
 			}
 		}
 		merged, warnings := mergeEnvFiles(contents)

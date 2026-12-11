@@ -68,7 +68,9 @@ name.
   "variables": {
     "db-password": {
       "name": "DB_PASSWORD",
-      "description": "Postgres password"
+      "description": "Postgres password",
+      "targets": [{ "type": "group", "name": "media" }],
+      "stacks": ["app"]
     }
   }
 }
@@ -138,9 +140,12 @@ that should be pre-pulled on the host.
 ## Compose variables
 
 Values are set under **Secrets → Compose variables** when the Stacks module is
-enabled. The table lists each variable and whether it has a value. The value
-field is write-only: it is never returned, and a blank field on edit keeps the
-current value. **Clear value** removes it.
+enabled. Each variable is scoped to hosts and stacks: pick the hosts or groups
+first, then the stacks that run on them. Hosts default to all; stacks default to
+all applicable. A value is substituted only when both scopes match. The table
+lists each variable, its scope, and whether it has a value. The value field is
+write-only: it is never returned, and a blank field on edit keeps the current
+value. **Clear value** removes it.
 
 Copy the placeholder button to get `${NAME}`. Put it in an env file or Compose
 file:
@@ -149,17 +154,20 @@ file:
 DB_PASSWORD=${DB_PASSWORD}
 ```
 
-At deploy time the controller looks up variables that have a value and replaces
-matching `${NAME}` tokens. Unknown placeholders are left alone for Compose to
-resolve or report. A whole-value env line like `DB_PASSWORD=${DB_PASSWORD}` is
-written as a quoted dotenv value when needed. Embedded placeholders are
-substituted literally, so quote them in YAML when the value could contain YAML
-syntax. Values are limited to one line and 8 KB.
+At deploy time the controller looks up variables that have a value and are
+assigned to the host, then replaces matching `${NAME}` tokens. Unknown
+placeholders are left alone for Compose to resolve or report. A whole-value env
+line like `DB_PASSWORD=${DB_PASSWORD}` is written as a quoted dotenv value when
+needed. Embedded placeholders are substituted literally, so quote them in YAML
+when the value could contain YAML syntax. Values are limited to one line and
+8 KB.
 
-Variables are shared by every stack; assignments scope stacks and env files, not
-variables. Removing a variable deletes its encrypted value and leaves any
-placeholders unresolved. Renaming a variable changes its placeholder, so update
-any stack or env file that uses it.
+Every stack can reference a variable, but a value is substituted only when the
+deploying host is in the variable's host scope and the stack is in its stack
+scope. Empty scopes mean all hosts and all applicable stacks. Host assignments
+use the same host and group targets as stacks. Removing a variable deletes its
+encrypted value and leaves any placeholders unresolved. Renaming a variable
+changes its placeholder, so update any stack or env file that uses it.
 
 ## Environment files
 

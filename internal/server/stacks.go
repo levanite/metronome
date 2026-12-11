@@ -29,9 +29,11 @@ type stackEnvInput struct {
 }
 
 type stackVarInput struct {
-	Name        string  `json:"name"`
-	Description string  `json:"description"`
-	Value       *string `json:"value"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Value       *string            `json:"value"`
+	Targets     []stackTargetInput `json:"targets"`
+	Stacks      []string           `json:"stacks"`
 }
 
 type stackSettingsInput struct {
@@ -57,10 +59,13 @@ type stackEnvView struct {
 }
 
 type stackVarView struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	HasValue    bool   `json:"hasValue"`
+	ID          string                `json:"id"`
+	Name        string                `json:"name"`
+	Description string                `json:"description,omitempty"`
+	Targets     []modules.StackTarget `json:"targets"`
+	HostIDs     []string              `json:"hostIds"`
+	Stacks      []string              `json:"stacks"`
+	HasValue    bool                  `json:"hasValue"`
 }
 
 type stackEnvDetail struct {
@@ -193,10 +198,31 @@ func findStackEnv(stack modules.Stack, name string) (modules.StackEnv, bool) {
 
 func (s *Server) stackVarView(cfg modules.StacksConfig, id string) stackVarView {
 	variable := cfg.Variables[id]
+	hostIDs := cfg.ResolveHostIDs(s.opts.Store, variable.Targets)
+	if len(variable.Targets) == 0 {
+		hostIDs = []string{}
+		for _, h := range s.opts.Store.ListHosts() {
+			hostIDs = append(hostIDs, h.ID)
+		}
+	}
+	if hostIDs == nil {
+		hostIDs = []string{}
+	}
+	targets := variable.Targets
+	if targets == nil {
+		targets = []modules.StackTarget{}
+	}
+	stacks := variable.Stacks
+	if stacks == nil {
+		stacks = []string{}
+	}
 	return stackVarView{
 		ID:          id,
 		Name:        variable.Name,
 		Description: variable.Description,
+		Targets:     targets,
+		HostIDs:     hostIDs,
+		Stacks:      stacks,
 		HasValue:    modules.HasStackVariableValue(s.opts.Store, id),
 	}
 }
@@ -566,7 +592,7 @@ func (s *Server) createStackVar(r *http.Request) (int, any, error) {
 	if _, ok := cfg.Variables[id]; ok {
 		return 0, nil, apperr.New(409, "a variable with a similar name already exists")
 	}
-	cfg.Variables[id] = modules.StackVariable{Name: name, Description: strings.TrimSpace(in.Description)}
+	cfg.Variables[id] = modules.StackVariable{Name: name, Description: strings.TrimSpace(in.Description), Targets: toStackTargets(in.Targets), Stacks: in.Stacks}
 	if err := modules.SaveStacks(s.opts.Store, cfg); err != nil {
 		return 0, nil, err
 	}
@@ -602,7 +628,7 @@ func (s *Server) updateStackVar(r *http.Request) (int, any, error) {
 	if _, ok := cfg.Variables[id]; !ok {
 		return 0, nil, apperr.New(404, "variable not found")
 	}
-	cfg.Variables[id] = modules.StackVariable{Name: strings.TrimSpace(in.Name), Description: strings.TrimSpace(in.Description)}
+	cfg.Variables[id] = modules.StackVariable{Name: strings.TrimSpace(in.Name), Description: strings.TrimSpace(in.Description), Targets: toStackTargets(in.Targets), Stacks: in.Stacks}
 	if err := modules.SaveStacks(s.opts.Store, cfg); err != nil {
 		return 0, nil, err
 	}
