@@ -17,10 +17,9 @@ type stackTargetInput struct {
 }
 
 type stackInput struct {
-	Name        string             `json:"name"`
-	Compose     string             `json:"compose"`
-	ProjectName string             `json:"projectName"`
-	Targets     []stackTargetInput `json:"targets"`
+	Name    string             `json:"name"`
+	Compose string             `json:"compose"`
+	Targets []stackTargetInput `json:"targets"`
 }
 
 type stackEnvInput struct {
@@ -41,13 +40,12 @@ type stackSettingsInput struct {
 }
 
 type stackView struct {
-	ID          string                `json:"id"`
-	Name        string                `json:"name"`
-	Compose     string                `json:"compose"`
-	ProjectName string                `json:"projectName"`
-	EnvFiles    []stackEnvView        `json:"envFiles"`
-	Targets     []modules.StackTarget `json:"targets"`
-	HostIDs     []string              `json:"hostIds"`
+	ID       string                `json:"id"`
+	Name     string                `json:"name"`
+	Compose  string                `json:"compose"`
+	EnvFiles []stackEnvView        `json:"envFiles"`
+	Targets  []modules.StackTarget `json:"targets"`
+	HostIDs  []string              `json:"hostIds"`
 }
 
 type stackEnvView struct {
@@ -149,13 +147,12 @@ func (s *Server) stackView(cfg modules.StacksConfig, id string) stackView {
 		targets = []modules.StackTarget{}
 	}
 	return stackView{
-		ID:          id,
-		Name:        stack.Name,
-		Compose:     modules.StackCompose(s.opts.Store, id),
-		ProjectName: modules.ProjectName(stack),
-		EnvFiles:    s.stackEnvViews(cfg, id, stack.EnvFiles),
-		Targets:     targets,
-		HostIDs:     hostIDs,
+		ID:       id,
+		Name:     stack.Name,
+		Compose:  modules.StackCompose(s.opts.Store, id),
+		EnvFiles: s.stackEnvViews(cfg, id, stack.EnvFiles),
+		Targets:  targets,
+		HostIDs:  hostIDs,
 	}
 }
 
@@ -228,9 +225,8 @@ func (s *Server) createStack(r *http.Request) (int, any, error) {
 			return apperr.New(409, "a stack with a similar name already exists")
 		}
 		cfg.Stacks[id] = modules.Stack{
-			Name:        name,
-			ProjectName: strings.TrimSpace(in.ProjectName),
-			Targets:     toStackTargets(in.Targets),
+			Name:    name,
+			Targets: toStackTargets(in.Targets),
 		}
 		return nil
 	}, upsert, nil)
@@ -272,7 +268,6 @@ func (s *Server) updateStack(r *http.Request) (int, any, error) {
 			return apperr.New(404, "stack not found")
 		}
 		current.Name = strings.TrimSpace(in.Name)
-		current.ProjectName = strings.TrimSpace(in.ProjectName)
 		current.Targets = toStackTargets(in.Targets)
 		cfg.Stacks[id] = current
 		return nil

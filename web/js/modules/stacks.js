@@ -38,7 +38,7 @@ function stackRow(s, ui) {
   return `<button class="pick-item ${selected ? "active" : ""}" data-stack="${esc(s.id)}">
     <div class="disk-host-row-top">
       <span class="strong">${esc(s.name)}</span>
-      <span class="muted small mono">${esc(s.projectName || s.id)}</span>
+      <span class="muted small mono">${esc(s.id)}</span>
     </div>
     <div class="disk-host-row-sub small muted">${esc(targetSummary(s.targets))}</div>
     <div class="disk-host-row-meta small muted">${hostCount} host${hostCount === 1 ? "" : "s"} &middot; ${envCount} env</div>
@@ -58,7 +58,7 @@ function stackForm(ui) {
   const editing = String(ui.editing || "").slice("stack:".length);
   const isNew = editing === "new";
   const s = isNew
-    ? { name: "", compose: "", projectName: "", targets: [] }
+    ? { name: "", compose: "", targets: [] }
     : stackById(editing);
   if (!s) return panelEmpty("Stack not found.");
   const title = isNew ? "New stack" : s.name;
@@ -81,8 +81,7 @@ function stackForm(ui) {
     ${ui.formError ? `<div class="warnbox">${esc(ui.formError)}</div>` : ""}
     <form class="stack-form" data-stack-id="${isNew ? "" : esc(s.id)}">
       <div class="formgrid">
-        <label>Name<input name="name" required value="${esc(s.name)}" placeholder="immich"></label>
-        <label>Project name<input name="projectName" value="${esc(s.projectName || "")}" placeholder="${esc(isNew ? "derived from name" : s.id)}"></label>
+        <label>Name<input name="name" required value="${esc(s.name)}" placeholder="app"></label>
       </div>
       <label>Compose file<textarea class="stack-compose" name="compose" spellcheck="false" placeholder="services:&#10;  web:&#10;    image: nginx">${esc(s.compose)}</textarea></label>
       <div class="stack-block">
@@ -157,8 +156,8 @@ function envForm(ui) {
     ${ui.formError ? `<div class="warnbox">${esc(ui.formError)}</div>` : ""}
     <form class="stack-env-form" data-stack-id="${esc(stack.id)}" data-env-name="${isNew ? "" : esc(e.name)}">
       <div class="formgrid">
-        <label>Name<input name="label" required value="${esc(label)}" placeholder="immich"></label>
-        <p class="hint">The program names the file <span class="mono">&lt;name&gt;-&lt;target&gt;.env</span>, for example <span class="mono">immich-media.env</span> for the <span class="mono">media</span> group.</p>
+        <label>Name<input name="label" required value="${esc(label)}" placeholder="app"></label>
+        <p class="hint">The program names the file <span class="mono">&lt;name&gt;-&lt;target&gt;.env</span>, for example <span class="mono">app-media.env</span> for the <span class="mono">media</span> group.</p>
       </div>
       <div class="stack-block">
         <div class="strong small">Assignments</div>
@@ -217,7 +216,7 @@ function stackPanel(ui, ms) {
   const head = `<div class="panel-head">
       <div class="grow">
         <div class="panel-title">${esc(s.name)}</div>
-        <div class="muted small mono">project ${esc(s.projectName || s.id)} &middot; default ${esc(remoteDirFor(""))}/${esc(s.id)}</div>
+        <div class="muted small mono">project ${esc(s.id)} &middot; default ${esc(remoteDirFor(""))}/${esc(s.id)}</div>
       </div>
       <div class="action-row">
         <button class="btn xs" type="button" data-action="stack-edit">Edit</button>
@@ -328,7 +327,7 @@ function hostStatus(host, stack) {
   if (!host) return { label: "not scanned", tone: "unknown" };
   if (host.error) return { label: "error", tone: "down" };
   if (!host.compose) return { label: "compose missing", tone: "down" };
-  const project = asArray(host.projects).find((p) => p && p.name === stack.projectName);
+  const project = asArray(host.projects).find((p) => p && p.name === stack.id);
   if (project) {
     const running = /running/i.test(project.status || "");
     return { label: running ? "running" : "stopped", tone: running ? "up" : "unknown" };

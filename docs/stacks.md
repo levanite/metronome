@@ -38,29 +38,28 @@ A group match uses the host's `groupName`; there is no separate group record, so
 adding a host to a group automatically includes it.
 
 Env files are named by the program as `<label>-<target>.env`. Enter a base label
-and pick hosts/groups, and the target part is appended. Label `immich` with group
-`media` becomes `immich-media.env`; a host target uses that host's display name.
+and pick hosts/groups, and the target part is appended. Label `app` with group
+`media` becomes `app-media.env`; a host target uses that host's display name.
 Targets are sorted and de-duplicated, so the name is deterministic. The file
 name identifies the env file inside the stack; editing its label or targets
-renames it. Stack ids are slugs of the stack name and are used as the folder
+renames it. The stack slug is derived from the name and is used as the folder
 name.
 
 ```json
 {
   "stacks": {
-    "immich": {
-      "name": "Immich",
-      "projectName": "immich",
+    "app": {
+      "name": "App",
       "targets": [{ "type": "group", "name": "media" }],
       "envFiles": [
         {
-          "name": "immich-media.env",
-          "label": "immich",
+          "name": "app-media.env",
+          "label": "app",
           "targets": [{ "type": "group", "name": "media" }]
         },
         {
-          "name": "immich-edge1.env",
-          "label": "immich",
+          "name": "app-edge1.env",
+          "label": "app",
           "targets": [{ "type": "host", "id": "h-abc123" }]
         }
       ]
@@ -75,14 +74,12 @@ name.
 }
 ```
 
-The Compose content is in `stacks/immich/compose.yaml`; the env content is in
-`stacks/immich/immich-media.env`.
+The Compose content is in `stacks/app/compose.yaml`; the env content is in
+`stacks/app/app-media.env`.
 
-`projectName` is optional. It defaults to a slug of the stack name and must be
-unique across stacks, because two Compose projects with the same name would
-collide on a host. Renaming a stack does not move its controller folder or
-rename an existing Compose project; stop the old project first if you change
-`projectName`.
+The Compose project name is the stack slug, the same value used for the
+`stacks/` folder and the remote directory. It cannot be customized, so renaming
+a stack never changes the project name on a host.
 
 ## Deploy
 
@@ -197,6 +194,6 @@ projects; the managed stack directories are still listed.
 - Total stacks metadata: 220 KB.
 - Env file content: 128 KB per file.
 - Compose variable value: 8 KB, single line.
-- Stack ids are slugs of the name and cannot be changed by renaming.
+- The stack slug is derived from the name and cannot be changed by renaming.
 - A stack cannot be deployed until it has a Compose file and at least one
   assigned host.

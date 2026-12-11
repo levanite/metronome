@@ -609,7 +609,6 @@ document.addEventListener("submit", async (event) => {
       const body = {
         name: String(f.get("name") || "").trim(),
         compose: String(f.get("compose") || ""),
-        projectName: String(f.get("projectName") || "").trim(),
         targets: stackTargets(form),
       };
       const submit = form.querySelector('button[type="submit"]');

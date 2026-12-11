@@ -33,7 +33,6 @@ const (
 var (
 	stackIDRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 	stackEnvNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-	stackProjectRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	stackEnvKeyRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 	stackPlaceholderRe         = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -52,10 +51,9 @@ type StackTarget struct {
 // stacks/<id>/compose.yaml; EnvFiles are owned by the stack and stored beside
 // it as stacks/<id>/<name>. They are merged in list order (later files win).
 type Stack struct {
-	Name        string        `json:"name"`
-	ProjectName string        `json:"projectName,omitempty"`
-	EnvFiles    []StackEnv    `json:"envFiles,omitempty"`
-	Targets     []StackTarget `json:"targets,omitempty"`
+	Name     string        `json:"name"`
+	EnvFiles []StackEnv    `json:"envFiles,omitempty"`
+	Targets  []StackTarget `json:"targets,omitempty"`
 }
 
 // StackEnv is an environment file owned by a stack. Name is the generated file
@@ -216,14 +214,6 @@ func Slugify(name string) string {
 	return out
 }
 
-// ProjectName returns the Compose project name for a stack.
-func ProjectName(s Stack) string {
-	if p := strings.TrimSpace(s.ProjectName); p != "" {
-		return p
-	}
-	return Slugify(s.Name)
-}
-
 // StackComposePath is the declarative attachment path for a stack's compose
 // file.
 func StackComposePath(id string) string {
@@ -249,7 +239,7 @@ func StackEnvContent(st *store.Store, stackID, name string) string {
 }
 
 // EnvFileName builds the standard env file name from a label and assignments,
-// e.g. ("immich", group media) -> "immich-media.env". Parts are sorted and
+// e.g. ("app", group media) -> "app-media.env". Parts are sorted and
 // de-duplicated so the name is stable regardless of selection order.
 func EnvFileName(label string, targets []StackTarget, hostName func(string) string) string {
 	base := Slugify(label)
@@ -526,7 +516,6 @@ func ValidateStacks(hosts []store.Host, cfg StacksConfig) error {
 		}
 	}
 	names := map[string]string{}
-	projects := map[string]string{}
 	stackIDs := slices.Sorted(maps.Keys(cfg.Stacks))
 	for _, id := range stackIDs {
 		s := cfg.Stacks[id]
@@ -542,15 +531,6 @@ func ValidateStacks(hosts []store.Host, cfg StacksConfig) error {
 			return apperr.New(400, "stacks: stack name %q is already used by %q", s.Name, prev)
 		}
 		names[lower] = id
-
-		project := ProjectName(s)
-		if !stackProjectRe.MatchString(project) {
-			return apperr.New(400, "stacks: stack %q has an invalid project name %q", s.Name, project)
-		}
-		if prev, ok := projects[project]; ok {
-			return apperr.New(400, "stacks: project name %q is already used by stack %q", project, prev)
-		}
-		projects[project] = id
 
 		if err := validateStackTargets(hostIDs, s.Targets, fmt.Sprintf("stack %q", s.Name)); err != nil {
 			return err
@@ -622,7 +602,7 @@ func validateRemoteDir(dir, where string) error {
 
 func validateStackEnv(hostIDs map[string]bool, env StackEnv, where string) error {
 	if !stackEnvNameRe.MatchString(env.Name) || env.Name == "." || env.Name == ".." || !strings.HasSuffix(strings.ToLower(env.Name), ".env") {
-		return apperr.New(400, "stacks: %s: env file %q needs a name like immich-media.env", where, env.Name)
+		return apperr.New(400, "stacks: %s: env file %q needs a name like app-media.env", where, env.Name)
 	}
 	if env.Label != "" && (len(env.Label) > 64 || strings.ContainsAny(env.Label, "\r\n")) {
 		return apperr.New(400, "stacks: %s: env file %q has an invalid label", where, env.Name)
@@ -696,7 +676,6 @@ func normalizeStacksConfig(cfg *StacksConfig) {
 	}
 	for id, s := range cfg.Stacks {
 		s.Name = strings.TrimSpace(s.Name)
-		s.ProjectName = strings.TrimSpace(s.ProjectName)
 		s.Targets = normalizeStackTargets(s.Targets)
 		envs := make([]StackEnv, 0, len(s.EnvFiles))
 		for _, env := range s.EnvFiles {
@@ -1042,7 +1021,8 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 		})
 	}
 
-	project := ProjectName(stack)
+	// The Compose project is the immutable stack slug.
+	project := stackID
 	deadline := time.Now().Add(stackDeployTimeout)
 	results := scanHosts(hosts, 4, func(h store.Host) StackHostResult {
 		res := StackHostResult{
@@ -1114,7 +1094,8 @@ func downStack(ctx *Context, input map[string]any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	project := ProjectName(stack)
+	// The Compose project is the immutable stack slug.
+	project := stackID
 	deadline := time.Now().Add(stackDeployTimeout)
 	results := scanHosts(hosts, 4, func(h store.Host) StackHostResult {
 		res := StackHostResult{

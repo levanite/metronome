@@ -295,20 +295,20 @@ func TestStackRemoteSettings(t *testing.T) {
 
 func TestStackEnvFileNameFromTargets(t *testing.T) {
 	ts, _ := newTestServer(t, "")
-	status, stack := call(t, ts, "POST", "/api/stacks", map[string]any{"name": "Immich"}, "")
+	status, stack := call(t, ts, "POST", "/api/stacks", map[string]any{"name": "App"}, "")
 	if status != http.StatusCreated {
 		t.Fatalf("create stack: %d %v", status, stack)
 	}
 	stackID, _ := stack["id"].(string)
 	status, env := call(t, ts, "POST", "/api/stacks/"+stackID+"/envs", map[string]any{
-		"label":   "immich",
+		"label":   "app",
 		"targets": []map[string]any{{"type": "group", "name": "media"}},
 	}, "")
 	if status != http.StatusCreated {
 		t.Fatalf("create env: %d %v", status, env)
 	}
-	if env["name"] != "immich-media.env" {
-		t.Fatalf("env name = %v, want immich-media.env", env["name"])
+	if env["name"] != "app-media.env" {
+		t.Fatalf("env name = %v, want app-media.env", env["name"])
 	}
 }
 

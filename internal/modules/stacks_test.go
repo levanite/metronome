@@ -10,7 +10,6 @@ import (
 
 func TestSlugify(t *testing.T) {
 	cases := map[string]string{
-		"Immich":            "immich",
 		"Home Assistant":    "home-assistant",
 		"  my_app  ":        "my-app",
 		"":                  "stack",
@@ -24,15 +23,6 @@ func TestSlugify(t *testing.T) {
 		if got := Slugify(in); got != want {
 			t.Errorf("Slugify(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-func TestProjectNameDefaultsToName(t *testing.T) {
-	if got := ProjectName(Stack{Name: "Home Assistant"}); got != "home-assistant" {
-		t.Fatalf("ProjectName = %q", got)
-	}
-	if got := ProjectName(Stack{Name: "Home Assistant", ProjectName: "ha"}); got != "ha" {
-		t.Fatalf("ProjectName override = %q", got)
 	}
 }
 
@@ -115,13 +105,13 @@ func TestValidateStacksConfigReferencesAndNames(t *testing.T) {
 		t.Fatal("unknown host target accepted")
 	}
 
-	dupeProject := valid
-	dupeProject.Stacks = map[string]Stack{
+	dupeName := valid
+	dupeName.Stacks = map[string]Stack{
 		"a": {Name: "Same Name"},
-		"b": {Name: "same-name"},
+		"b": {Name: "same name"},
 	}
-	if err := ValidateStacks(hosts, dupeProject); err == nil {
-		t.Fatal("duplicate project name accepted")
+	if err := ValidateStacks(hosts, dupeName); err == nil {
+		t.Fatal("duplicate stack name accepted")
 	}
 }
 
@@ -225,11 +215,11 @@ func TestEnvFileName(t *testing.T) {
 		targets []StackTarget
 		want    string
 	}{
-		{"immich", []StackTarget{{Type: "group", Name: "media"}}, "immich-media.env"},
-		{"immich", []StackTarget{{Type: "host", ID: "h1"}}, "immich-edge-1.env"},
-		{"immich", []StackTarget{{Type: "host", ID: "h1"}, {Type: "group", Name: "media"}}, "immich-edge-1-media.env"},
-		{"Immich", []StackTarget{{Type: "group", Name: "Media"}}, "immich-media.env"},
-		{"immich", nil, "immich.env"},
+		{"app", []StackTarget{{Type: "group", Name: "media"}}, "app-media.env"},
+		{"app", []StackTarget{{Type: "host", ID: "h1"}}, "app-edge-1.env"},
+		{"app", []StackTarget{{Type: "host", ID: "h1"}, {Type: "group", Name: "media"}}, "app-edge-1-media.env"},
+		{"App", []StackTarget{{Type: "group", Name: "Media"}}, "app-media.env"},
+		{"app", nil, "app.env"},
 	}
 	for _, c := range cases {
 		if got := EnvFileName(c.label, c.targets, lookup); got != c.want {
