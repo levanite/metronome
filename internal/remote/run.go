@@ -64,47 +64,25 @@ func runWithTimeout(t Target, script string, useSudo bool, timeout time.Duration
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	base := []string{
-		"-F", "/dev/null",
-		"-p", strconv.Itoa(t.Port),
-		"-o", "StrictHostKeyChecking=accept-new",
-		"-o", "ConnectTimeout=5",
-		"-o", "IdentitiesOnly=yes",
-		"-o", "IdentityAgent=none",
-		"-o", "ForwardAgent=no",
-		"-o", "LogLevel=ERROR",
-	}
-
-	var cmd *exec.Cmd
-	var stdin string
-
+	keyDir := ""
 	if t.PrivateKey != "" {
 		dir, err := os.MkdirTemp("", "homelab-run-")
 		if err != nil {
 			return "", err
 		}
 		defer os.RemoveAll(dir)
-
-		keyPath := filepath.Join(dir, "id")
-		if err := os.WriteFile(keyPath, []byte(t.PrivateKey), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "id"), []byte(t.PrivateKey), 0o600); err != nil {
 			return "", err
 		}
-
-		args := append([]string{"-i", keyPath, "-o", "BatchMode=yes"}, base...)
-		args = append(args, "--", t.Username+"@"+t.Address, remoteCmd)
-		cmd = exec.CommandContext(ctx, "ssh", args...)
-		cmd.Env = childEnv()
-	} else {
-		// Password auth via sshpass; the password travels in SSHPASS, not argv.
-		args := append([]string{
-			"-o", "PreferredAuthentications=password",
-			"-o", "PubkeyAuthentication=no",
-		}, base...)
-		args = append(args, "--", t.Username+"@"+t.Address, remoteCmd)
-		cmd = exec.CommandContext(ctx, "sshpass", append([]string{"-e", "ssh"}, args...)...)
-		cmd.Env = childEnv("SSHPASS=" + t.Password)
+		keyDir = dir
 	}
 
+	name, args, env := sshInvocation(t, keyDir)
+	args = append(args, "--", t.Username+"@"+t.Address, remoteCmd)
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = env
+
+	stdin := ""
 	if useSudo && t.Username != "root" && t.SudoPassword != "" {
 		stdin = t.SudoPassword + "\n"
 	}
@@ -174,6 +152,37 @@ func childEnv(extra ...string) []string {
 		env = append(env, "PATH="+path)
 	}
 	return append(env, extra...)
+}
+
+// sshInvocation returns the local command that opens an SSH connection to t.
+// keyDir holds the private key file "id" when key auth is used; password auth
+// goes through sshpass with the password in SSHPASS, never in argv.
+func sshInvocation(t Target, keyDir string) (name string, args []string, env []string) {
+	base := []string{
+		"-F", "/dev/null",
+		"-p", strconv.Itoa(t.Port),
+		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "ConnectTimeout=5",
+		"-o", "IdentitiesOnly=yes",
+		"-o", "IdentityAgent=none",
+		"-o", "ForwardAgent=no",
+		"-o", "LogLevel=ERROR",
+	}
+	if t.PrivateKey != "" {
+		args = append([]string{"-i", filepath.Join(keyDir, "id"), "-o", "BatchMode=yes"}, base...)
+		return "ssh", args, childEnv()
+	}
+	args = append([]string{
+		"-o", "PreferredAuthentications=password",
+		"-o", "PubkeyAuthentication=no",
+	}, base...)
+	return "sshpass", append([]string{"-e", "ssh"}, args...), childEnv("SSHPASS=" + t.Password)
+}
+
+// LocalEnv is the filtered environment for helper processes the controller runs
+// itself, plus any extra KEY=VALUE entries.
+func LocalEnv(extra ...string) []string {
+	return childEnv(extra...)
 }
 
 func redact(text string, t Target) string {

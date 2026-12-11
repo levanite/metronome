@@ -12,6 +12,7 @@ var Tools = []string{
 	"sops",
 	"wg",
 	"docker",
+	"docker-compose",
 	"smartctl",
 	"ipmitool",
 }
