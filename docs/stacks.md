@@ -166,12 +166,13 @@ any stack or env file that uses it.
 
 ## Environment files
 
-Env content is edited in the Stacks page and stored as
+Env files are managed from a stack's Env files view (open the stack, then
+Env files); selecting one opens its editor. They are stored as
 `stacks/<id>/<label>-<target>.env`. The program owns the file name; changing the
-label or targets moves the stored content. Renaming or removing a host does not
-rename existing env files; re-save the env file to regenerate the name. It is
-included in plaintext config exports, so do not put a secret directly in an env
-file. Reference a Compose variable instead.
+label or targets moves the stored content.
+Renaming or removing a host does not rename existing env files; re-save the env
+file to regenerate the name. It is included in plaintext config exports, so do
+not put a secret directly in an env file. Reference a Compose variable instead.
 
 An env file with no assignments applies to every host the stack deploys to,
 which is useful for shared defaults. A host must be in the stack's targets to be

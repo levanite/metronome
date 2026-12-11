@@ -49,7 +49,7 @@ function stackDetail(ui, ms) {
   if (ui.editing === "settings") return settingsForm();
   if (ui.editing && ui.editing.startsWith("stack:")) return stackForm(ui);
   if (ui.editing && ui.editing.startsWith("env:")) return envForm(ui);
-  if (ui.selectedEnv) return envPanel(ui);
+  if (ui.envMenu) return envMenu(ui);
   if (ui.selected) return stackPanel(ui, ms);
   return panelEmpty("Select a stack.", "A stack owns its Compose file and env files, and deploys to every assigned host and group.");
 }
@@ -171,7 +171,7 @@ function envForm(ui) {
       ${secretPlaceholders()}
       <label>Content<textarea class="stack-env-content" name="content" spellcheck="false" placeholder="TZ=Etc/UTC&#10;DB_PASSWORD=${esc(placeholder("DB_PASSWORD"))}">${esc(ui.envContent || "")}</textarea></label>
       <div class="modal-actions stack-form-actions">
-        ${isNew ? "" : `<button class="btn danger" type="button" data-action="stack-env-delete">Delete</button>`}
+        ${isNew ? "" : `<button class="btn danger stack-delete-away" type="button" data-action="stack-env-delete">Delete</button>`}
         <button class="btn ghost" type="button" data-action="stack-env-cancel">Cancel</button>
         <button class="btn primary" type="submit">${isNew ? "Create env file" : "Save env file"}</button>
       </div>
@@ -189,13 +189,7 @@ function stackPanel(ui, ms) {
     ? asArray(s.targets).map((t) => `<span class="tag">${esc(targetLabel(t))}</span>`).join(" ")
     : `<span class="muted small">none</span>`;
 
-  const envRows = asArray(s.envFiles).length
-    ? asArray(s.envFiles).map((env) => `
-        <div class="kv stack-env-row">
-          <button class="btn xs ghost" type="button" data-stack-env="${esc(env.name)}">${esc(env.name)}</button>
-          <span class="muted small">${esc(targetSummary(env.targets))}</span>
-        </div>`).join("")
-    : `<p class="muted small">No env files yet.</p>`;
+  const envs = asArray(s.envFiles);
 
   const hostRows = hosts.length
     ? hosts.map((h) => {
@@ -241,34 +235,42 @@ function stackPanel(ui, ms) {
     ${overall ? `<div class="stack-toolbar">${overall}<span class="muted small">Run the detected Compose provider on every assigned host.</span></div>` : ""}
     ${stackResult(ui, s.id)}
     <div class="stack-block"><div class="strong small">Hosts</div><div class="stack-host-list">${hostRows}</div></div>
-    <div class="stack-block"><div class="action-row"><div class="strong small grow">Env files</div><button class="btn xs" type="button" data-action="stack-env-new">Add env file</button></div>${envRows}</div>
+    <div class="stack-block"><button class="pick-item stack-env-link" type="button" data-action="stack-env-menu"><div class="disk-host-row-top"><span class="strong">Env files</span><span class="stack-env-count">${envs.length}</span></div></button></div>
     <div class="stack-block"><div class="strong small">Compose</div><pre class="module-result stack-preview">${esc(s.compose || "No compose file yet.")}</pre></div>`);
 }
 
-function envPanel(ui) {
-  const stack = stackById(ui.selected);
-  if (!stack) return panelEmpty("Stack not found.");
-  const e = envInStack(stack, ui.selectedEnv);
-  if (!e) return panelEmpty("Env file not found.");
-  const hosts = asArray(e.hostIds).map(hostById).filter(Boolean);
-  const targets = asArray(e.targets).length
-    ? asArray(e.targets).map((t) => `<span class="tag">${esc(targetLabel(t))}</span>`).join(" ")
-    : `<span class="muted small">all stack hosts</span>`;
+function envMenu(ui) {
+  const s = stackById(ui.selected);
+  if (!s) return panelEmpty("Stack not found.");
+  const envs = asArray(s.envFiles);
+  const stackHostCount = asArray(s.hostIds).length;
+  const rows = envs.length
+    ? envs.map((env) => {
+        const scoped = asArray(env.targets).length > 0;
+        const scope = scoped ? targetSummary(env.targets) : "all stack hosts";
+        const hostCount = scoped ? asArray(env.hostIds).length : stackHostCount;
+        return `<button class="pick-item" type="button" data-stack-env="${esc(env.name)}">
+          <div class="disk-host-row-top">
+            <span class="strong mono">${esc(env.name)}</span>
+            ${env.hasContent ? "" : `<span class="tag">no content</span>`}
+          </div>
+          <div class="disk-host-row-sub small muted">${esc(scope)}</div>
+          <div class="disk-host-row-meta small muted">${hostCount} host${hostCount === 1 ? "" : "s"}</div>
+        </button>`;
+      }).join("")
+    : `<p class="empty small">No env files yet.</p>`;
   return panel(`<div class="panel-head">
       <div class="grow">
-        <div class="panel-title">${esc(e.name)}</div>
-        <div class="muted small">${e.hasContent ? `Content is set in <span class="mono">stacks/${esc(stack.id)}/${esc(e.name)}</span>.` : "No content yet."}</div>
+        <div class="panel-title">Env files</div>
+        <div class="muted small">${esc(s.name)} &middot; merged in order, later files win.</div>
       </div>
       <div class="action-row">
-        <button class="btn xs" type="button" data-action="stack-env-edit">Edit</button>
-        <button class="btn xs danger" type="button" data-action="stack-env-delete">Delete</button>
+        <button class="btn xs ghost" type="button" data-action="stack-env-back">Back</button>
+        <button class="btn xs primary" type="button" data-action="stack-env-new">New env file</button>
       </div>
     </div>
-    <div class="stack-meta"><span class="muted small">Assignments</span> ${targets}</div>
-    <div class="stack-block"><div class="strong small">Hosts</div>
-      ${hosts.length ? hosts.map((h) => `<div class="kv"><span>${esc(h.name)}</span><span class="muted small mono">${esc(h.address)}</span></div>`).join("") : `<p class="muted small">No hosts are covered.</p>`}
-    </div>
-    <p class="hint">Env content is plaintext stack config. Use <span class="mono">${esc(placeholder("NAME"))}</span> placeholders for secrets; manage their values under <a href="#/secrets">Secrets</a>.</p>`);
+    <div class="pick">${rows}</div>
+    <p class="hint">Only hosts assigned to the stack can be covered.</p>`);
 }
 
 function settingsForm() {

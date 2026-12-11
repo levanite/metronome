@@ -25,7 +25,7 @@ const IDLE_ACTIONS = new Set([
   "wg-clear", "wg-edit-hooks", "wg-cancel-hooks",
   "kernel-add", "kernel-remove",
   "stack-new", "stack-edit", "stack-cancel",
-  "stack-env-new", "stack-env-edit", "stack-env-cancel",
+  "stack-env-new", "stack-env-cancel",
   "stack-var-new", "stack-var-edit", "stack-var-cancel",
 ]);
 

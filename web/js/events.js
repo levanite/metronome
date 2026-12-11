@@ -121,6 +121,7 @@ document.addEventListener("click", async (event) => {
       const ui = modUi("stacks");
       ui.selected = stackEl.getAttribute("data-stack");
       ui.selectedEnv = null;
+      ui.envMenu = false;
       ui.editing = null;
       ui.formError = null;
       ui.envError = null;
@@ -130,12 +131,17 @@ document.addEventListener("click", async (event) => {
     const stackEnvEl = event.target.closest("[data-stack-env]");
     if (stackEnvEl) {
       const ui = modUi("stacks");
-      ui.selectedEnv = stackEnvEl.getAttribute("data-stack-env");
-      ui.editing = null;
+      if (!ui.selected) return;
+      const name = stackEnvEl.getAttribute("data-stack-env");
+      ui.selectedEnv = name;
+      ui.envMenu = true;
+      ui.editing = `env:${ui.selected}:${name}`;
       ui.formError = null;
       ui.envError = null;
       ui.envContent = "";
+      ui.envLoading = true;
       renderPage();
+      await loadStackEnv(ui.selected, name);
       return;
     }
   const button = event.target.closest("[data-action]");
@@ -347,6 +353,7 @@ document.addEventListener("click", async (event) => {
         const ui = modUi("stacks");
         ui.selected = null;
         ui.selectedEnv = null;
+        ui.envMenu = false;
         ui.editing = "settings";
         ui.formError = null;
         renderPage();
@@ -354,6 +361,7 @@ document.addEventListener("click", async (event) => {
         const ui = modUi("stacks");
         ui.selected = null;
         ui.selectedEnv = null;
+        ui.envMenu = false;
         ui.editing = "stack:new";
         ui.formError = null;
         ui.runResult = null;
@@ -361,6 +369,7 @@ document.addEventListener("click", async (event) => {
       } else if (action === "stack-edit") {
         const ui = modUi("stacks");
         if (!ui.selected) return;
+        ui.envMenu = false;
         ui.editing = `stack:${ui.selected}`;
         ui.formError = null;
         renderPage();
@@ -386,6 +395,7 @@ document.addEventListener("click", async (event) => {
           await api(`/api/stacks/${encodeURIComponent(stack.id)}`, { method: "DELETE" });
         		  ui.selected = null;
         		  ui.selectedEnv = null;
+        		  ui.envMenu = false;
         		  ui.editing = null;
         		  ui.runResult = null;
         		  toast("Stack deleted");
@@ -393,28 +403,37 @@ document.addEventListener("click", async (event) => {
         } catch (err) {
           await handleError(err);
         }
+      } else if (action === "stack-env-menu") {
+        const ui = modUi("stacks");
+        if (!ui.selected) return;
+        ui.envMenu = true;
+        ui.selectedEnv = null;
+        ui.editing = null;
+        ui.formError = null;
+        ui.envError = null;
+        renderPage();
+      } else if (action === "stack-env-back") {
+        const ui = modUi("stacks");
+        ui.envMenu = false;
+        ui.selectedEnv = null;
+        ui.editing = null;
+        ui.formError = null;
+        ui.envError = null;
+        renderPage();
       } else if (action === "stack-env-new") {
         const ui = modUi("stacks");
         if (!ui.selected) return;
+        ui.envMenu = true;
         ui.selectedEnv = null;
         ui.editing = `env:${ui.selected}:new`;
         ui.formError = null;
         ui.envError = null;
         ui.envContent = "";
         renderPage();
-      } else if (action === "stack-env-edit") {
-        const ui = modUi("stacks");
-        if (!ui.selected || !ui.selectedEnv) return;
-        ui.editing = `env:${ui.selected}:${ui.selectedEnv}`;
-        ui.formError = null;
-        ui.envError = null;
-        ui.envContent = "";
-        ui.envLoading = true;
-        renderPage();
-        await loadStackEnv(ui.selected, ui.selectedEnv);
       } else if (action === "stack-env-cancel") {
         const ui = modUi("stacks");
         ui.editing = null;
+        ui.selectedEnv = null;
         ui.formError = null;
         ui.envError = null;
         renderPage();
@@ -639,8 +658,9 @@ document.addEventListener("submit", async (event) => {
       ui.editing = null;
       ui.formError = null;
       ui.envError = null;
+      ui.envLoading = false;
       ui.selected = stackId;
-      ui.selectedEnv = saved.name;
+      ui.selectedEnv = null;
       ui.envContent = "";
       toast(isNew ? "Env file created" : "Env file saved");
       await loadAll();
