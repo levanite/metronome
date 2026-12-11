@@ -11,6 +11,7 @@ import (
 
 	"homelab/internal/apperr"
 	"homelab/internal/archive"
+	"homelab/internal/modules"
 	"homelab/internal/store"
 )
 
@@ -18,14 +19,16 @@ import (
 // the only place private key material and passwords leave the controller, and
 // only after being encrypted with the user's password.
 type exportBundle struct {
-	Format    string                     `json:"format"`
-	Version   int                        `json:"version"`
-	CreatedAt string                     `json:"createdAt"`
-	Instance  string                     `json:"instanceVersion,omitempty"`
-	Hosts     []exportHost               `json:"hosts"`
-	Keys      []exportKey                `json:"keys"`
-	Config    map[string]json.RawMessage `json:"config"`
-	Settings  *exportSettings            `json:"settings,omitempty"`
+	Format       string                     `json:"format"`
+	Version      int                        `json:"version"`
+	CreatedAt    string                     `json:"createdAt"`
+	Instance     string                     `json:"instanceVersion,omitempty"`
+	Hosts        []exportHost               `json:"hosts"`
+	Keys         []exportKey                `json:"keys"`
+	Config       map[string]json.RawMessage `json:"config"`
+	Attachments  map[string]string          `json:"attachments,omitempty"`
+	ExtraSecrets map[string]string          `json:"extraSecrets,omitempty"`
+	Settings     *exportSettings            `json:"settings,omitempty"`
 }
 
 // exportSettings carries the instance credentials needed to restore the same
@@ -113,18 +116,30 @@ func (s *Server) exportArchive(r *http.Request) (*rawResponse, error) {
 
 func (s *Server) buildExport() (exportBundle, error) {
 	b := exportBundle{
-		Format:    archive.Format,
-		Version:   archive.Version,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		Instance:  s.opts.Version,
-		Hosts:     []exportHost{},
-		Keys:      []exportKey{},
-		Config:    s.opts.Store.ModuleConfig(),
+		Format:      archive.Format,
+		Version:     archive.Version,
+		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
+		Instance:    s.opts.Version,
+		Hosts:       []exportHost{},
+		Keys:        []exportKey{},
+		Config:      s.opts.Store.ModuleConfig(),
+		Attachments: s.opts.Store.AttachmentFiles(),
 	}
 	if s.opts.Passphrase != "" || s.opts.Token != "" {
 		b.Settings = &exportSettings{
 			VaultPassphrase: s.opts.Passphrase,
 			APIToken:        s.opts.Token,
+		}
+	}
+
+	if secrets := s.opts.Store.ListSecrets(); len(secrets) > 0 {
+		b.ExtraSecrets = make(map[string]string, len(secrets))
+		for name, enc := range secrets {
+			plain, err := s.opts.Vault.Decrypt(enc)
+			if err != nil {
+				return exportBundle{}, apperr.New(500, "cannot decrypt secret %q", name)
+			}
+			b.ExtraSecrets[name] = plain
 		}
 	}
 
@@ -242,12 +257,21 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 	}
 	createdKeys := []string{}
 	createdHosts := []string{}
+	secretBackup := map[string]string{}
+	secretTouched := []string{}
 	rollback := func() {
 		for _, id := range createdHosts {
 			_, _ = s.opts.Store.DeleteHost(id)
 		}
 		for _, id := range createdKeys {
 			_, _ = s.opts.Store.DeleteKey(id)
+		}
+		for _, name := range secretTouched {
+			if old, ok := secretBackup[name]; ok && old != "" {
+				_ = s.opts.Store.SetSecret(name, old)
+			} else {
+				_ = s.opts.Store.DeleteSecret(name)
+			}
 		}
 	}
 
@@ -389,10 +413,47 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 			}
 			cfg[name] = raw
 		}
-		if err := s.opts.Store.SetModuleConfig(cfg); err != nil {
+		for path, content := range bundle.Attachments {
+			if strings.HasSuffix(path, "/compose.yaml") && len(content) > modules.StackComposeMax {
+				rollback()
+				return 0, nil, apperr.New(400, "%s is too large", path)
+			}
+			if strings.HasSuffix(path, ".env") && len(content) > modules.StackEnvMax {
+				rollback()
+				return 0, nil, apperr.New(400, "%s is too large", path)
+			}
+		}
+		for name, plain := range bundle.ExtraSecrets {
+			if !modules.ValidStackSecretName(name) {
+				rollback()
+				return 0, nil, apperr.New(400, "archive contains an invalid secret name")
+			}
+			if plain == "" {
+				continue
+			}
+			if _, seen := secretBackup[name]; !seen {
+				if old, ok := s.opts.Store.GetSecret(name); ok {
+					secretBackup[name] = old
+				} else {
+					secretBackup[name] = ""
+				}
+				secretTouched = append(secretTouched, name)
+			}
+			enc, err := s.opts.Vault.Encrypt(plain)
+			if err != nil {
+				rollback()
+				return 0, nil, apperr.New(500, "cannot encrypt secret %q", name)
+			}
+			if err := s.opts.Store.SetSecret(name, enc); err != nil {
+				rollback()
+				return 0, nil, err
+			}
+		}
+		if err := s.opts.Store.SetModuleConfigAndAttachments(cfg, bundle.Attachments); err != nil {
 			rollback()
 			return 0, nil, err
 		}
+		modules.PruneStackVariableSecrets(s.opts.Store)
 		configApplied = true
 	}
 

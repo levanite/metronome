@@ -123,6 +123,32 @@ func TestExportImportMovesSecretsAndConfig(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	stackCfg := modules.StacksConfig{
+		Stacks: map[string]modules.Stack{
+			"app": {
+				Name: "App",
+				EnvFiles: []modules.StackEnv{
+					{Name: "app.env", Label: "app", Targets: []modules.StackTarget{{Type: "host", ID: host.ID}}},
+				},
+				Targets: []modules.StackTarget{{Type: "host", ID: host.ID}},
+			},
+		},
+		Variables: map[string]modules.StackVariable{
+			"db-pass": {Name: "DB_PASSWORD", Description: "Postgres password"},
+		},
+	}
+	if err := modules.SaveStacksWithFiles(st1, func(cfg *modules.StacksConfig) error {
+		*cfg = stackCfg
+		return nil
+	}, map[string]string{
+		modules.StackComposePath("app"):        "services: {}",
+		modules.StackEnvPath("app", "app.env"): "PUBLIC_SETTING=enabled\nDB_PASSWORD=${DB_PASSWORD}\n",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := modules.SaveStackVariableValue(st1, v1, "db-pass", "s3cret-var-value"); err != nil {
+		t.Fatal(err)
+	}
 
 	code, zipData := postJSONBlob(t, ts1, "/api/export", map[string]any{"password": "export-pass"})
 	if code != http.StatusOK {
@@ -130,6 +156,28 @@ func TestExportImportMovesSecretsAndConfig(t *testing.T) {
 	}
 	if !bytes.HasPrefix(zipData, []byte("PK")) {
 		t.Fatalf("export is not a zip")
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawPlainEnv := false
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(rc)
+		rc.Close()
+		if bytes.Contains(b, []byte("s3cret-var-value")) {
+			t.Fatalf("variable value leaked into archive entry %s", f.Name)
+		}
+		if bytes.Contains(b, []byte("PUBLIC_SETTING=enabled")) {
+			sawPlainEnv = true
+		}
+	}
+	if !sawPlainEnv {
+		t.Fatal("env content should be plaintext config and appear in the archive")
 	}
 
 	// Import into a different instance with a different vault.
@@ -183,6 +231,27 @@ func TestExportImportMovesSecretsAndConfig(t *testing.T) {
 	cfg := st2.ModuleConfig()
 	if !strings.Contains(string(cfg["wireguard"]), "wg0") {
 		t.Fatalf("module config not restored: %s", cfg["wireguard"])
+	}
+	importedStacks, err := modules.LoadStacks(st2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack := importedStacks.Stacks["app"]
+	if len(stack.Targets) != 1 || stack.Targets[0].ID != got.ID {
+		t.Fatalf("stack host target not remapped: %+v", stack.Targets)
+	}
+	if content := modules.StackEnvContent(st2, "app", "app.env"); content != "PUBLIC_SETTING=enabled\nDB_PASSWORD=${DB_PASSWORD}\n" {
+		t.Fatalf("env content did not round-trip: %q", content)
+	}
+	if content := modules.StackCompose(st2, "app"); content != "services: {}" {
+		t.Fatalf("compose content did not round-trip: %q", content)
+	}
+	varValue, ok, err := modules.LoadStackVariableValue(st2, v2, "db-pass")
+	if err != nil || !ok || varValue != "s3cret-var-value" {
+		t.Fatalf("compose variable did not round-trip: %q ok=%v err=%v", varValue, ok, err)
+	}
+	if importedStacks.Variables["db-pass"].Name != "DB_PASSWORD" {
+		t.Fatalf("variable metadata not restored: %+v", importedStacks.Variables)
 	}
 
 	// Wrong password must be rejected and must not mutate the destination.
