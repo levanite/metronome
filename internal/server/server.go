@@ -39,6 +39,7 @@ type Server struct {
 	mux           *http.ServeMux
 	maintenance   atomic.Bool
 	maintenanceMu sync.Mutex
+	stackMu       sync.Mutex
 	hostLocks     keyedLocks
 }
 
@@ -98,6 +99,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/keys/{id}", s.handle(s.deleteKey))
 
 	s.mux.HandleFunc("GET /api/modules", s.handle(s.listModules))
+	s.mux.HandleFunc("GET /api/stacks", s.handle(s.listStacks))
+	s.mux.HandleFunc("PUT /api/stack-settings", s.handle(s.updateStackSettings))
+	s.mux.HandleFunc("POST /api/stacks", s.handle(s.createStack))
+	s.mux.HandleFunc("PUT /api/stacks/{id}", s.handle(s.updateStack))
+	s.mux.HandleFunc("DELETE /api/stacks/{id}", s.handle(s.deleteStack))
+	s.mux.HandleFunc("POST /api/stacks/{id}/envs", s.handle(s.createStackEnv))
+	s.mux.HandleFunc("GET /api/stacks/{id}/envs/{name}", s.handle(s.getStackEnv))
+	s.mux.HandleFunc("PUT /api/stacks/{id}/envs/{name}", s.handle(s.updateStackEnv))
+	s.mux.HandleFunc("DELETE /api/stacks/{id}/envs/{name}", s.handle(s.deleteStackEnv))
+	s.mux.HandleFunc("GET /api/stack-vars", s.handle(s.listStackVars))
+	s.mux.HandleFunc("POST /api/stack-vars", s.handle(s.createStackVar))
+	s.mux.HandleFunc("PUT /api/stack-vars/{id}", s.handle(s.updateStackVar))
+	s.mux.HandleFunc("DELETE /api/stack-vars/{id}", s.handle(s.deleteStackVar))
 	s.mux.HandleFunc("GET /api/config", s.handle(s.getConfig))
 	s.mux.HandleFunc("PUT /api/config", s.handle(s.putConfig))
 	s.mux.HandleFunc("GET /api/config/files", s.handle(s.getConfigFiles))

@@ -962,6 +962,7 @@ func (s *Server) putConfigFiles(r *http.Request) (int, any, error) {
 	var hosts []configHostInput
 	var keys []configKeyInput
 	config := map[string]json.RawMessage{}
+	attachments := map[string]string{}
 	seen := map[string]bool{}
 	sawHosts, sawKeys := false, false
 	for _, f := range in.Files {
@@ -974,6 +975,10 @@ func (s *Server) putConfigFiles(r *http.Request) (int, any, error) {
 		}
 		seen[rel] = true
 		content := []byte(f.Content)
+		if store.ValidAttachmentPath(rel) {
+			attachments[rel] = f.Content
+			continue
+		}
 		if !json.Valid(content) {
 			return 0, nil, apperr.New(400, "file %q is not valid JSON", rel)
 		}
@@ -1008,7 +1013,8 @@ func (s *Server) putConfigFiles(r *http.Request) (int, any, error) {
 		Hosts         []configHostInput          `json:"hosts"`
 		Keys          []configKeyInput           `json:"keys"`
 		Config        map[string]json.RawMessage `json:"config"`
-	}{store.StateVersion, in.Revision, hosts, keys, config}
+		Attachments   map[string]string          `json:"attachments"`
+	}{store.StateVersion, in.Revision, hosts, keys, config, attachments}
 	composed, err := json.Marshal(doc)
 	if err != nil {
 		return 0, nil, apperr.New(400, "cannot build config: %v", err)
@@ -1041,6 +1047,7 @@ func (s *Server) applyConfig(body []byte) (int, any, error) {
 		Hosts         []configHostInput          `json:"hosts"`
 		Keys          []configKeyInput           `json:"keys"`
 		Config        map[string]json.RawMessage `json:"config"`
+		Attachments   map[string]string          `json:"attachments"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -1153,6 +1160,14 @@ func (s *Server) applyConfig(body []byte) (int, any, error) {
 	if total > 256*1024 {
 		return 0, nil, apperr.New(400, "config too large")
 	}
+	for path, content := range doc.Attachments {
+		if strings.HasSuffix(path, "/compose.yaml") && len(content) > modules.StackComposeMax {
+			return 0, nil, apperr.New(400, "%s is too large (max %d KB)", path, modules.StackComposeMax/1024)
+		}
+		if strings.HasSuffix(path, ".env") && len(content) > modules.StackEnvMax {
+			return 0, nil, apperr.New(400, "%s is too large (max %d KB)", path, modules.StackEnvMax/1024)
+		}
+	}
 
 	updated, err := s.opts.Store.ApplyDocument(body)
 	if err != nil {
@@ -1161,6 +1176,7 @@ func (s *Server) applyConfig(body []byte) (int, any, error) {
 		}
 		return 0, nil, apperr.New(400, "%v", err)
 	}
+	modules.PruneStackVariableSecrets(s.opts.Store)
 
 	_ = s.opts.Store.Audit("config.update", "maintenance", "", "system")
 	return http.StatusOK, updated, nil
