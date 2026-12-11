@@ -188,12 +188,23 @@ per-module install scripts or duplicate checks.
   remote files" scope.
 - Install `docker`/`compose` through the shared package abstraction.
 - Per-host env value overrides, or pulling individual values from the vault.
+- Compose variable names are unique, so one placeholder cannot hold different
+  values per host or stack. Allow duplicate names with disjoint scopes if that
+  need appears.
 - Stream Compose/env files to the target over stdin instead of embedding base64
   content in the remote command line, where local users can briefly see file
   content and resolved Compose variable values in `ps`.
 
 ### UI follow-ups
 
+- Unify target selection. Stack and env-file forms use inline chips; Compose
+  variables use a Configure Targets modal. Pick one pattern and reuse it.
+- Make env-file navigation consistent with the rest of the Stacks page. Env
+  files stay stack-owned; the submenu and editor should not feel like a separate
+  flow.
+- Align action rows and empty states across the Stacks and Secrets pages.
+- Rename "Create stack" to "Add stack" for a new stack and "Save stack" for an
+  edit; "Create" reads like "deploy now".
 - Promote module secret panels to a server-provided registry if a second module
   needs one; today the Secrets page hook is `MODULE_UI[id].secretsView`.
 - Distro icon chip in the Hosts list, reading `/etc/os-release` over SSH in the
