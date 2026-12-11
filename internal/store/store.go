@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -876,27 +877,15 @@ func (s *Store) cloneStateLocked() diskState {
 	for k, v := range s.state.Config {
 		next.Config[k] = append(json.RawMessage(nil), v...)
 	}
-	next.Attachments = make(map[string]string, len(s.state.Attachments))
-	for k, v := range s.state.Attachments {
-		next.Attachments[k] = v
-	}
+	next.Attachments = maps.Clone(s.state.Attachments)
 	return next
 }
 
 func (s *Store) cloneVaultLocked() vaultState {
 	next := s.vault
-	next.Keys = make(map[string]string, len(s.vault.Keys))
-	for k, v := range s.vault.Keys {
-		next.Keys[k] = v
-	}
-	next.Credentials = make(map[string]HostCredentials, len(s.vault.Credentials))
-	for k, v := range s.vault.Credentials {
-		next.Credentials[k] = v
-	}
-	next.Secrets = make(map[string]string, len(s.vault.Secrets))
-	for k, v := range s.vault.Secrets {
-		next.Secrets[k] = v
-	}
+	next.Keys = maps.Clone(s.vault.Keys)
+	next.Credentials = maps.Clone(s.vault.Credentials)
+	next.Secrets = maps.Clone(s.vault.Secrets)
 	return next
 }
 

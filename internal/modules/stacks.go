@@ -4,8 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -529,11 +531,7 @@ func ValidateStacks(hostIDs map[string]bool, cfg StacksConfig) error {
 	}
 	names := map[string]string{}
 	projects := map[string]string{}
-	stackIDs := make([]string, 0, len(cfg.Stacks))
-	for id := range cfg.Stacks {
-		stackIDs = append(stackIDs, id)
-	}
-	sort.Strings(stackIDs)
+	stackIDs := slices.Sorted(maps.Keys(cfg.Stacks))
 	for _, id := range stackIDs {
 		s := cfg.Stacks[id]
 		if !ValidStackID(id) {
@@ -575,11 +573,7 @@ func ValidateStacks(hostIDs map[string]bool, cfg StacksConfig) error {
 	}
 
 	varNames := map[string]string{}
-	varIDs := make([]string, 0, len(cfg.Variables))
-	for id := range cfg.Variables {
-		varIDs = append(varIDs, id)
-	}
-	sort.Strings(varIDs)
+	varIDs := slices.Sorted(maps.Keys(cfg.Variables))
 	for _, id := range varIDs {
 		variable := cfg.Variables[id]
 		if !ValidStackID(id) {

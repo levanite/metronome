@@ -1,8 +1,9 @@
 package server
 
 import (
+	"maps"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 
 	"homelab/internal/apperr"
@@ -119,24 +120,16 @@ func (s *Server) updateStackSettings(r *http.Request) (int, any, error) {
 }
 
 func (s *Server) stackViews(cfg modules.StacksConfig) ([]stackView, []stackVarView) {
-	stackIDs := make([]string, 0, len(cfg.Stacks))
-	for id := range cfg.Stacks {
-		stackIDs = append(stackIDs, id)
-	}
-	sort.Slice(stackIDs, func(i, j int) bool {
-		return strings.ToLower(cfg.Stacks[stackIDs[i]].Name) < strings.ToLower(cfg.Stacks[stackIDs[j]].Name)
+	stackIDs := slices.SortedFunc(maps.Keys(cfg.Stacks), func(a, b string) int {
+		return strings.Compare(strings.ToLower(cfg.Stacks[a].Name), strings.ToLower(cfg.Stacks[b].Name))
 	})
 	stacks := make([]stackView, 0, len(stackIDs))
 	for _, id := range stackIDs {
 		stacks = append(stacks, s.stackView(cfg, id))
 	}
 
-	varIDs := make([]string, 0, len(cfg.Variables))
-	for id := range cfg.Variables {
-		varIDs = append(varIDs, id)
-	}
-	sort.Slice(varIDs, func(i, j int) bool {
-		return strings.ToLower(cfg.Variables[varIDs[i]].Name) < strings.ToLower(cfg.Variables[varIDs[j]].Name)
+	varIDs := slices.SortedFunc(maps.Keys(cfg.Variables), func(a, b string) int {
+		return strings.Compare(strings.ToLower(cfg.Variables[a].Name), strings.ToLower(cfg.Variables[b].Name))
 	})
 	vars := make([]stackVarView, 0, len(varIDs))
 	for _, id := range varIDs {

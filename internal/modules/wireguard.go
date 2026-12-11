@@ -5,9 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -357,11 +359,7 @@ func discoverHost(host store.Host, st *store.Store, v *vault.Vault) HostResult {
 		}
 	}
 	if len(keyPaths) > 0 {
-		paths := make([]string, 0, len(keyPaths))
-		for p := range keyPaths {
-			paths = append(paths, p)
-		}
-		sort.Strings(paths)
+		paths := slices.Sorted(maps.Keys(keyPaths))
 		stats := statKeyFiles(target, paths)
 		for i := range ifaces {
 			if ifaces[i].KeyHook == "" || ifaces[i].KeyFile != nil {

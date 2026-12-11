@@ -4,8 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -89,11 +90,7 @@ func (s *Server) exportArchive(r *http.Request) (*rawResponse, error) {
 	}
 
 	declarative := s.opts.Store.DeclarativeFiles()
-	paths := make([]string, 0, len(declarative))
-	for p := range declarative {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
+	paths := slices.Sorted(maps.Keys(declarative))
 	files := make([]archive.File, 0, len(paths))
 	for _, p := range paths {
 		files = append(files, archive.File{Name: p, Data: declarative[p]})

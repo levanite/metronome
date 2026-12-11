@@ -4,7 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -627,11 +629,7 @@ func buildKernelGroups(st *store.Store) []KernelGroup {
 }
 
 func entriesFromMap(values map[string]string) []KernelEntry {
-	keys := make([]string, 0, len(values))
-	for k := range values {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(values))
 	out := make([]KernelEntry, 0, len(keys))
 	for _, k := range keys {
 		out = append(out, KernelEntry{Key: k, Value: values[k]})
@@ -640,11 +638,7 @@ func entriesFromMap(values map[string]string) []KernelEntry {
 }
 
 func renderKernelEntries(values map[string]string) string {
-	keys := make([]string, 0, len(values))
-	for k := range values {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(values))
 
 	var b strings.Builder
 	b.WriteString("# Managed by homelab. Edits are overwritten on save.\n")

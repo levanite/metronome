@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -919,11 +921,7 @@ func readConfigBody(r *http.Request) ([]byte, error) {
 // modules/*.json) and the current revision.
 func (s *Server) getConfigFiles(*http.Request) (int, any, error) {
 	revision, files := s.opts.Store.ConfigFiles()
-	paths := make([]string, 0, len(files))
-	for p := range files {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
+	paths := slices.Sorted(maps.Keys(files))
 	out := make([]configFileInput, 0, len(paths))
 	for _, p := range paths {
 		out = append(out, configFileInput{Path: p, Content: string(files[p])})
