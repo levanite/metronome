@@ -26,6 +26,10 @@ const (
 	RuntimeVersion = 1
 )
 
+// maxAttachmentBytes caps one declarative attachment (for example a Compose
+// file or an env file) so a bad write cannot exhaust the data directory.
+const maxAttachmentBytes = 1 << 20
+
 // Declarative config is split across files so each concern can be edited on its
 // own; state.json is the manifest and controller-managed revision. Vault and
 // runtime stay separate because they are not hand-edited.
@@ -42,6 +46,16 @@ const (
 )
 
 var moduleNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+// attachmentEnvNameRe matches a safe env filename inside stacks/<id>/.
+var attachmentEnvNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+func validEnvAttachmentName(name string) bool {
+	if name == "." || name == ".." || !strings.HasSuffix(strings.ToLower(name), ".env") {
+		return false
+	}
+	return attachmentEnvNameRe.MatchString(name)
+}
 
 // ValidModuleName reports whether name is a safe module identifier and file
 // name under modules/.
@@ -183,6 +197,10 @@ type diskState struct {
 	Hosts         []hostRecord               `json:"hosts"`
 	Keys          []keyRecord                `json:"keys"`
 	Config        map[string]json.RawMessage `json:"config"`
+	// Attachments are module-owned declarative files, keyed by a safe relative
+	// path such as stacks/<id>/compose.yaml. They are written through the same
+	// journal as the JSON config.
+	Attachments map[string]string `json:"attachments,omitempty"`
 }
 
 // manifestState is what state.json stores: only controller-managed fields.
@@ -197,6 +215,9 @@ type vaultState struct {
 	Verifier    string                     `json:"verifier,omitempty"`
 	Keys        map[string]string          `json:"keys,omitempty"`
 	Credentials map[string]HostCredentials `json:"credentials,omitempty"`
+	// Secrets holds encrypted module-managed secrets (for example Compose
+	// variable values). Names are namespaced by the module that owns them.
+	Secrets map[string]string `json:"secrets,omitempty"`
 }
 
 type runtimeState struct {
@@ -209,10 +230,11 @@ type runtimeState struct {
 // files dropped by the new state. The legacy State/Vault pair is still replayed
 // so an upgrade cannot strand a half-applied v2 journal.
 type txnFile struct {
-	Files  map[string]json.RawMessage `json:"files,omitempty"`
-	Remove []string                   `json:"remove,omitempty"`
-	State  json.RawMessage            `json:"state,omitempty"`
-	Vault  json.RawMessage            `json:"vault,omitempty"`
+	Files       map[string]json.RawMessage `json:"files,omitempty"`
+	Attachments map[string]string          `json:"attachments,omitempty"`
+	Remove      []string                   `json:"remove,omitempty"`
+	State       json.RawMessage            `json:"state,omitempty"`
+	Vault       json.RawMessage            `json:"vault,omitempty"`
 }
 
 // Store is a small, dependency-free JSON-backed store. Declarative config is
@@ -261,11 +283,13 @@ func Open(path string) (*Store, error) {
 			Hosts:         []hostRecord{},
 			Keys:          []keyRecord{},
 			Config:        map[string]json.RawMessage{},
+			Attachments:   map[string]string{},
 		},
 		vault: vaultState{
 			Version:     VaultVersion,
 			Keys:        map[string]string{},
 			Credentials: map[string]HostCredentials{},
+			Secrets:     map[string]string{},
 		},
 		runtime: runtimeState{Version: RuntimeVersion, Hosts: map[string]HostRuntime{}},
 	}
@@ -451,7 +475,58 @@ func (s *Store) loadSplitLocked() (bool, error) {
 		}
 		s.state.Config[name] = data
 	}
+	if err := s.loadAttachmentsLocked(); err != nil {
+		return false, err
+	}
 	return complete, nil
+}
+
+// loadAttachmentsLocked reads module-owned declarative files from the stacks
+// folder. Files that do not match the managed layout are ignored so a stray
+// editor file does not stop the controller.
+func (s *Store) loadAttachmentsLocked() error {
+	for _, root := range []string{"stacks"} {
+		base := filepath.Join(s.dir, root)
+		entries, err := os.ReadDir(base)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			dir := filepath.Join(base, entry.Name())
+			files, err := os.ReadDir(dir)
+			if err != nil {
+				return err
+			}
+			for _, file := range files {
+				if file.IsDir() || file.Type()&os.ModeSymlink != 0 {
+					continue
+				}
+				rel := root + "/" + entry.Name() + "/" + file.Name()
+				if !validAttachmentPath(rel) {
+					continue
+				}
+				info, err := file.Info()
+				if err != nil {
+					return err
+				}
+				if info.Size() > maxAttachmentBytes {
+					return fmt.Errorf("%s: file is too large", rel)
+				}
+				data, err := os.ReadFile(filepath.Join(dir, file.Name()))
+				if err != nil {
+					return err
+				}
+				s.state.Attachments[rel] = string(data)
+			}
+		}
+	}
+	return nil
 }
 
 // Close releases the data-directory lock. The in-memory state is already
@@ -480,6 +555,9 @@ func (s *Store) normalizeLocked() {
 	if s.state.Config == nil {
 		s.state.Config = map[string]json.RawMessage{}
 	}
+	if s.state.Attachments == nil {
+		s.state.Attachments = map[string]string{}
+	}
 	for i := range s.state.Hosts {
 		if s.state.Hosts[i].Tags == nil {
 			s.state.Hosts[i].Tags = []string{}
@@ -493,6 +571,9 @@ func (s *Store) normalizeLocked() {
 	}
 	if s.vault.Credentials == nil {
 		s.vault.Credentials = map[string]HostCredentials{}
+	}
+	if s.vault.Secrets == nil {
+		s.vault.Secrets = map[string]string{}
 	}
 	if s.runtime.Version == 0 {
 		s.runtime.Version = RuntimeVersion
@@ -569,6 +650,14 @@ func (s *Store) validateLocked() error {
 			return fmt.Errorf("module config %q is not valid JSON", name)
 		}
 	}
+	for path, content := range s.state.Attachments {
+		if !validAttachmentPath(path) {
+			return fmt.Errorf("attachment %q: invalid path", path)
+		}
+		if len(content) > maxAttachmentBytes {
+			return fmt.Errorf("attachment %q is too large", path)
+		}
+	}
 
 	if s.vault.Salt != "" {
 		salt, err := hex.DecodeString(s.vault.Salt)
@@ -614,6 +703,7 @@ func (s *Store) persistLocked(old diskState, includeVault bool) error {
 	}
 
 	files := make(map[string]json.RawMessage, 4)
+	attachments := make(map[string]string)
 	manifest, err := json.MarshalIndent(manifestState{
 		SchemaVersion: s.state.SchemaVersion,
 		Revision:      s.state.Revision,
@@ -648,12 +738,27 @@ func (s *Store) persistLocked(old diskState, includeVault bool) error {
 		files[path.Join(modulesDir, name+".json")] = prettyJSON(raw)
 	}
 
+	for rel, content := range s.state.Attachments {
+		if !validAttachmentPath(rel) {
+			return fmt.Errorf("attachment %q: invalid path", rel)
+		}
+		if prev, ok := old.Attachments[rel]; ok && prev == content {
+			continue
+		}
+		attachments[rel] = content
+	}
+
 	var remove []string
 	for name := range old.Config {
 		if _, keep := s.state.Config[name]; keep || !moduleNameRe.MatchString(name) {
 			continue
 		}
 		remove = append(remove, path.Join(modulesDir, name+".json"))
+	}
+	for rel := range old.Attachments {
+		if _, keep := s.state.Attachments[rel]; !keep {
+			remove = append(remove, rel)
+		}
 	}
 	sort.Strings(remove)
 
@@ -665,26 +770,42 @@ func (s *Store) persistLocked(old diskState, includeVault bool) error {
 		files[vaultFile] = vault
 	}
 
-	txnData, err := json.Marshal(txnFile{Files: files, Remove: remove})
+	txnData, err := json.Marshal(txnFile{Files: files, Attachments: attachments, Remove: remove})
 	if err != nil {
 		return err
 	}
 	if err := writeFileAtomic(s.txnPath, txnData); err != nil {
 		return err
 	}
-	if err := applyFiles(s.dir, files, remove); err != nil {
+	if err := applyFiles(s.dir, files, attachments, remove); err != nil {
 		return err
 	}
 	return os.Remove(s.txnPath)
 }
 
 // validRelFile limits journal paths to files the store owns, so a tampered
-func applyFiles(dir string, files map[string]json.RawMessage, remove []string) error {
+func applyFiles(dir string, files map[string]json.RawMessage, attachments map[string]string, remove []string) error {
 	for rel, raw := range files {
 		if !validRelFile(rel) {
 			return fmt.Errorf("transaction contains invalid path %q", rel)
 		}
-		if err := writeFileAtomic(filepath.Join(dir, filepath.FromSlash(rel)), raw); err != nil {
+		target := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		if err := writeFileAtomic(target, raw); err != nil {
+			return err
+		}
+	}
+	for rel, content := range attachments {
+		if !validRelFile(rel) {
+			return fmt.Errorf("transaction contains invalid path %q", rel)
+		}
+		target := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		if err := writeFileAtomic(target, []byte(content)); err != nil {
 			return err
 		}
 	}
@@ -706,11 +827,34 @@ func validRelFile(rel string) bool {
 	case stateFile, hostsFile, keysFile, vaultFile:
 		return true
 	}
+	if validAttachmentPath(rel) {
+		return true
+	}
 	if !strings.HasPrefix(rel, modulesDir+"/") {
 		return false
 	}
 	name := strings.TrimSuffix(strings.TrimPrefix(rel, modulesDir+"/"), ".json")
 	return moduleNameRe.MatchString(name)
+}
+
+// validAttachmentPath limits module-owned declarative files to the folders the
+// store knows how to manage.
+func validAttachmentPath(rel string) bool {
+	parts := strings.Split(rel, "/")
+	if len(parts) != 3 || !moduleNameRe.MatchString(parts[1]) {
+		return false
+	}
+	switch parts[0] {
+	case "stacks":
+		return parts[2] == "compose.yaml" || validEnvAttachmentName(parts[2])
+	}
+	return false
+}
+
+// ValidAttachmentPath reports whether rel is a declarative attachment path the
+// store owns.
+func ValidAttachmentPath(rel string) bool {
+	return validAttachmentPath(rel)
 }
 
 func prettyJSON(raw json.RawMessage) json.RawMessage {
@@ -732,6 +876,10 @@ func (s *Store) cloneStateLocked() diskState {
 	for k, v := range s.state.Config {
 		next.Config[k] = append(json.RawMessage(nil), v...)
 	}
+	next.Attachments = make(map[string]string, len(s.state.Attachments))
+	for k, v := range s.state.Attachments {
+		next.Attachments[k] = v
+	}
 	return next
 }
 
@@ -744,6 +892,10 @@ func (s *Store) cloneVaultLocked() vaultState {
 	next.Credentials = make(map[string]HostCredentials, len(s.vault.Credentials))
 	for k, v := range s.vault.Credentials {
 		next.Credentials[k] = v
+	}
+	next.Secrets = make(map[string]string, len(s.vault.Secrets))
+	for k, v := range s.vault.Secrets {
+		next.Secrets[k] = v
 	}
 	return next
 }
@@ -817,7 +969,7 @@ func (s *Store) recoverTxn() error {
 	if err := json.Unmarshal(data, &txn); err != nil {
 		return fmt.Errorf("recover state transaction: %w", err)
 	}
-	if err := applyFiles(s.dir, txn.Files, txn.Remove); err != nil {
+	if err := applyFiles(s.dir, txn.Files, txn.Attachments, txn.Remove); err != nil {
 		return err
 	}
 	// Legacy v2 journal: replay the monolithic pair, then let Open migrate it.
@@ -913,6 +1065,9 @@ func (s *Store) declarativeFilesLocked() map[string]json.RawMessage {
 	for name, raw := range s.state.Config {
 		files[path.Join(modulesDir, name+".json")] = prettyJSON(raw)
 	}
+	for rel, content := range s.state.Attachments {
+		files[rel] = []byte(content)
+	}
 	return files
 }
 
@@ -940,6 +1095,14 @@ func (s *Store) ApplyDocument(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, ErrRevision
 	}
 
+	// Older clients do not know about attachments. An absent or null field keeps
+	// the current files; an explicit object replaces them.
+	var head struct {
+		Attachments json.RawMessage `json:"attachments"`
+	}
+	_ = json.Unmarshal(raw, &head)
+	preserveAttachments := len(bytes.TrimSpace(head.Attachments)) == 0 || string(bytes.TrimSpace(head.Attachments)) == "null"
+
 	if doc.Hosts == nil {
 		doc.Hosts = []hostRecord{}
 	}
@@ -948,6 +1111,13 @@ func (s *Store) ApplyDocument(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	if doc.Config == nil {
 		doc.Config = map[string]json.RawMessage{}
+	}
+	if doc.Attachments == nil {
+		if preserveAttachments {
+			doc.Attachments = s.state.Attachments
+		} else {
+			doc.Attachments = map[string]string{}
+		}
 	}
 	now := timestamp()
 	for i := range doc.Hosts {
@@ -1111,6 +1281,14 @@ func (s *Store) VaultCiphertextSamples() []string {
 				if len(out) == 8 {
 					return out
 				}
+			}
+		}
+	}
+	for _, blob := range s.vault.Secrets {
+		if blob != "" {
+			out = append(out, blob)
+			if len(out) == 8 {
+				return out
 			}
 		}
 	}
@@ -1335,6 +1513,54 @@ func (s *Store) GetCredentials(hostID string) (HostCredentials, bool) {
 	return creds, ok
 }
 
+// GetSecret returns the encrypted value stored under name for internal use only.
+// Callers decrypt it with the vault and must not return ciphertext to clients.
+func (s *Store) GetSecret(name string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	value, ok := s.vault.Secrets[name]
+	return value, ok
+}
+
+// SetSecret stores an encrypted value. An empty value removes the entry.
+func (s *Store) SetSecret(name, ciphertext string) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("secret name is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.cloneVaultLocked()
+	if ciphertext == "" {
+		delete(next.Secrets, name)
+	} else {
+		next.Secrets[name] = ciphertext
+	}
+	return s.commitVaultLocked(next)
+}
+
+// DeleteSecret removes an encrypted value. Removing a missing entry is a no-op.
+func (s *Store) DeleteSecret(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.vault.Secrets[name]; !ok {
+		return nil
+	}
+	next := s.cloneVaultLocked()
+	delete(next.Secrets, name)
+	return s.commitVaultLocked(next)
+}
+
+// ListSecrets returns a copy of every encrypted module secret.
+func (s *Store) ListSecrets() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string, len(s.vault.Secrets))
+	for name, value := range s.vault.Secrets {
+		out[name] = value
+	}
+	return out
+}
+
 func (s *Store) RecordStatus(id, status string, latencyMs int, detail string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1439,6 +1665,83 @@ func (s *Store) UpdateModuleConfig(name string, mutate func(raw json.RawMessage)
 		return fmt.Errorf("module config %q is not valid JSON", name)
 	}
 	next.Config[name] = saved
+	return s.commitStateLocked(next, nil)
+}
+
+// AttachmentFiles returns a copy of every module-owned declarative file.
+func (s *Store) AttachmentFiles() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string, len(s.state.Attachments))
+	for path, content := range s.state.Attachments {
+		out[path] = content
+	}
+	return out
+}
+
+// Attachment returns one module-owned declarative file.
+func (s *Store) Attachment(path string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	content, ok := s.state.Attachments[path]
+	return content, ok
+}
+
+// UpdateModuleConfigWithFiles runs a read-modify-write on a module's config and
+// upserts or removes declarative files in the same commit.
+func (s *Store) UpdateModuleConfigWithFiles(name string, mutate func(raw json.RawMessage) (json.RawMessage, error), upsert map[string]string, remove []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.cloneStateLocked()
+	saved, err := mutate(append(json.RawMessage(nil), next.Config[name]...))
+	if err != nil {
+		return err
+	}
+	if !json.Valid(saved) {
+		return fmt.Errorf("module config %q is not valid JSON", name)
+	}
+	next.Config[name] = saved
+	for rel, content := range upsert {
+		if !validAttachmentPath(rel) {
+			return fmt.Errorf("attachment %q: invalid path", rel)
+		}
+		if len(content) > maxAttachmentBytes {
+			return fmt.Errorf("attachment %q is too large", rel)
+		}
+		next.Attachments[rel] = content
+	}
+	for _, rel := range remove {
+		if !validAttachmentPath(rel) {
+			return fmt.Errorf("attachment %q: invalid path", rel)
+		}
+		delete(next.Attachments, rel)
+	}
+	return s.commitStateLocked(next, nil)
+}
+
+// SetModuleConfigAndAttachments replaces module config and declarative files in
+// one commit. It is used by imports so the payload is applied as a unit.
+func (s *Store) SetModuleConfigAndAttachments(cfg map[string]json.RawMessage, attachments map[string]string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.cloneStateLocked()
+	next.Config = make(map[string]json.RawMessage, len(cfg))
+	for name, raw := range cfg {
+		if !json.Valid(raw) {
+			return fmt.Errorf("module config %q is not valid JSON", name)
+		}
+		next.Config[name] = append(json.RawMessage(nil), raw...)
+	}
+	next.Attachments = make(map[string]string, len(attachments))
+	for rel, content := range attachments {
+		if !validAttachmentPath(rel) {
+			return fmt.Errorf("attachment %q: invalid path", rel)
+		}
+		if len(content) > maxAttachmentBytes {
+			return fmt.Errorf("attachment %q is too large", rel)
+		}
+		next.Attachments[rel] = content
+	}
 	return s.commitStateLocked(next, nil)
 }
 
