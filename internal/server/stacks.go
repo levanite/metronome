@@ -1,7 +1,7 @@
 package server
 
 import (
-	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"slices"
@@ -38,10 +38,12 @@ type envInput struct {
 }
 
 type deploymentInput struct {
-	Name     string             `json:"name"`
-	Template string             `json:"template"`
-	EnvFiles []string           `json:"envFiles"`
-	Targets  []stackTargetInput `json:"targets"`
+	Name        string             `json:"name"`
+	Template    string             `json:"template"`
+	EnvFiles    []string           `json:"envFiles"`
+	Targets     []stackTargetInput `json:"targets"`
+	PullAlways  bool               `json:"pullAlways"`
+	StopRemoved bool               `json:"stopRemoved"`
 }
 
 type templateView struct {
@@ -67,13 +69,16 @@ type envFileView struct {
 }
 
 type deploymentView struct {
-	ID           string                `json:"id"`
-	Name         string                `json:"name"`
-	Template     string                `json:"template"`
-	TemplateName string                `json:"templateName"`
-	EnvFiles     []string              `json:"envFiles"`
-	Targets      []modules.StackTarget `json:"targets"`
-	HostIDs      []string              `json:"hostIds"`
+	ID           string                    `json:"id"`
+	Name         string                    `json:"name"`
+	Template     string                    `json:"template"`
+	TemplateName string                    `json:"templateName"`
+	EnvFiles     []string                  `json:"envFiles"`
+	Targets      []modules.StackTarget     `json:"targets"`
+	HostIDs      []string                  `json:"hostIds"`
+	PullAlways   bool                      `json:"pullAlways"`
+	RemovedHosts []string                  `json:"removedHosts,omitempty"`
+	StopResults  []modules.StackHostResult `json:"stopResults,omitempty"`
 }
 
 type envFileDetail struct {
@@ -203,6 +208,7 @@ func (s *Server) deploymentView(cfg modules.StacksConfig, id string) deploymentV
 		EnvFiles:     envs,
 		Targets:      targets,
 		HostIDs:      hostIDs,
+		PullAlways:   dep.PullAlways,
 	}
 }
 
@@ -591,16 +597,29 @@ func (s *Server) createDeployment(r *http.Request) (int, any, error) {
 		return 0, nil, apperr.New(400, "name is required")
 	}
 	id := modules.Slugify(name)
-	err := modules.SaveStacksWithFiles(s.opts.Store, func(cfg *modules.StacksConfig) error {
+	dep := modules.Deployment{
+		Name:       name,
+		Template:   strings.TrimSpace(in.Template),
+		EnvFiles:   in.EnvFiles,
+		Targets:    toStackTargets(in.Targets),
+		PullAlways: in.PullAlways,
+	}
+	// Creating a deployment deploys it immediately, so refuse to save one that
+	// could never run. Preflight reads attachments, so run it before the locked
+	// config update instead of inside the store callback.
+	current, err := modules.LoadStacks(s.opts.Store)
+	if err != nil {
+		return 0, nil, apperr.New(500, "stack config: %v", err)
+	}
+	current.Deployments[id] = dep
+	if err := modules.PreflightDeployment(s.opts.Store, current, dep); err != nil {
+		return 0, nil, err
+	}
+	err = modules.SaveStacksWithFiles(s.opts.Store, func(cfg *modules.StacksConfig) error {
 		if _, ok := cfg.Deployments[id]; ok {
 			return apperr.New(409, "a deployment with a similar name already exists")
 		}
-		cfg.Deployments[id] = modules.Deployment{
-			Name:     name,
-			Template: strings.TrimSpace(in.Template),
-			EnvFiles: in.EnvFiles,
-			Targets:  toStackTargets(in.Targets),
-		}
+		cfg.Deployments[id] = dep
 		return nil
 	}, nil, nil)
 	if err != nil {
@@ -625,27 +644,60 @@ func (s *Server) updateDeployment(r *http.Request) (int, any, error) {
 	if err := decodeJSON(r, &in); err != nil {
 		return 0, nil, err
 	}
-	err := modules.SaveStacksWithFiles(s.opts.Store, func(cfg *modules.StacksConfig) error {
-		current, ok := cfg.Deployments[id]
-		if !ok {
+	current, err := modules.LoadStacks(s.opts.Store)
+	if err != nil {
+		return 0, nil, apperr.New(500, "stack config: %v", err)
+	}
+	existing, ok := current.Deployments[id]
+	if !ok {
+		return 0, nil, apperr.New(404, "deployment not found")
+	}
+	updated := existing
+	updated.Name = strings.TrimSpace(in.Name)
+	updated.Template = strings.TrimSpace(in.Template)
+	updated.EnvFiles = in.EnvFiles
+	updated.Targets = toStackTargets(in.Targets)
+	updated.PullAlways = in.PullAlways
+
+	// Hosts that were targets before this update and are not targets after it.
+	// The UI confirms the removal before it sets StopRemoved.
+	var removed []string
+	if in.StopRemoved {
+		was := map[string]bool{}
+		for _, hostID := range current.ResolveHostIDs(s.opts.Store, existing.Targets) {
+			was[hostID] = true
+		}
+		for _, hostID := range current.ResolveHostIDs(s.opts.Store, updated.Targets) {
+			delete(was, hostID)
+		}
+		removed = slices.Sorted(maps.Keys(was))
+	}
+
+	err = modules.SaveStacksWithFiles(s.opts.Store, func(cfg *modules.StacksConfig) error {
+		if _, ok := cfg.Deployments[id]; !ok {
 			return apperr.New(404, "deployment not found")
 		}
-		current.Name = strings.TrimSpace(in.Name)
-		current.Template = strings.TrimSpace(in.Template)
-		current.EnvFiles = in.EnvFiles
-		current.Targets = toStackTargets(in.Targets)
-		cfg.Deployments[id] = current
+		cfg.Deployments[id] = updated
 		return nil
 	}, nil, nil)
 	if err != nil {
 		return 0, nil, err
+	}
+
+	var stopResults []modules.StackHostResult
+	if len(removed) > 0 {
+		stopResults = modules.StopProjectOnHosts(&modules.Context{Store: s.opts.Store, Vault: s.opts.Vault}, id, removed)
+		_ = s.opts.Store.Audit("container.deployment.targets.remove", updated.Name, id, "system")
 	}
 	cfg, err := modules.LoadStacks(s.opts.Store)
 	if err != nil {
 		return 0, nil, apperr.New(500, "stack config: %v", err)
 	}
 	_ = s.opts.Store.Audit("container.deployment.update", cfg.Deployments[id].Name, id, "system")
-	return http.StatusOK, s.deploymentView(cfg, id), nil
+	view := s.deploymentView(cfg, id)
+	view.RemovedHosts = removed
+	view.StopResults = stopResults
+	return http.StatusOK, view, nil
 }
 
 func (s *Server) deleteDeployment(r *http.Request) (int, any, error) {
@@ -663,23 +715,7 @@ func (s *Server) deleteDeployment(r *http.Request) (int, any, error) {
 	if !ok {
 		return 0, nil, apperr.New(404, "deployment not found")
 	}
-	results, err := modules.StopStackOnHosts(&modules.Context{Store: s.opts.Store, Vault: s.opts.Vault}, id)
-	if err != nil {
-		return 0, nil, err
-	}
-	// Stopping is best effort. A host that is unreachable or already has no
-	// containers must not block removing the definition; report those hosts.
-	warnings := []string{}
-	for _, res := range results {
-		if res.OK {
-			continue
-		}
-		msg := res.Error
-		if msg == "" {
-			msg = "failed"
-		}
-		warnings = append(warnings, fmt.Sprintf("%s (%s)", res.HostName, msg))
-	}
+	hostIDs := cfg.ResolveHostIDs(s.opts.Store, dep.Targets)
 	err = modules.SaveStacksWithFiles(s.opts.Store, func(cfg *modules.StacksConfig) error {
 		delete(cfg.Deployments, id)
 		return nil
@@ -688,12 +724,18 @@ func (s *Server) deleteDeployment(r *http.Request) (int, any, error) {
 		return 0, nil, err
 	}
 	_ = s.opts.Store.Audit("container.deployment.delete", dep.Name, id, "system")
-	resp := map[string]any{"ok": true}
-	if len(warnings) > 0 {
-		resp["hosts"] = results
-		resp["warnings"] = warnings
-	}
-	return http.StatusOK, resp, nil
+	// Deleting must not wait on unreachable hosts. The definition is gone now;
+	// remote cleanup is best effort and runs in the background.
+	go func() {
+		ctx := &modules.Context{Store: s.opts.Store, Vault: s.opts.Vault}
+		for _, res := range modules.CleanupDeletedProject(ctx, id, hostIDs) {
+			if !res.OK {
+				log.Printf("stack cleanup %s on %s failed: %s", id, res.HostName, res.Error)
+			}
+		}
+		_ = s.opts.Store.Audit("container.deployment.cleanup", dep.Name, id, "system")
+	}()
+	return http.StatusOK, map[string]any{"ok": true}, nil
 }
 
 func validateEnvSecretValue(value string) error {

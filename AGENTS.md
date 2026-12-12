@@ -180,7 +180,7 @@ per-module install scripts or duplicate checks.
 
 - Per-deployment export/download (a zip of `compose.yaml` plus selected env
   files). The controller layout is already portable for manual copying.
-- Image update/rollback and a per-deployment pull policy.
+- Image update/rollback and a pull policy beyond the force re-pull toggle.
 - Async deploy with a log stream; deploys are currently synchronous and capped
   at four minutes.
 - Live container status per deployment; discovery only reports project presence.

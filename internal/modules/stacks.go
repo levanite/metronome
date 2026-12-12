@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"os"
 	"os/exec"
@@ -24,17 +25,18 @@ import (
 const (
 	// composeBinary is the controller-side Compose client. The image ships the
 	// standalone binary; the module is gated on it in capabilities.
-	composeBinary      = "docker-compose"
-	stackComposeName   = "compose.yaml"
-	stackEnvName       = ".env"
-	staticEnvName      = "stack.env"
-	sharedEnvDir       = "env"
-	envSecretPrefix    = "stack-env-secret/"
-	StackComposeMax    = 128_000
-	StackEnvMax        = 128_000
-	stackConfigMax     = 220_000
-	EnvSecretValueMax  = 8_192
-	stackDeployTimeout = 4 * time.Minute
+	composeBinary       = "docker-compose"
+	stackComposeName    = "compose.yaml"
+	stackEnvName        = ".env"
+	staticEnvName       = "stack.env"
+	sharedEnvDir        = "env"
+	envSecretPrefix     = "stack-env-secret/"
+	StackComposeMax     = 128_000
+	StackEnvMax         = 128_000
+	stackConfigMax      = 220_000
+	EnvSecretValueMax   = 8_192
+	stackDeployTimeout  = 4 * time.Minute
+	stackCleanupTimeout = 90 * time.Second
 )
 
 var (
@@ -80,10 +82,11 @@ type EnvFile struct {
 // Deployment is one named run of a template: a Compose project on a set of
 // hosts with selected env files. Rerunning it is idempotent.
 type Deployment struct {
-	Name     string        `json:"name"`
-	Template string        `json:"template"`
-	EnvFiles []string      `json:"envFiles,omitempty"`
-	Targets  []StackTarget `json:"targets,omitempty"`
+	Name       string        `json:"name"`
+	Template   string        `json:"template"`
+	EnvFiles   []string      `json:"envFiles,omitempty"`
+	Targets    []StackTarget `json:"targets,omitempty"`
+	PullAlways bool          `json:"pullAlways,omitempty"`
 }
 
 // StacksConfig is the module config shape stored in modules/stacks.json.
@@ -970,6 +973,21 @@ func runCompose(target remote.Target, socketPath, project, dir string, deadline 
 	return text, nil
 }
 
+// stackProjectRunning reports whether a Compose project exists and has running
+// containers on the target daemon.
+func stackProjectRunning(target remote.Target, socketPath, project string) (bool, error) {
+	projects, err := listStackProjects(target, socketPath)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range projects {
+		if p.Name == project {
+			return strings.Contains(strings.ToLower(p.Status), "running"), nil
+		}
+	}
+	return false, nil
+}
+
 func shortest(a, b time.Duration) time.Duration {
 	if a < b {
 		return a
@@ -1017,6 +1035,17 @@ func inputID(input map[string]any, keys ...string) string {
 	return ""
 }
 
+// composeUpArgs is the Compose command for a deployment. --pull always makes
+// Compose fetch a moved tag (for example :latest) instead of reusing the local
+// image.
+func composeUpArgs(dep Deployment) []string {
+	args := []string{"up", "-d", "--remove-orphans"}
+	if dep.PullAlways {
+		args = append(args, "--pull", "always")
+	}
+	return args
+}
+
 func deployStack(ctx *Context, input map[string]any) (any, error) {
 	hostID, _ := input["hostId"].(string)
 	deploymentID := inputID(input, "deploymentId", "stackId")
@@ -1031,10 +1060,10 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 	if !ok {
 		return nil, apperr.New(404, "deployment not found")
 	}
-	rawCompose := StackCompose(ctx.Store, dep.Template)
-	if strings.TrimSpace(rawCompose) == "" {
-		return nil, apperr.New(400, "template has no Compose file")
+	if err := PreflightDeployment(ctx.Store, cfg, dep); err != nil {
+		return nil, err
 	}
+	rawCompose := StackCompose(ctx.Store, dep.Template)
 	hosts, err := deploymentRunHosts(ctx, cfg, dep, hostID)
 	if err != nil {
 		return nil, err
@@ -1076,11 +1105,23 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 			return res
 		}
 		defer cleanup()
-		out, err := runCompose(target, sock.Path, project, dir, deadline, "up", "-d", "--remove-orphans")
+		out, err := runCompose(target, sock.Path, project, dir, deadline, composeUpArgs(dep)...)
 		if err != nil {
+			// Podman Compose can exit non-zero after the containers were created
+			// and started. Verify the project before declaring the host failed.
+			if time.Until(deadline) > 5*time.Second {
+				if running, checkErr := stackProjectRunning(target, sock.Path, project); checkErr == nil && running {
+					log.Printf("stack deploy %s on %s: compose reported an error but the project is running: %v", project, h.Name, err)
+					res.OK = true
+					res.Output = out
+					return res
+				}
+			}
+			log.Printf("stack deploy %s on %s failed: %v", project, h.Name, err)
 			res.Error = err.Error()
 			return res
 		}
+
 		res.OK = true
 		res.Output = out
 		return res
@@ -1113,7 +1154,7 @@ func downStack(ctx *Context, input map[string]any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	results := stopProjectOnHosts(ctx, deploymentID, hosts)
+	results := stopProjectOnHosts(ctx, deploymentID, hosts, time.Now().Add(stackDeployTimeout), nil)
 	_ = ctx.Store.Audit("stack.down", dep.Name, deploymentID, "system")
 	return map[string]any{
 		"deployment": deploymentID,
@@ -1123,30 +1164,51 @@ func downStack(ctx *Context, input map[string]any) (any, error) {
 	}, nil
 }
 
-// StopStackOnHosts stops a deployment on every host it targets. The server
-// calls it before deleting a definition so remote containers and networks are
-// removed first. Per-host failures are reported in the results.
-func StopStackOnHosts(ctx *Context, deploymentID string) ([]StackHostResult, error) {
-	cfg, err := LoadStacks(ctx.Store)
-	if err != nil {
-		return nil, apperr.New(400, "stack config: %v", err)
-	}
-	dep, ok := cfg.Deployments[deploymentID]
-	if !ok {
-		return nil, apperr.New(404, "deployment not found")
-	}
-	hosts := cfg.targetHosts(ctx.Store, dep.Targets)
-	return stopProjectOnHosts(ctx, deploymentID, hosts), nil
+// StopProjectOnHosts stops a Compose project on specific host ids, whether or
+// not they are still targets of the deployment. The server uses it to clean up
+// hosts that were removed from a deployment's targets.
+func StopProjectOnHosts(ctx *Context, project string, hostIDs []string) []StackHostResult {
+	return stopProjectOnHosts(ctx, project, hostsByID(ctx, hostIDs), time.Now().Add(stackDeployTimeout), nil)
 }
 
-func stopProjectOnHosts(ctx *Context, project string, hosts []store.Host) []StackHostResult {
-	deadline := time.Now().Add(stackDeployTimeout)
+// CleanupDeletedProject stops a deleted deployment's project on its former
+// targets. It skips the remaining hosts if a deployment with the same id is
+// recreated while cleanup is running. The caller runs it in the background so
+// deleting a definition does not wait on slow or unreachable hosts.
+func CleanupDeletedProject(ctx *Context, project string, hostIDs []string) []StackHostResult {
+	skip := func() bool {
+		cfg, err := LoadStacks(ctx.Store)
+		if err != nil {
+			return false
+		}
+		_, ok := cfg.Deployments[project]
+		return ok
+	}
+	return stopProjectOnHosts(ctx, project, hostsByID(ctx, hostIDs), time.Now().Add(stackCleanupTimeout), skip)
+}
+
+func hostsByID(ctx *Context, hostIDs []string) []store.Host {
+	hosts := make([]store.Host, 0, len(hostIDs))
+	for _, id := range hostIDs {
+		if h, ok := ctx.Store.GetHost(id); ok {
+			hosts = append(hosts, h)
+		}
+	}
+	return hosts
+}
+
+func stopProjectOnHosts(ctx *Context, project string, hosts []store.Host, deadline time.Time, skip func() bool) []StackHostResult {
 	return scanHosts(hosts, 4, func(h store.Host) StackHostResult {
 		res := StackHostResult{
 			HostID:   h.ID,
 			HostName: h.Name,
 			Address:  h.Address,
 			Username: h.Username,
+		}
+		if skip != nil && skip() {
+			res.OK = true
+			res.Output = "skipped: deployment was recreated"
+			return res
 		}
 		if time.Until(deadline) <= 0 {
 			res.Error = "stop budget exhausted before this host started"
@@ -1275,6 +1337,25 @@ func appendEnvSecrets(content string, secrets map[string]string) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// PreflightDeployment checks that a deployment can run at all: its template has
+// a Compose file and its targets resolve to at least one known host. It does not
+// open SSH connections; deploy reports per-host reachability failures.
+func PreflightDeployment(st *store.Store, cfg StacksConfig, dep Deployment) error {
+	if _, ok := cfg.Templates[dep.Template]; !ok {
+		return apperr.New(400, "deployment references unknown template %q", dep.Template)
+	}
+	if strings.TrimSpace(StackCompose(st, dep.Template)) == "" {
+		return apperr.New(400, "template has no Compose file; add one under Configurations")
+	}
+	if len(dep.Targets) == 0 {
+		return apperr.New(400, "deployment has no targets; select at least one host or group")
+	}
+	if len(cfg.ResolveHostIDs(st, dep.Targets)) == 0 {
+		return apperr.New(400, "deployment targets no known hosts")
+	}
+	return nil
 }
 
 func deploymentRunHosts(ctx *Context, cfg StacksConfig, dep Deployment, hostID string) ([]store.Host, error) {

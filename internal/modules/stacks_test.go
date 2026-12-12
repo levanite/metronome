@@ -27,6 +27,15 @@ func TestSlugify(t *testing.T) {
 	}
 }
 
+func TestComposeUpArgs(t *testing.T) {
+	if got := strings.Join(composeUpArgs(Deployment{}), " "); got != "up -d --remove-orphans" {
+		t.Fatalf("default args = %q", got)
+	}
+	if got := strings.Join(composeUpArgs(Deployment{PullAlways: true}), " "); got != "up -d --remove-orphans --pull always" {
+		t.Fatalf("pull args = %q", got)
+	}
+}
+
 func TestMergeEnvFilesLastWins(t *testing.T) {
 	content, warnings := mergeEnvFiles([]string{
 		"# base\nA=1\nB=2\nexport C=3\n",

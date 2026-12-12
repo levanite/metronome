@@ -15,6 +15,26 @@ function withHost(prev, host) {
   return { ...prev, hosts: prev.hosts.map((h) => (h.hostId === host.hostId ? host : h)) };
 }
 
+// withProject applies a deploy/down outcome to the cached discovery snapshot so
+// the row and drift state update before the next full scan completes.
+function withProject(prev, hostId, project, present) {
+  if (!prev || !Array.isArray(prev.hosts) || !project) return prev;
+  return {
+    ...prev,
+    hosts: prev.hosts.map((h) => {
+      if (h.hostId !== hostId) return h;
+      const projects = Array.isArray(h.projects) ? h.projects.filter((p) => p && p.name !== project) : [];
+      if (present) projects.push({ name: project, status: "running" });
+      const next = { ...h, projects };
+      if (present) {
+        next.ok = true;
+        next.error = "";
+      }
+      return next;
+    }),
+  };
+}
+
 const MODULE_UI = {
   wireguard: {
     glyph: () => mark("wireguard"),
@@ -58,13 +78,26 @@ const MODULE_UI = {
     autoAction: "discover",
     view: viewStacks,
     onStart: (actionId) => {
-      if (actionId === "deploy" || actionId === "down") modUi("stacks").runResult = null;
+      if (actionId === "deploy" || actionId === "down") {
+        modUi("stacks").runResult = null;
+        modUi("stacks").running = actionId;
+      }
+    },
+    onFinish: () => {
+      modUi("stacks").running = null;
     },
     onResult(prev, result, actionId) {
       if (actionId === "deploy" || actionId === "down") {
         // Keep the discovery snapshot and record the run for the selected stack.
         modUi("stacks").runResult = { ...(result && typeof result === "object" ? result : {}), action: actionId };
-        return prev;
+        const project = result && typeof result === "object" ? result.project || result.deployment : "";
+        let next = prev;
+        if (project && Array.isArray(result.hosts)) {
+          for (const host of result.hosts) {
+            if (host && host.ok) next = withProject(next, host.hostId, project, actionId === "deploy");
+          }
+        }
+        return next;
       }
       return result;
     },

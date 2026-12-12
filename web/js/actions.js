@@ -111,14 +111,17 @@ async function runModuleAction(moduleId, actionId, input = {}, opts = {}) {
       // in the background, so re-read shortly after to pick up the new state.
       setTimeout(() => loadModuleSnapshot(moduleId), 1200);
     }
+    return res;
   } catch (err) {
     if (err.code === "unauthorized") {
       await handleError(err);
-      return;
+      return null;
     }
     ms.error = err.message;
+    return null;
   } finally {
     ms.loading = false;
+    if (ui && ui.onFinish) ui.onFinish(actionId);
     renderPage();
   }
 }

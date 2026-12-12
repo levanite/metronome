@@ -194,6 +194,105 @@ func TestDeploymentValidationRejectsUnknownHost(t *testing.T) {
 	}
 }
 
+func TestDeploymentPullAlwaysAndTargetRemoval(t *testing.T) {
+	ts, _ := newTestServer(t, "")
+	hostA := createTestHost(t, ts, "edge-a")
+	hostB := createTestHost(t, ts, "edge-b")
+
+	status, template := call(t, ts, "POST", "/api/stacks/templates", map[string]any{
+		"name": "App", "compose": "services:\n  web:\n    image: nginx\n",
+	}, "")
+	if status != http.StatusCreated {
+		t.Fatalf("create template: %d %v", status, template)
+	}
+	templateID, _ := template["id"].(string)
+
+	status, deployment := call(t, ts, "POST", "/api/stacks/deployments", map[string]any{
+		"name": "App", "template": templateID, "pullAlways": true,
+		"targets": []map[string]any{{"type": "host", "id": hostA}, {"type": "host", "id": hostB}},
+	}, "")
+	if status != http.StatusCreated {
+		t.Fatalf("create deployment: %d %v", status, deployment)
+	}
+	deploymentID, _ := deployment["id"].(string)
+	if deployment["pullAlways"] != true {
+		t.Fatalf("pullAlways not saved: %v", deployment)
+	}
+
+	// Removing hostB confirms in the UI and asks the server to stop it there.
+	status, updated := call(t, ts, "PUT", "/api/stacks/deployments/"+deploymentID, map[string]any{
+		"name": "App", "template": templateID, "pullAlways": true, "stopRemoved": true,
+		"targets": []map[string]any{{"type": "host", "id": hostA}},
+	}, "")
+	if status != http.StatusOK {
+		t.Fatalf("update deployment: %d %v", status, updated)
+	}
+	if hosts, _ := updated["hostIds"].([]any); len(hosts) != 1 || hosts[0] != hostA {
+		t.Fatalf("hostIds after removal = %v", updated["hostIds"])
+	}
+	removed, _ := updated["removedHosts"].([]any)
+	if len(removed) != 1 || removed[0] != hostB {
+		t.Fatalf("removedHosts = %v", updated["removedHosts"])
+	}
+	results, _ := updated["stopResults"].([]any)
+	if len(results) != 1 {
+		t.Fatalf("stopResults = %v", updated["stopResults"])
+	}
+	result, _ := results[0].(map[string]any)
+	if result["hostId"] != hostB || result["ok"] == true {
+		t.Fatalf("stop result = %v", result)
+	}
+
+	// The saved view keeps the toggle and the reduced target set.
+	_, list := call(t, ts, "GET", "/api/stacks", nil, "")
+	deps, _ := list["deployments"].([]any)
+	view, _ := deps[0].(map[string]any)
+	if view["pullAlways"] != true {
+		t.Fatalf("listed pullAlways = %v", view["pullAlways"])
+	}
+}
+
+func TestDeploymentCreateRequiresRunnableConfig(t *testing.T) {
+	ts, _ := newTestServer(t, "")
+	hostID := createTestHost(t, ts, "edge-1")
+
+	// A template without a Compose file cannot be deployed.
+	status, template := call(t, ts, "POST", "/api/stacks/templates", map[string]any{"name": "Empty"}, "")
+	if status != http.StatusCreated {
+		t.Fatalf("create template: %d %v", status, template)
+	}
+	templateID, _ := template["id"].(string)
+	status, body := call(t, ts, "POST", "/api/stacks/deployments", map[string]any{
+		"name": "Empty", "template": templateID,
+		"targets": []map[string]any{{"type": "host", "id": hostID}},
+	}, "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("empty compose: expected 400, got %d %v", status, body)
+	}
+
+	// A deployment with no targets cannot be deployed either.
+	status, template = call(t, ts, "POST", "/api/stacks/templates", map[string]any{"name": "App", "compose": "services: {}"}, "")
+	if status != http.StatusCreated {
+		t.Fatalf("create template: %d %v", status, template)
+	}
+	templateID, _ = template["id"].(string)
+	status, body = call(t, ts, "POST", "/api/stacks/deployments", map[string]any{
+		"name": "No targets", "template": templateID,
+	}, "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("no targets: expected 400, got %d %v", status, body)
+	}
+
+	// An empty group resolves to no hosts.
+	status, body = call(t, ts, "POST", "/api/stacks/deployments", map[string]any{
+		"name": "Empty group", "template": templateID,
+		"targets": []map[string]any{{"type": "group", "name": "empty-group"}},
+	}, "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("empty group: expected 400, got %d %v", status, body)
+	}
+}
+
 func TestDeploymentRejectsUnknownTemplateAndEnv(t *testing.T) {
 	ts, _ := newTestServer(t, "")
 	status, body := call(t, ts, "POST", "/api/stacks/deployments", map[string]any{
@@ -217,6 +316,7 @@ func TestDeploymentRejectsUnknownTemplateAndEnv(t *testing.T) {
 
 func TestEnvRenameMovesAttachmentAndReferences(t *testing.T) {
 	ts, st := newTestServer(t, "")
+	hostID := createTestHost(t, ts, "edge-1")
 	status, env := call(t, ts, "POST", "/api/stacks/envs", map[string]any{"name": "old.env", "content": "A=1\n"}, "")
 	if status != http.StatusCreated {
 		t.Fatalf("create env: %d %v", status, env)
@@ -228,6 +328,7 @@ func TestEnvRenameMovesAttachmentAndReferences(t *testing.T) {
 	templateID, _ := template["id"].(string)
 	status, deployment := call(t, ts, "POST", "/api/stacks/deployments", map[string]any{
 		"name": "App", "template": templateID, "envFiles": []string{"old.env"},
+		"targets": []map[string]any{{"type": "host", "id": hostID}},
 	}, "")
 	if status != http.StatusCreated {
 		t.Fatalf("create deployment: %d %v", status, deployment)
@@ -319,7 +420,7 @@ func TestConfigEditorEditsContainerFiles(t *testing.T) {
 	}
 }
 
-func TestDeploymentDeleteReportsStopFailures(t *testing.T) {
+func TestDeploymentDeleteRemovesDefinition(t *testing.T) {
 	ts, st := newTestServer(t, "")
 	hostID := createTestHost(t, ts, "edge-1")
 
@@ -337,6 +438,8 @@ func TestDeploymentDeleteReportsStopFailures(t *testing.T) {
 	}
 	deploymentID, _ := deployment["id"].(string)
 
+	// Delete removes the definition without waiting for unreachable hosts;
+	// remote cleanup runs in the background.
 	status, body := call(t, ts, "DELETE", "/api/stacks/deployments/"+deploymentID, nil, "")
 	if status != http.StatusOK {
 		t.Fatalf("delete with unreachable host: %d %v", status, body)
@@ -344,7 +447,8 @@ func TestDeploymentDeleteReportsStopFailures(t *testing.T) {
 	if _, ok := st.Attachment("stacks/" + templateID + "/compose.yaml"); !ok {
 		t.Fatal("template attachment should outlive the deployment")
 	}
-	if warnings, _ := body["warnings"].([]any); len(warnings) == 0 {
-		t.Fatalf("expected stop warnings: %v", body)
+	_, list := call(t, ts, "GET", "/api/stacks", nil, "")
+	if deps, _ := list["deployments"].([]any); len(deps) != 0 {
+		t.Fatalf("deployment still present: %v", list["deployments"])
 	}
 }

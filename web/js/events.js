@@ -27,6 +27,40 @@ function stackTargets(form) {
     .filter(Boolean);
 }
 
+function targetHostIDs(targets) {
+  const ids = new Set();
+  for (const target of targets) {
+    if (target.type === "host") ids.add(target.id);
+    else if (target.type === "group") {
+      for (const host of state.hosts) {
+        if (host.groupName === target.name) ids.add(host.id);
+      }
+    }
+  }
+  return ids;
+}
+
+function hostLabel(hostId) {
+  const host = state.hosts.find((h) => h.id === hostId);
+  return host ? host.name : hostId;
+}
+
+function deployToast(res) {
+  if (!res) {
+    toast("Deploy failed; see the message above", "error");
+    return;
+  }
+  const result = res.result;
+  const hosts = result && Array.isArray(result.hosts) ? result.hosts : [];
+  if (!hosts.length) {
+    toast("Deploy finished");
+    return;
+  }
+  const ok = hosts.filter((h) => h.ok).length;
+  if (ok === hosts.length) toast(`Deployed to ${ok} host${ok === 1 ? "" : "s"}`);
+  else toast(`Deployed to ${ok}/${hosts.length} hosts; see results`, "error");
+}
+
 async function checkProvisionTarget(hostId) {
   const p = modUi("wireguard").provision;
   if (!p) return;
@@ -368,23 +402,25 @@ document.addEventListener("click", async (event) => {
         openDeploymentEditor(null);
       } else if (action === "container-deployment-edit") {
         openDeploymentEditor(id);
+      } else if (action === "container-deployment-redeploy") {
+        if (!id) return;
+        const run = await runModuleAction("stacks", "deploy", { deploymentId: id });
+        deployToast(run);
+        await runModuleAction("stacks", "discover");
       } else if (action === "container-deployment-delete") {
         const deployment = state.containers.deployments.find((d) => d.id === id);
         if (!deployment) return;
         const got = await confirmModal({
           title: "Delete deployment",
           message: `Delete <strong>${esc(deployment.name)}</strong>?`,
-          detail: "Stopping runs first where possible; failures are reported but do not block deletion. Volumes are kept.",
+          detail: "The definition is removed immediately. Containers are stopped in the background where the host is reachable; volumes are kept.",
           confirmLabel: "Delete deployment",
           requireText: deployment.name,
         });
         if (!got) return;
         try {
-          const res = await api(`/api/stacks/deployments/${encodeURIComponent(id)}`, { method: "DELETE" });
+          await api(`/api/stacks/deployments/${encodeURIComponent(id)}`, { method: "DELETE" });
           toast("Deployment deleted");
-          if (res && Array.isArray(res.warnings) && res.warnings.length) {
-            toast(`Deleted; could not stop: ${res.warnings.join("; ")}`, "error");
-          }
           await loadAll();
           await runModuleAction("stacks", "discover");
         } catch (err) {
@@ -581,31 +617,66 @@ document.addEventListener("submit", async (event) => {
       const id = form.dataset.id || "";
       const isNew = !id;
       const f = new FormData(form);
+      const templateId = String(f.get("template") || "").trim();
+      const template = state.containers.templates.find((t) => t.id === templateId);
+      if (!template || !String(template.compose || "").trim()) {
+        toast("That template has no Compose file. Edit it under Configurations first.", "error");
+        return;
+      }
+      const targets = stackTargets(form);
+      if (!targets.length) {
+        toast("Select at least one host or group", "error");
+        return;
+      }
+      const existing = isNew ? null : state.containers.deployments.find((d) => d.id === id);
+      const nextHosts = targetHostIDs(targets);
+      const removedHosts = existing
+        ? (Array.isArray(existing.hostIds) ? existing.hostIds : []).filter((hostId) => !nextHosts.has(hostId))
+        : [];
+      if (removedHosts.length) {
+        const names = removedHosts.map(hostLabel).join(", ");
+        if (!confirm(`Stop and remove this stack from ${names}? Its containers and network are removed there; volumes are kept.`)) return;
+      }
+      const intent = event.submitter && event.submitter.value === "save" ? "save" : "deploy";
       const envFiles = Array.from(form.querySelectorAll('input[name="envFiles"]:checked')).map((node) => node.value);
       const body = {
         name: String(f.get("name") || "").trim(),
-        template: String(f.get("template") || "").trim(),
+        template: templateId,
         envFiles,
-        targets: stackTargets(form),
+        targets,
+        pullAlways: Boolean(form.querySelector('input[name="pullAlways"]')?.checked),
+        stopRemoved: removedHosts.length > 0,
       };
-      const submit = form.querySelector('button[type="submit"]');
-      if (submit) { submit.disabled = true; submit.textContent = "Saving..."; }
+      const buttons = Array.from(form.querySelectorAll('button[type="submit"]'));
+      const active = event.submitter || buttons[0];
+      const label = active ? active.textContent : "";
+      buttons.forEach((b) => { b.disabled = true; });
+      if (active) active.textContent = intent === "save" ? "Saving..." : isNew ? "Deploying..." : "Saving & redeploying...";
       try {
-        if (isNew) await api("/api/stacks/deployments", { method: "POST", body });
-        else await api(`/api/stacks/deployments/${encodeURIComponent(id)}`, { method: "PUT", body });
+        const saved = isNew
+          ? await api("/api/stacks/deployments", { method: "POST", body })
+          : await api(`/api/stacks/deployments/${encodeURIComponent(id)}`, { method: "PUT", body });
+        const stopFailures = Array.isArray(saved.stopResults) ? saved.stopResults.filter((r) => !r.ok) : [];
+        const deploymentId = isNew ? saved.id : id;
         closeModal();
-        toast(isNew ? "Deployment created" : "Deployment saved");
         await loadAll();
+        if (intent === "deploy") {
+          const run = await runModuleAction("stacks", "deploy", { deploymentId });
+          deployToast(run);
+        } else {
+          toast("Deployment saved");
+        }
         await runModuleAction("stacks", "discover");
+        if (stopFailures.length) {
+          toast(`Could not stop on ${stopFailures.map((r) => r.hostName || r.hostId).join(", ")}; check host access`, "error");
+        }
       } catch (err) {
         if (err.code === "unauthorized") {
           await handleError(err);
           return;
         }
-        if (submit) {
-          submit.disabled = false;
-          submit.textContent = isNew ? "Create deployment" : "Save deployment";
-        }
+        buttons.forEach((b) => { b.disabled = false; });
+        if (active) active.textContent = label;
         toast(err.message, "error");
       }
     } else if (form.classList.contains("container-resource-form")) {

@@ -13,8 +13,8 @@ Three separate things:
 - **Env files** are shared, user-named files. They are not owned by a template or
   deployment, so two deployments can apply the same file.
 - **Deployments** are a template plus selected env files (with their secrets)
-  and one or more targets. A deployment is the Compose project and can be rerun;
-  applying the same state twice changes nothing.
+  and one or more targets. A deployment is the Compose project. Creating one
+  deploys it immediately, and deploying again is idempotent.
 
 Secrets belong to env files: each env file can carry encrypted values that are
 injected as env lines when a deployment selects it.
@@ -52,6 +52,7 @@ attached secrets stay encrypted in the vault.
       "name": "Immich",
       "template": "immich",
       "envFiles": ["immich.env", "immich-edge.env"],
+      "pullAlways": true,
       "targets": [{ "type": "group", "name": "media" }]
     }
   }
@@ -73,7 +74,9 @@ deployment.
 ## Pages
 
 - **Overview** shows deployments with per-host status and any Compose projects on
-  the hosts that no deployment manages.
+  the hosts that no deployment manages. **Deploy new** saves the deployment and
+  deploys it in one step. A **Drift** card lists deployments whose Compose
+  project is missing from a reachable target and offers **Re-deploy broken**.
 - **Configurations** lists templates and shared env files. Both are edited in
   modals. A template that is used by a deployment cannot be deleted; deleting an
   env file removes it from every deployment that used it.
@@ -86,6 +89,22 @@ Discovery is automatic: it runs when the page opens, after a change, and every
 five minutes. There is no manual re-scan button.
 
 ## Deploy
+
+**Deploy new** takes a name, template, env files, and hosts or groups. Before
+saving, it checks that the template has a Compose file and that at least one
+target resolves to a known host. If the check passes, the deployment is saved
+and deployed to every target; there is no separate first deploy. Editing a
+deployment offers **Save only** and **Save & redeploy**.
+
+**Force re-pull images** (`pullAlways`) adds Compose `--pull always` on every
+deploy, so a moved tag such as `latest` is fetched again. Without it Compose
+reuses the image already on the host.
+
+Removing a host or group from the targets stops and removes the Compose project
+on the hosts that are no longer covered, after the UI asks for confirmation.
+This applies on any save, including **Save only**. Volumes are kept, and stop
+failures are reported without undoing the config change. Only current targets are
+deployed, so adding a host or group takes effect on the next deploy.
 
 The controller runs Compose against each target host's daemon. It finds a socket
 as the SSH login user, preferring rootless over rootful and Docker over Podman
@@ -164,10 +183,11 @@ tags, bind-mount paths, ports) should not add `env_file:`, and templates that us
 --remove-orphans`. It does not read the Compose file, so it still works when env
 values or bind mounts are incomplete. Volumes are kept.
 
-**Delete** asks for confirmation, tries to stop the deployment on every target,
-then removes the definition. Stop failures (an unreachable host, or no running
-containers) are reported but do not block deletion. The template, env files, and
-volumes are kept.
+**Delete** asks for confirmation and removes the definition immediately. It then
+stops the deployment on its former targets in the background, with a 90-second
+cleanup budget. Cleanup failures (an unreachable host, or no running containers)
+are logged and do not affect the deletion. The template, env files, and volumes
+are kept.
 
 Deleting a deployment leaves its template, env files, and secret values in place.
 The env files can be used by another deployment; delete them explicitly to
@@ -175,7 +195,21 @@ remove their secrets.
 
 Deploy and stop are synchronous and capped at four minutes for the whole run, so
 they fit inside the controller's HTTP timeout. Large image pulls that exceed that
-should be pre-pulled on the host.
+should be pre-pulled on the host. Delete returns immediately; remote cleanup runs
+in the background.
+
+## Drift
+
+The Overview compares each deployment with the latest discovery. A deployment is
+drifted when its Compose project (the deployment id) is missing on a target host
+that is reachable and has a usable daemon socket. A project that exists but is
+stopped, restarting, or unhealthy is not drift. Hosts that were not scanned or
+are unreachable are shown as not checked, not as drift.
+
+A drifted deployment appears in the **Drift** card with the missing hosts and a
+**Re-deploy broken** button. That runs the normal deploy, so Compose leaves
+unchanged containers in place. Drift follows the periodic discovery; after a
+deploy the page refreshes discovery instead of waiting for the next interval.
 
 ## Secrets
 
@@ -249,5 +283,6 @@ the reason and no projects.
 - Env secret value: 8 KB, single line.
 - Template and deployment ids are slugs of the name and cannot be changed by
   renaming.
-- A deployment cannot be deployed until its template has a Compose file and it
-  has at least one target.
+- Creating a deployment requires a template with a Compose file and at least
+  one target that resolves to a known host. A hand-edited deployment without
+  them is saved but cannot deploy.

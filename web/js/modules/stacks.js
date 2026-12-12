@@ -1,6 +1,6 @@
 import { state, modState, modUi } from "../state.js";
 import { asArray, esc, timeAgo } from "../util.js";
-import { section } from "../layout.js";
+import { section, driftRow, driftList } from "../layout.js";
 import { openModal, closeModal } from "../modal.js";
 import { api } from "../api.js";
 
@@ -37,14 +37,15 @@ function overviewView(ui, ms) {
   const deployments = asArray(state.containers.deployments);
   const rows = deployments.length
     ? deployments.map((dep) => deploymentRow(dep, ms)).join("")
-    : `<p class="empty small">No deployments yet. Run a template to start one.</p>`;
-  const main = section("Deployments", `<p class="hint">Live projects on each target host. Deploy is idempotent; Stop keeps volumes.</p>
+    : `<p class="empty small">No stacks yet. Deploy one to get started.</p>`;
+  const main = section("Deployments", `<p class="hint">Live projects on each target host. Change a deployment and choose Save &amp; redeploy to apply it; Stop keeps volumes.</p>
+    ${runProgress(ui)}
     ${runResult(ui)}
     <div class="deployment-list">${rows}</div>
     ${unmanagedSection(ms)}`, {
-    action: `<button class="btn primary" type="button" data-action="container-deployment-new">Run new</button>`,
+    action: `<button class="btn primary" type="button" data-action="container-deployment-new">Deploy new</button>`,
   });
-  return main;
+  return driftNotice(ms) + main;
 }
 
 function deploymentRow(dep, ms) {
@@ -69,7 +70,6 @@ function deploymentRow(dep, ms) {
       <div class="deployment-hosts">${chips}</div>
     </div>
     <div class="action-row">
-      ${runForm("deploy", dep.id, "Deploy", "xs primary", ms.loading || !canRun)}
       ${runForm("down", dep.id, "Stop", "xs ghost", ms.loading || !canRun)}
       <button class="btn xs" type="button" data-action="container-deployment-edit" data-id="${esc(dep.id)}">Edit</button>
       <button class="btn xs danger" type="button" data-action="container-deployment-delete" data-id="${esc(dep.id)}">Delete</button>
@@ -92,18 +92,28 @@ function unmanagedSection(ms) {
     <p class="hint">Found on the daemons but not managed by a deployment here.</p>${list}</div>`;
 }
 
+function projectState(scan, projectId) {
+  if (!scan) return { state: "unscanned" };
+  if (scan.error) return { state: "unreachable", detail: scan.error };
+  if (!scan.socket) return { state: "no-socket", detail: "no daemon socket" };
+  const project = asArray(scan.projects).find((p) => p && p.name === projectId);
+  return project ? { state: "present", project } : { state: "missing" };
+}
+
 function deploymentStatus(dep, ms) {
   const discovery = new Map(asArray(ms.data && ms.data.hosts).map((h) => [h.hostId, h]));
   const states = asArray(dep.hostIds).map((hostId) => {
-    const scan = discovery.get(hostId);
-    if (!scan) return { hostId, label: "not scanned", tone: "unknown" };
-    if (scan.error) return { hostId, label: "error", tone: "down" };
-    if (!scan.socket) return { hostId, label: "no daemon socket", tone: "down" };
-    const project = asArray(scan.projects).find((p) => p && p.name === dep.id);
-    if (!project) return { hostId, label: "not deployed", tone: "unknown" };
-    const running = /running/i.test(project.status || "");
-    return { hostId, label: running ? "running" : "stopped", tone: running ? "up" : "unknown" };
+    const found = projectState(discovery.get(hostId), dep.id);
+    if (found.state === "unscanned") return { hostId, state: found.state, label: "not scanned", tone: "unknown" };
+    if (found.state === "unreachable") return { hostId, state: found.state, label: "error", tone: "down" };
+    if (found.state === "no-socket") return { hostId, state: found.state, label: found.detail, tone: "down" };
+    if (found.state === "missing") return { hostId, state: found.state, label: "not deployed", tone: "unknown" };
+    const running = /running/i.test(found.project.status || "");
+    return { hostId, state: found.state, label: running ? "running" : "stopped", tone: running ? "up" : "unknown" };
   });
+  // A project missing on any reachable target is drift, even if the others run.
+  // Skip it while a deploy or scan is in flight so the row does not flicker.
+  if (!ms.loading && states.some((s) => s.state === "missing")) return { overall: "drifted", tone: "down", hosts: states };
   let overall = "not deployed";
   let tone = "unknown";
   if (states.some((s) => s.tone === "up")) {
@@ -116,6 +126,44 @@ function deploymentStatus(dep, ms) {
     tone = "down";
   }
   return { overall, tone, hosts: states };
+}
+
+// Drift is a missing Compose project on a reachable target. A project that is
+// present but stopped or unhealthy is not drift.
+function driftNotice(ms) {
+  const deployments = asArray(state.containers.deployments);
+  if (!ms.data || ms.loading || !deployments.length) return "";
+  const discovery = new Map(asArray(ms.data.hosts).map((h) => [h.hostId, h]));
+  const hosts = hostMap();
+  const rows = [];
+  let missingTotal = 0;
+  let presentTotal = 0;
+  let uncheckedTotal = 0;
+  for (const dep of deployments) {
+    const missing = [];
+    const unchecked = [];
+    for (const hostId of asArray(dep.hostIds)) {
+      const found = projectState(discovery.get(hostId), dep.id);
+      if (found.state === "missing") missing.push(hostId);
+      else if (found.state === "present") presentTotal += 1;
+      else unchecked.push(hostId);
+    }
+    uncheckedTotal += unchecked.length;
+    if (!missing.length) continue;
+    missingTotal += missing.length;
+    const names = (ids) => ids.map((id) => hosts.get(id)?.name || id).join(", ");
+    const detail = `missing on ${names(missing)}${unchecked.length ? ` · not checked: ${names(unchecked)}` : ""}`;
+    const action = `<button class="btn xs primary" type="button" data-action="container-deployment-redeploy" data-id="${esc(dep.id)}" ${ms.loading ? "disabled" : ""}>Re-deploy broken</button>`;
+    rows.push(driftRow({ label: dep.name, tag: "not deployed", detail, actions: action }));
+  }
+  if (rows.length) {
+    const hint = `${missingTotal} host${missingTotal === 1 ? "" : "s"} missing the Compose project. Stopped or unhealthy containers are not drift.`;
+    return driftList(rows, { hint });
+  }
+  // Only claim everything is present when at least one target was checked.
+  if (presentTotal && !uncheckedTotal) return driftList(rows, { empty: "Deployments are present on their target hosts." });
+  if (presentTotal) return driftList(rows, { empty: `No drift found; ${uncheckedTotal} host${uncheckedTotal === 1 ? " was" : "s were"} not checked.` });
+  return "";
 }
 
 function resourceView(kind, ms) {
@@ -275,14 +323,14 @@ export function openDeploymentEditor(id) {
   if (!templates.length) {
     openModal({
       owner: "containers",
-      title: "New deployment",
+      title: "Deploy new",
       subtitle: "A template is required first.",
-      body: `<p class="muted">Create a template under Configurations, then run it here.</p><div class="modal-actions"><button class="btn ghost" type="button" data-modal-close>Close</button></div>`,
+      body: `<p class="muted">Create a template under Configurations, then deploy it here.</p><div class="modal-actions"><button class="btn ghost" type="button" data-modal-close>Close</button></div>`,
     });
     return;
   }
   const templateOptions = templates
-    .map((t) => `<option value="${esc(t.id)}" ${deployment && deployment.template === t.id ? "selected" : ""}>${esc(t.name)}</option>`)
+    .map((t) => `<option value="${esc(t.id)}" ${deployment && deployment.template === t.id ? "selected" : ""}>${esc(t.name)}${String(t.compose || "").trim() ? "" : " (no Compose file)"}</option>`)
     .join("");
   const selectedEnvs = new Set(asArray(deployment && deployment.envFiles));
   const envChecks = asArray(state.containers.envFiles)
@@ -312,7 +360,13 @@ export function openDeploymentEditor(id) {
       <p class="hint">Secrets are attached to env files. Edit an env file under Configurations to add them.</p>
     </div>
     <div class="stack-block">
+      <div class="target-head"><span class="strong small">Deploy options</span><span class="muted small">Applies to every deploy</span></div>
+      <label class="check-row"><input type="checkbox" name="pullAlways" ${deployment && deployment.pullAlways ? "checked" : ""}><span>Force re-pull images</span></label>
+      <p class="hint">Adds <span class="mono">--pull always</span> to Compose, so a moved tag such as <span class="mono">:latest</span> is fetched again instead of reusing the host's local image.</p>
+    </div>
+    <div class="stack-block">
       <div class="target-head"><span class="strong small">Targets</span><span class="muted small">Each host runs its own Compose project</span></div>
+      <p class="hint">Removing a host stops and removes the stack there after you confirm. Volumes are kept.</p>
       <div class="stack-subhead">Groups</div>
       <div class="target-chips">${groupChecks || `<p class="muted small">No groups.</p>`}</div>
       <div class="stack-subhead">Hosts</div>
@@ -320,10 +374,17 @@ export function openDeploymentEditor(id) {
     </div>
     <div class="modal-actions">
       <button class="btn ghost" type="button" data-modal-close>Cancel</button>
-      <button class="btn primary" type="submit">${deployment ? "Save deployment" : "Create deployment"}</button>
+      ${deployment ? `<button class="btn ghost" type="submit" value="save">Save only</button>` : ""}
+      <button class="btn primary" type="submit" value="deploy">${deployment ? "Save &amp; redeploy" : "Deploy"}</button>
     </div>
   </form>`;
-  openModal({ owner: "containers", title: deployment ? "Edit deployment" : "Run new", subtitle: "A template plus env files on one or more targets.", body, size: "lg" });
+  openModal({
+    owner: "containers",
+    title: deployment ? "Edit deployment" : "Deploy new",
+    subtitle: deployment ? "Redeploy applies the change to every target; Save only stores the config." : "Choose a template, env files, and targets. Deploy starts as soon as you confirm.",
+    body,
+    size: "lg",
+  });
 }
 
 export function openResourceCreate(kind) {
@@ -371,6 +432,12 @@ export function envSecretRowHTML(secret = {}) {
 }
 
 /* ---------------- Helpers ---------------- */
+
+function runProgress(ui) {
+  if (ui.running === "deploy") return `<div class="stack-run-result"><div class="muted small">Deploying to the selected hosts…</div></div>`;
+  if (ui.running === "down") return `<div class="stack-run-result"><div class="muted small">Stopping on the selected hosts…</div></div>`;
+  return "";
+}
 
 function runResult(ui) {
   const result = ui.runResult;
