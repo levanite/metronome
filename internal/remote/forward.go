@@ -1,9 +1,11 @@
 package remote
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -82,9 +84,13 @@ func ForwardUnix(t Target, remoteSocket string, timeout time.Duration) (*Tunnel,
 	}
 	go tun.serve()
 
+	start := time.Now()
 	if err := tun.probe(timeout); err != nil {
 		tun.Stop()
 		return nil, err
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		log.Printf("ssh forward setup took %s", elapsed.Round(100*time.Millisecond))
 	}
 	return tun, nil
 }
@@ -157,9 +163,14 @@ func (t *Tunnel) probe(timeout time.Duration) error {
 	if _, err := io.WriteString(conn, pingRequest); err != nil {
 		return err
 	}
-	data, readErr := io.ReadAll(io.LimitReader(conn, 4096))
-	text := string(data)
-	if strings.Contains(text, "OK") || strings.Contains(text, " 200 ") {
+	if _, err := io.WriteString(conn, pingRequest); err != nil {
+		return err
+	}
+	// Read only the status line. Waiting for EOF holds the probe open until the
+	// read deadline because the daemon may keep the connection alive.
+	line, readErr := bufio.NewReader(io.LimitReader(conn, 4096)).ReadString('\n')
+	text := string(line)
+	if strings.Contains(text, " 200 ") || strings.Contains(text, "OK") {
 		return nil
 	}
 	if msg := t.takeErr(); msg != "" {

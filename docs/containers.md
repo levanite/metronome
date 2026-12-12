@@ -136,6 +136,13 @@ The proxy runs in the user's shell rather than having sshd open the socket, so
 SELinux policy does not need to grant `sshd_session_t` access to the daemon
 socket.
 
+The socket probe and each daemon connection use a direct SSH session, with unused
+auth methods disabled. The probe reads only the daemon's status line, so it does
+not wait for the connection to close. The probe result is cached for 60 seconds
+(30 seconds for a failure), and the project and resource scans run concurrently
+with a 10-second forward bound and a 10-second daemon request bound. Projects are
+read from the daemon API (`/containers/json`), not the Compose CLI.
+
 Nothing is copied to the host. Container images are pulled by the host's daemon,
 not by the controller.
 

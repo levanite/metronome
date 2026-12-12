@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"homelab/internal/apperr"
@@ -25,18 +27,23 @@ import (
 const (
 	// composeBinary is the controller-side Compose client. The image ships the
 	// standalone binary; the module is gated on it in capabilities.
-	composeBinary       = "docker-compose"
-	stackComposeName    = "compose.yaml"
-	stackEnvName        = ".env"
-	staticEnvName       = "stack.env"
-	sharedEnvDir        = "env"
-	envSecretPrefix     = "stack-env-secret/"
-	StackComposeMax     = 128_000
-	StackEnvMax         = 128_000
-	stackConfigMax      = 220_000
-	EnvSecretValueMax   = 8_192
-	stackDeployTimeout  = 4 * time.Minute
-	stackCleanupTimeout = 90 * time.Second
+	composeBinary         = "docker-compose"
+	stackComposeName      = "compose.yaml"
+	stackEnvName          = ".env"
+	staticEnvName         = "stack.env"
+	sharedEnvDir          = "env"
+	envSecretPrefix       = "stack-env-secret/"
+	StackComposeMax       = 128_000
+	StackEnvMax           = 128_000
+	stackConfigMax        = 220_000
+	EnvSecretValueMax     = 8_192
+	stackDeployTimeout    = 4 * time.Minute
+	stackCleanupTimeout   = 90 * time.Second
+	stackProbeTTL         = 60 * time.Second
+	stackProbeErrorTTL    = 30 * time.Second
+	stackProbeTimeout     = 8 * time.Second
+	stackDiscoveryTimeout = 10 * time.Second
+	stackRequestTimeout   = 10 * time.Second
 )
 
 var (
@@ -675,12 +682,23 @@ func remapStackTargets(targets []StackTarget, ids map[string]string) []StackTarg
 func discoverStacks(ctx *Context, input map[string]any) (any, error) {
 	hostID, _ := input["hostId"].(string)
 	hosts := selectHosts(ctx.Store, hostID)
-	results := scanHosts(hosts, 6, func(h store.Host) StackHost {
-		return scanStackHost(h, ctx.Store, ctx.Vault)
-	})
-	resources := scanHosts(hosts, 6, func(h store.Host) StackResources {
-		return scanHostResources(h, ctx.Store, ctx.Vault)
-	})
+	results := make([]StackHost, 0, len(hosts))
+	resources := make([]StackResources, 0, len(hosts))
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		results = scanHosts(hosts, 6, func(h store.Host) StackHost {
+			return scanStackHost(h, ctx.Store, ctx.Vault)
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		resources = scanHosts(hosts, 6, func(h store.Host) StackResources {
+			return scanHostResources(h, ctx.Store, ctx.Vault)
+		})
+	}()
+	wg.Wait()
 	return StackDiscovery{
 		ReadOnly:  true,
 		Notice:    "Read-only. Detects each host's daemon socket, Compose projects, networks, and volumes through it.",
@@ -702,12 +720,12 @@ func scanHostResources(host store.Host, st *store.Store, v *vault.Vault) StackRe
 		res.Error = err.Error()
 		return res
 	}
-	sock, err := stackHostSocket(target)
+	sock, err := stackHostSocket(host, target)
 	if err != nil {
 		res.Error = err.Error()
 		return res
 	}
-	networks, volumes, err := readHostResources(target, sock.Path)
+	networks, volumes, err := readHostResources(target, sock.Path, stackDiscoveryTimeout)
 	res.Networks = networks
 	res.Volumes = volumes
 	if err != nil {
@@ -730,7 +748,7 @@ func scanStackHost(host store.Host, st *store.Store, v *vault.Vault) StackHost {
 		res.Error = err.Error()
 		return res
 	}
-	engine, sockets, err := probeStackHost(target)
+	engine, sockets, err := probeStackHostCached(host, target)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -748,7 +766,7 @@ func scanStackHost(host store.Host, st *store.Store, v *vault.Vault) StackHost {
 		res.Error = "daemon socket is not accessible to the SSH user"
 		return res
 	}
-	projects, err := listStackProjects(target, sock.Path)
+	projects, err := listStackProjects(target, sock.Path, stackDiscoveryTimeout)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -819,7 +837,7 @@ func stackSocketRank(s stackSocket) int {
 // probeStackHost reads the engine versions and daemon sockets as the SSH login
 // user, because the socket forward also runs as that user.
 func probeStackHost(target remote.Target) (string, []stackSocket, error) {
-	out, err := remote.RunUser(target, stackSocketScript())
+	out, err := remote.RunUserTimeout(target, stackSocketScript(), stackProbeTimeout)
 	if err != nil {
 		return "", nil, err
 	}
@@ -832,31 +850,68 @@ func probeStackHost(target remote.Target) (string, []stackSocket, error) {
 	return strings.TrimSpace(sections["@@ENGINE"]), parseStackSockets(sections["@@SOCKETS"]), nil
 }
 
-func probeStackSockets(target remote.Target) ([]stackSocket, error) {
-	_, sockets, err := probeStackHost(target)
-	return sockets, err
+// stackProbeEntry caches one host's daemon probe. Discovery, deploy, and stop all
+// need it, and repeating the probe costs a full SSH round trip.
+type stackProbeEntry struct {
+	engine  string
+	sockets []stackSocket
+	err     error
+	at      time.Time
 }
 
-func parseStackProjects(raw string) []StackProject {
-	out := []StackProject{}
-	if strings.TrimSpace(raw) == "" {
-		return out
+var stackProbeCache sync.Map
+var stackProbeLocks sync.Map
+
+func stackProbeKey(h store.Host) string {
+	return fmt.Sprintf("%s\x00%s\x00%d\x00%s", h.ID, h.Address, h.Port, h.Username)
+}
+
+func stackProbeCached(key string) (string, []stackSocket, error, bool) {
+	value, ok := stackProbeCache.Load(key)
+	if !ok {
+		return "", nil, nil, false
 	}
-	var rows []struct {
-		Name        string `json:"Name"`
-		Status      string `json:"Status"`
-		ConfigFiles string `json:"ConfigFiles"`
+	entry := value.(stackProbeEntry)
+	ttl := stackProbeTTL
+	if entry.err != nil {
+		ttl = stackProbeErrorTTL
 	}
-	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
-		return out
+	if time.Since(entry.at) >= ttl {
+		return "", nil, nil, false
 	}
-	for _, row := range rows {
-		if strings.TrimSpace(row.Name) == "" {
-			continue
-		}
-		out = append(out, StackProject{Name: row.Name, Status: row.Status, ConfigFiles: row.ConfigFiles})
+	return entry.engine, entry.sockets, entry.err, true
+}
+
+func stackProbeLock(key string) *sync.Mutex {
+	if value, ok := stackProbeLocks.Load(key); ok {
+		return value.(*sync.Mutex)
 	}
-	return out
+	actual, _ := stackProbeLocks.LoadOrStore(key, &sync.Mutex{})
+	return actual.(*sync.Mutex)
+}
+
+// probeStackHostCached returns the probe from the short-lived cache, or probes
+// the host and stores the result. Per-host locking keeps discovery's two scans
+// from probing the same host at once. Errors are cached for less time than
+// success, so a host that comes back online is retried soon.
+func probeStackHostCached(h store.Host, target remote.Target) (string, []stackSocket, error) {
+	key := stackProbeKey(h)
+	if engine, sockets, err, ok := stackProbeCached(key); ok {
+		return engine, sockets, err
+	}
+	mu := stackProbeLock(key)
+	mu.Lock()
+	defer mu.Unlock()
+	if engine, sockets, err, ok := stackProbeCached(key); ok {
+		return engine, sockets, err
+	}
+	engine, sockets, err := probeStackHost(target)
+	stackProbeCache.Store(key, stackProbeEntry{engine: engine, sockets: sockets, err: err, at: time.Now()})
+	return engine, sockets, err
+}
+
+func forgetStackProbe(h store.Host) {
+	stackProbeCache.Delete(stackProbeKey(h))
 }
 
 func stackSocketScript() string {
@@ -895,27 +950,64 @@ func composeVersion() string {
 	return strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
 }
 
-// listStackProjects asks the target daemon for its Compose projects through a
-// forwarded socket.
-func listStackProjects(target remote.Target, socketPath string) ([]StackProject, error) {
-	tun, err := remote.ForwardUnix(target, socketPath, 20*time.Second)
+// listStackProjects groups the target daemon's containers by Compose project
+// through the daemon API.
+func listStackProjects(target remote.Target, socketPath string, timeout time.Duration) ([]StackProject, error) {
+	tun, err := remote.ForwardUnix(target, socketPath, timeout)
 	if err != nil {
 		return nil, err
 	}
 	defer tun.Stop()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, composeBinary, "ls", "--all", "--format", "json")
-	cmd.Env = remote.LocalEnv("DOCKER_HOST=unix://" + tun.Path)
-	out, err := cmd.Output()
+	client := daemonHTTP(tun.Path)
+	client.Timeout = stackRequestTimeout
+
+	data, err := daemonRequest(client, http.MethodGet, "/containers/json?all=1", nil)
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
-			return nil, errors.New(strings.TrimSpace(string(exitErr.Stderr)))
-		}
 		return nil, err
 	}
-	return parseStackProjects(string(out)), nil
+	var rows []struct {
+		Labels map[string]string `json:"Labels"`
+		State  string            `json:"State"`
+	}
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return nil, fmt.Errorf("containers: %w", err)
+	}
+
+	type project struct {
+		total       int
+		running     int
+		configFiles string
+	}
+	byName := map[string]*project{}
+	for _, row := range rows {
+		name := strings.TrimSpace(row.Labels["com.docker.compose.project"])
+		if name == "" {
+			continue
+		}
+		p := byName[name]
+		if p == nil {
+			p = &project{}
+			byName[name] = p
+		}
+		p.total++
+		if strings.EqualFold(row.State, "running") {
+			p.running++
+		}
+		if p.configFiles == "" {
+			p.configFiles = row.Labels["com.docker.compose.project.config_files"]
+		}
+	}
+
+	out := make([]StackProject, 0, len(byName))
+	for name, p := range byName {
+		status := fmt.Sprintf("exited(%d)", p.total)
+		if p.running > 0 {
+			status = fmt.Sprintf("running(%d)", p.running)
+		}
+		out = append(out, StackProject{Name: name, Status: status, ConfigFiles: p.configFiles})
+	}
+	slices.SortFunc(out, func(a, b StackProject) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
 }
 
 // writeStackProject writes the Compose file and every env file into a private
@@ -976,7 +1068,7 @@ func runCompose(target remote.Target, socketPath, project, dir string, deadline 
 // stackProjectRunning reports whether a Compose project exists and has running
 // containers on the target daemon.
 func stackProjectRunning(target remote.Target, socketPath, project string) (bool, error) {
-	projects, err := listStackProjects(target, socketPath)
+	projects, err := listStackProjects(target, socketPath, stackDiscoveryTimeout)
 	if err != nil {
 		return false, err
 	}
@@ -1092,7 +1184,7 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 			res.Error = err.Error()
 			return res
 		}
-		sock, err := stackHostSocket(target)
+		sock, err := stackHostSocket(h, target)
 		if err != nil {
 			res.Error = err.Error()
 			return res
@@ -1117,6 +1209,7 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 					return res
 				}
 			}
+			forgetStackProbe(h)
 			log.Printf("stack deploy %s on %s failed: %v", project, h.Name, err)
 			res.Error = err.Error()
 			return res
@@ -1219,13 +1312,14 @@ func stopProjectOnHosts(ctx *Context, project string, hosts []store.Host, deadli
 			res.Error = err.Error()
 			return res
 		}
-		sock, err := stackHostSocket(target)
+		sock, err := stackHostSocket(h, target)
 		if err != nil {
 			res.Error = err.Error()
 			return res
 		}
 		out, err := runComposeDown(target, sock.Path, project, deadline)
 		if err != nil {
+			forgetStackProbe(h)
 			res.Error = err.Error()
 			return res
 		}
@@ -1235,9 +1329,10 @@ func stopProjectOnHosts(ctx *Context, project string, hosts []store.Host, deadli
 	})
 }
 
-// stackHostSocket probes a host and returns its preferred usable socket.
-func stackHostSocket(target remote.Target) (stackSocket, error) {
-	sockets, err := probeStackSockets(target)
+// stackHostSocket returns a host's preferred usable socket, using the cached
+// probe when it is still fresh.
+func stackHostSocket(h store.Host, target remote.Target) (stackSocket, error) {
+	_, sockets, err := probeStackHostCached(h, target)
 	if err != nil {
 		return stackSocket{}, err
 	}

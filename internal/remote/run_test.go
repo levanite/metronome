@@ -57,6 +57,16 @@ func TestChildEnvDropsSecrets(t *testing.T) {
 	}
 }
 
+func TestSSHInvocationHasNoControlMaster(t *testing.T) {
+	_, keyArgs, _ := sshInvocation(Target{Address: "host", Port: 22, Username: "user", PrivateKey: "key"}, "/tmp")
+	_, passArgs, _ := sshInvocation(Target{Address: "host", Port: 22, Username: "user", Password: "pass"}, "/tmp")
+	for _, args := range [][]string{keyArgs, passArgs} {
+		if strings.Contains(strings.Join(args, " "), "ControlMaster") {
+			t.Fatalf("plain invocation should not multiplex: %q", strings.Join(args, " "))
+		}
+	}
+}
+
 func TestCappedBufferTruncates(t *testing.T) {
 	var b cappedBuffer
 	b.limit = 4

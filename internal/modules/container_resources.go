@@ -98,13 +98,14 @@ func daemonRequest(client *http.Client, method, path string, body any) ([]byte, 
 	return data, nil
 }
 
-func readHostResources(target remote.Target, socketPath string) ([]DaemonNetwork, []DaemonVolume, error) {
-	tun, err := remote.ForwardUnix(target, socketPath, daemonTimeout)
+func readHostResources(target remote.Target, socketPath string, timeout time.Duration) ([]DaemonNetwork, []DaemonVolume, error) {
+	tun, err := remote.ForwardUnix(target, socketPath, timeout)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer tun.Stop()
 	client := daemonHTTP(tun.Path)
+	client.Timeout = stackRequestTimeout
 
 	var rawNetworks []struct {
 		ID     string `json:"Id"`
@@ -161,7 +162,7 @@ func daemonForHost(ctx *Context, hostID string) (store.Host, remote.Target, stri
 	if err != nil {
 		return host, target, "", apperr.New(400, "%v", err)
 	}
-	sock, err := stackHostSocket(target)
+	sock, err := stackHostSocket(host, target)
 	if err != nil {
 		return host, target, "", apperr.New(400, "%v", err)
 	}

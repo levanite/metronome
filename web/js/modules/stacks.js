@@ -45,7 +45,16 @@ function overviewView(ui, ms) {
     ${unmanagedSection(ms)}`, {
     action: `<button class="btn primary" type="button" data-action="container-deployment-new">Deploy new</button>`,
   });
-  return driftNotice(ms) + main;
+  return scanErrorNotice(ms) + driftNotice(ms) + main;
+}
+
+function scanErrorNotice(ms) {
+  if (!ms.data) return "";
+  const rows = asArray(ms.data.hosts)
+    .filter((h) => h && h.error)
+    .map((h) => `<div class="kv"><span>${esc(h.hostName || h.hostId)}</span><span class="bad small">${esc(h.error)}</span></div>`);
+  if (!rows.length) return "";
+  return section("Scan errors", `<p class="hint">These hosts could not be read. Their deployments show as error until a scan succeeds.</p>${rows.join("")}`);
 }
 
 function deploymentRow(dep, ms) {
@@ -54,7 +63,7 @@ function deploymentRow(dep, ms) {
   const chips = status.hosts.length
     ? status.hosts.map((s) => {
         const host = hosts.get(s.hostId);
-        return `<span class="pill ${s.tone}" title="${esc(s.label)}">${esc(host ? host.name : s.hostId)}</span>`;
+        return `<span class="pill ${s.tone}" title="${esc(s.detail || s.label)}">${esc(host ? host.name : s.hostId)}</span>`;
       }).join(" ")
     : `<span class="muted small">no targets</span>`;
   const envs = asArray(dep.envFiles);
@@ -105,11 +114,11 @@ function deploymentStatus(dep, ms) {
   const states = asArray(dep.hostIds).map((hostId) => {
     const found = projectState(discovery.get(hostId), dep.id);
     if (found.state === "unscanned") return { hostId, state: found.state, label: "not scanned", tone: "unknown" };
-    if (found.state === "unreachable") return { hostId, state: found.state, label: "error", tone: "down" };
-    if (found.state === "no-socket") return { hostId, state: found.state, label: found.detail, tone: "down" };
-    if (found.state === "missing") return { hostId, state: found.state, label: "not deployed", tone: "unknown" };
+    if (found.state === "unreachable") return { hostId, state: found.state, label: "error", detail: found.detail, tone: "down" };
+    if (found.state === "no-socket") return { hostId, state: found.state, label: found.detail, detail: found.detail, tone: "down" };
+    if (found.state === "missing") return { hostId, state: found.state, label: "not deployed", detail: "Compose project is missing", tone: "unknown" };
     const running = /running/i.test(found.project.status || "");
-    return { hostId, state: found.state, label: running ? "running" : "stopped", tone: running ? "up" : "unknown" };
+    return { hostId, state: found.state, label: running ? "running" : "stopped", detail: found.project.status, tone: running ? "up" : "unknown" };
   });
   // A project missing on any reachable target is drift, even if the others run.
   // Skip it while a deploy or scan is in flight so the row does not flicker.
