@@ -131,7 +131,13 @@ function wgGraph(topo, effective) {
 function wgDrift(data) {
   const cfg = state.configDoc && state.configDoc.config && state.configDoc.config.wireguard;
   const desired = cfg && typeof cfg === "object" ? cfg : {};
-  const keys = Object.keys(desired).filter((k) => k !== "hooks" && k !== "interfaces" && k.includes("/"));
+  const keys = Object.keys(desired).filter((k) => {
+    if (k === "hooks" || k === "interfaces" || !k.includes("/")) return false;
+    // Read-only interfaces are owned outside wg-quick; config holds only the
+    // marker, so there is nothing to compare against discovery.
+    const entry = desired[k];
+    return !(entry && entry.readOnly);
+  });
   if (!keys.length) return "";
 
   const byHost = new Map(asArray(data.hosts).map((h) => [h.hostId, h]));

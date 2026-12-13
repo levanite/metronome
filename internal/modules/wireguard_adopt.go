@@ -67,10 +67,16 @@ func adoptWGPreview(ctx *Context, input map[string]any) (any, error) {
 	preview := AdoptPreview{Members: []AdoptMember{}}
 	for _, n := range nodes {
 		mode, path, warning := wgInterfaceKeyMode(n.Interface)
-		peers := desiredPeersFor(n.Interface, byKey)
+		readOnly := mode == "readonly"
 		existing, exists := cfg[wgConfigKey(n.Host.ID, n.Interface.Name)]
-		hasState := exists && wgHasDesiredState(existing)
-		newPeers, conflicts := countNewPeers(existing, peers)
+		hasState := exists && (readOnly || wgHasDesiredState(existing))
+		var newPeers int
+		var conflicts []string
+		peerCount := 0
+		if !readOnly {
+			newPeers, conflicts = countNewPeers(existing, desiredPeersFor(n.Interface, byKey))
+			peerCount = len(n.Interface.Peers)
+		}
 		if hasState {
 			preview.Merge++
 		} else {
@@ -87,13 +93,13 @@ func adoptWGPreview(ctx *Context, input map[string]any) (any, error) {
 			ListenPort: n.Interface.ListenPort,
 			PublicKey:  n.Interface.PublicKey,
 			Exists:     hasState,
-			Peers:      len(n.Interface.Peers),
+			Peers:      peerCount,
 			NewPeers:   newPeers,
 			Conflicts:  conflicts,
 			KeyMode:    mode,
 			KeyFile:    path,
 			KeyWarning: warning,
-			ReadOnly:   mode == "readonly",
+			ReadOnly:   readOnly,
 		})
 	}
 	return preview, nil
@@ -155,12 +161,24 @@ func adoptWG(ctx *Context, input map[string]any) (any, error) {
 	cfg := loadWireGuardConfig(ctx.Store)
 	byKey := interfaceKeyMap(nodes)
 	for i, st := range states {
-		peers := desiredPeersFor(st.Interface, byKey)
 		key := wgConfigKey(st.Host.ID, st.Interface.Name)
 		existing, exists := cfg[key]
+		if st.mode == "readonly" {
+			// The interface is owned outside wg-quick, so store only the marker.
+			// Nothing here is rendered or drift-tracked by the controller.
+			cfg[key] = wgDesiredInterface{ReadOnly: true}
+			if exists {
+				preview.Merge++
+			} else {
+				preview.Create++
+			}
+			preview.Members[i].Exists = exists
+			continue
+		}
+		peers := desiredPeersFor(st.Interface, byKey)
 		if exists && wgHasDesiredState(existing) {
 			added, conflicts := mergeDesiredPeers(&existing, peers)
-			existing.ReadOnly = st.Interface.ConfigFile == ""
+			existing.ReadOnly = false
 			if st.mode != "file" {
 				existing.PreservePrivateKey = true
 			}
@@ -177,7 +195,6 @@ func adoptWG(ctx *Context, input map[string]any) (any, error) {
 				ListenPort:         st.Interface.ListenPort,
 				PrivateKeyFile:     st.path,
 				PreservePrivateKey: st.mode != "file",
-				ReadOnly:           st.Interface.ConfigFile == "",
 				PostUp:             filterWGKeyHooks(st.Interface.PostUp),
 				PostDown:           st.Interface.PostDown,
 				Peers:              peers,

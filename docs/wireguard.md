@@ -97,9 +97,10 @@ interfaces; external peers have only a public key and allowed IPs.
 
 An interface with no `/etc/wireguard/<iface>.conf` (for example one owned by
 NetworkManager or systemd-networkd) is **read-only**. Discovery still reports it
-and its peers, and adoption records its state with `"readOnly": true`, but the
-controller never renders, rewrites, or moves its config or key. Hooks are
-read-only for it. Any future convergence run must skip these entries.
+and its peers, but adoption stores only `"readOnly": true` with no addresses,
+port, key path, hooks, or peers. The controller never renders, rewrites, or moves
+its config or key, and because the entry holds no properties it is not
+compared in drift; its live state comes from discovery only.
 
 ## Adding an existing network
 
@@ -117,7 +118,8 @@ If an interface keeps its private key inline (`PrivateKey =` in the config), the
 preview offers to move it to `/etc/wireguard/<iface>.key` (mode 0600) and add the
 `PostUp` key hook. That script runs on the host; the key is never sent to the
 controller. Declining stores `preservePrivateKey: true` instead. Read-only
-interfaces are skipped; their key is left where it is.
+interfaces are stored as a bare `"readOnly": true` marker and their key is left
+where it is.
 
 Provisioning writes the same desired state after the interface and links are
 created.

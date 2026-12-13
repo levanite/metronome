@@ -88,10 +88,11 @@ cycle.
 Kernel and WireGuard pages compare the saved module config against the latest
 discovery. Kernel drift can apply the saved values or copy the actual values back
 into config. WireGuard drift can add missing peers to config; other differences
-link to the config editor. Containers compares each deployment with discovery: a
-missing Compose project on a reachable target is drift and offers **Re-deploy
-broken**; stopped or unhealthy containers are not drift. This is a shallow
-check, not the planned convergence engine.
+link to the config editor. Read-only WireGuard interfaces are not compared.
+Containers compares each deployment with discovery: a missing Compose project
+on a reachable target is drift and offers **Re-deploy broken**; stopped or
+unhealthy containers are not drift. This is a shallow check, not the planned
+convergence engine.
 
 ## Implementation notes
 
