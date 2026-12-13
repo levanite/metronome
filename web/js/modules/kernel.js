@@ -156,7 +156,7 @@ function kernelGroupRow(g, selectedName) {
       <span class="strong">${esc(g.name)}</span>
       <span class="muted small mono">${defaults}</span>
     </div>
-    <div class="disk-host-row-sub mono small">${esc(g.file || "80-homelab-group.conf")}</div>
+    <div class="disk-host-row-sub mono small">${esc(g.file || "80-metronome-group.conf")}</div>
     <div class="disk-host-row-meta small muted">${count} host${count === 1 ? "" : "s"} &middot; ${defaults} default${defaults === 1 ? "" : "s"}</div>
   </button>`;
 }
@@ -181,7 +181,7 @@ function kernelEditor(host, catalog) {
   const head = `<div class="panel-head">
     <div class="grow">
       <div class="panel-title">${esc(host.hostName)}</div>
-      <div class="muted small mono">${esc(host.dir)}/90-homelab-kernel.conf</div>
+      <div class="muted small mono">${esc(host.dir)}/90-metronome-kernel.conf</div>
       ${groupNote}
     </div>
   </div>`;
@@ -207,7 +207,7 @@ function kernelGroupEditor(group, catalog) {
   const head = `<div class="panel-head">
     <div class="grow">
       <div class="panel-title">${esc(group.name)} <span class="tag">${count} host${count === 1 ? "" : "s"}</span></div>
-      <div class="muted small mono">${esc(group.file || "80-homelab-group.conf")}</div>
+      <div class="muted small mono">${esc(group.file || "80-metronome-group.conf")}</div>
       <div class="muted small">Lower priority than the per-host 90 file, so host values win.</div>
     </div>
   </div>`;

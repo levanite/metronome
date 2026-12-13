@@ -1,4 +1,4 @@
-/* Homelab UI ----------------------------------------------------------------
+/* Metronome UI ----------------------------------------------------------------
    Two layers: tokens (set at runtime by js/theme.js) and components that only
    ever read tokens. Adding a preset or a module must not require new colours.
    ------------------------------------------------------------------------- */

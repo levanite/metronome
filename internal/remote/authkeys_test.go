@@ -9,8 +9,8 @@ import (
 )
 
 func TestKeyIdentityIgnoresComment(t *testing.T) {
-	a := keyIdentity("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc homelab:old")
-	b := keyIdentity("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc homelab:new")
+	a := keyIdentity("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc metronome:old")
+	b := keyIdentity("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc metronome:new")
 	if a != b {
 		t.Fatalf("identity should ignore comment: %q != %q", a, b)
 	}
@@ -20,7 +20,7 @@ func TestKeyIdentityIgnoresComment(t *testing.T) {
 }
 
 func TestAuthKeyScriptsEmbedKey(t *testing.T) {
-	pub := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc homelab:x"
+	pub := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc metronome:x"
 	b64 := keyB64(pub)
 
 	add := authKeyAddScript(pub)
@@ -125,7 +125,7 @@ func TestAuthKeyAddWithOptionsPresentDoesNotDuplicate(t *testing.T) {
 }
 
 func TestAuthKeyScriptsEmbedIdentity(t *testing.T) {
-	pub := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc homelab:x"
+	pub := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc metronome:x"
 	id := keyIDB64(pub)
 	if id == "" {
 		t.Fatal("identity is empty")

@@ -127,7 +127,7 @@ function settingsAudit() {
 }
 
 function settingsSession() {
-  return section("Session", `<p class="hint">This controller requires an API token (<span class="mono">HOMELAB_TOKEN</span>). It is stored in this browser only. Use this page to rotate it or sign out.</p>
+  return section("Session", `<p class="hint">This controller requires an API token (<span class="mono">METRONOME_TOKEN</span>). It is stored in this browser only. Use this page to rotate it or sign out.</p>
     <form id="token-form" class="token-form" data-maintenance-ok>
       <input id="token-input" type="password" placeholder="New API token" autocomplete="off">
       <button class="btn primary" type="submit">Update token</button>

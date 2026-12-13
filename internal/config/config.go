@@ -20,24 +20,24 @@ type Config struct {
 }
 
 func Load() Config {
-	passphrase, passSet := lookup("HOMELAB_PASSPHRASE")
+	passphrase, passSet := lookup("METRONOME_PASSPHRASE")
 
 	port := 8080
-	if v, ok := lookup("HOMELAB_PORT"); ok {
+	if v, ok := lookup("METRONOME_PORT"); ok {
 		if n, err := strconv.Atoi(v); err == nil {
 			port = n
 		}
 	}
 
 	checkInterval := 3 * time.Minute
-	if v, ok := lookup("HOMELAB_CHECK_INTERVAL"); ok {
+	if v, ok := lookup("METRONOME_CHECK_INTERVAL"); ok {
 		if d, err := time.ParseDuration(v); err == nil && d >= time.Second {
 			checkInterval = d
 		}
 	}
 
 	collectInterval := 5 * time.Minute
-	if v, ok := lookup("HOMELAB_COLLECT_INTERVAL"); ok {
+	if v, ok := lookup("METRONOME_COLLECT_INTERVAL"); ok {
 		if d, err := time.ParseDuration(v); err == nil && d >= 10*time.Second {
 			collectInterval = d
 		}
@@ -45,11 +45,11 @@ func Load() Config {
 
 	cfg := Config{
 		Port:                port,
-		Bind:                getOr("HOMELAB_BIND", "127.0.0.1"),
-		DBPath:              getOr("HOMELAB_DB", "./.homelab/state.json"),
+		Bind:                getOr("METRONOME_BIND", "127.0.0.1"),
+		DBPath:              getOr("METRONOME_DB", "./.metronome/state.json"),
 		Passphrase:          passphrase,
 		PassphraseIsDefault: !passSet,
-		Token:               getOr("HOMELAB_TOKEN", ""),
+		Token:               getOr("METRONOME_TOKEN", ""),
 		CheckInterval:       checkInterval,
 		CollectInterval:     collectInterval,
 	}

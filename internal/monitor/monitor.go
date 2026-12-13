@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"homelab/internal/store"
+	"metronome/internal/store"
 )
 
 const probeWorkers = 4

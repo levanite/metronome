@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"homelab/internal/apperr"
-	"homelab/internal/store"
+	"metronome/internal/apperr"
+	"metronome/internal/store"
 )
 
 func TestDecodeJSONIsStrict(t *testing.T) {

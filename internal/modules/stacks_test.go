@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 func TestSlugify(t *testing.T) {

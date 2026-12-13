@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	"homelab/internal/apperr"
-	"homelab/internal/remote"
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/apperr"
+	"metronome/internal/remote"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 const (
@@ -1014,7 +1014,7 @@ func listStackProjects(target remote.Target, socketPath string, timeout time.Dur
 // temp directory. The merged env is also written as .env for interpolation, so
 // service-level env_file references and ${VAR} lookups both resolve.
 func writeStackProject(compose string, files map[string]string) (string, func(), error) {
-	dir, err := os.MkdirTemp("", "homelab-stack-")
+	dir, err := os.MkdirTemp("", "metronome-stack-")
 	if err != nil {
 		return "", nil, err
 	}

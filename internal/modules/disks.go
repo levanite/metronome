@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"homelab/internal/remote"
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/remote"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 // The remote script collects only the fields this module uses:

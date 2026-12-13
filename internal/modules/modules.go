@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"homelab/internal/apperr"
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/apperr"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 type Field struct {

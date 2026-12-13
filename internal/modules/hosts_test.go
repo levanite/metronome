@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"homelab/internal/store"
+	"metronome/internal/store"
 )
 
 func TestSelectHosts(t *testing.T) {

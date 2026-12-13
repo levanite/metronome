@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"homelab/internal/store"
+	"metronome/internal/store"
 )
 
 func TestWireGuardConfigPreservesFieldsWhenHooksSaved(t *testing.T) {

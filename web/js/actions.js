@@ -33,7 +33,7 @@ async function loadAll() {
   } catch (err) {
     if (err.code === "unauthorized") {
       state.unauthorized = true;
-      state.authError = getToken() ? "Token rejected. Check HOMELAB_TOKEN on the server." : null;
+      state.authError = getToken() ? "Token rejected. Check METRONOME_TOKEN on the server." : null;
       try { state.health = await api("/api/health"); } catch { /* ignore */ }
     } else {
       toast(err.message, "error");
@@ -73,7 +73,7 @@ async function loadConfig() {
 async function handleError(err) {
   if (err.code === "unauthorized") {
     state.unauthorized = true;
-    state.authError = getToken() ? "Token rejected. Check HOMELAB_TOKEN on the server." : null;
+    state.authError = getToken() ? "Token rejected. Check METRONOME_TOKEN on the server." : null;
     renderPage();
   } else {
     toast(err.message, "error");

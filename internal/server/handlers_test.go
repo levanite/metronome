@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"homelab/internal/apperr"
-	"homelab/internal/modules"
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/apperr"
+	"metronome/internal/modules"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 func TestPutConfigValidatesModuleSettings(t *testing.T) {

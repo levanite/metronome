@@ -51,7 +51,7 @@ func ForwardUnix(t Target, remoteSocket string, timeout time.Duration) (*Tunnel,
 	if !strings.HasPrefix(remoteSocket, "/") {
 		return nil, errors.New("remote socket must be an absolute path")
 	}
-	dir, err := os.MkdirTemp("", "homelab-fwd-")
+	dir, err := os.MkdirTemp("", "metronome-fwd-")
 	if err != nil {
 		return nil, err
 	}

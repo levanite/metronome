@@ -12,12 +12,12 @@ import (
 	"strings"
 	"testing"
 
-	"homelab/internal/archive"
-	"homelab/internal/capabilities"
-	"homelab/internal/modules"
-	"homelab/internal/server"
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/archive"
+	"metronome/internal/capabilities"
+	"metronome/internal/modules"
+	"metronome/internal/server"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 func newInstance(t *testing.T, passphrase string) (*store.Store, *vault.Vault, *httptest.Server) {

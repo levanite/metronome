@@ -4,8 +4,8 @@ Set sysctl values per group and per host, applied immediately.
 
 Each scope is a drop-in file read by `sysctl --system`:
 
-- `/etc/sysctl.d/80-homelab-group.conf` for a group (lower priority).
-- `/etc/sysctl.d/90-homelab-kernel.conf` for a host (wins).
+- `/etc/sysctl.d/80-metronome-group.conf` for a group (lower priority).
+- `/etc/sysctl.d/90-metronome-kernel.conf` for a host (wins).
 
 Only these files are touched. A host's group is set under **Hosts**.
 

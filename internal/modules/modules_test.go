@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"homelab/internal/modules"
+	"metronome/internal/modules"
 )
 
 func TestListEmitsEmptySlicesNotNull(t *testing.T) {

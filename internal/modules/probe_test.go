@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"homelab/internal/store"
+	"metronome/internal/store"
 )
 
 func TestParseOSReleaseCapsValues(t *testing.T) {

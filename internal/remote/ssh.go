@@ -21,14 +21,14 @@ type LoginResult struct {
 // the on-disk copy. The caller must encrypt the private key; it is never
 // returned to a client.
 func GenerateKeypair(name, keyType string) (privateKey, publicKey string, err error) {
-	dir, err := os.MkdirTemp("", "homelab-key-")
+	dir, err := os.MkdirTemp("", "metronome-key-")
 	if err != nil {
 		return "", "", err
 	}
 	defer os.RemoveAll(dir)
 
 	keyPath := filepath.Join(dir, "id")
-	args := []string{"-t", keyType, "-N", "", "-C", "homelab:" + name, "-f", keyPath}
+	args := []string{"-t", keyType, "-N", "", "-C", "metronome:" + name, "-f", keyPath}
 	if keyType == "rsa" {
 		args = append(args, "-b", "4096")
 	}
@@ -79,7 +79,7 @@ func TestLoginPassword(address string, port int, username, password string) Logi
 
 // TestLogin attempts a non-interactive SSH login with the given private key.
 func TestLogin(address string, port int, username, privateKey string) LoginResult {
-	dir, err := os.MkdirTemp("", "homelab-ssh-")
+	dir, err := os.MkdirTemp("", "metronome-ssh-")
 	if err != nil {
 		return LoginResult{Output: err.Error()}
 	}

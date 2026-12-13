@@ -1,18 +1,18 @@
 #!/usr/bin/env sh
-# Build and run the Homelab controller as a container (podman or docker).
+# Build and run the Metronome controller as a container (podman or docker).
 # Idempotent: rebuilds the image, recreates the container, keeps the data volume.
 set -eu
 
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
-IMAGE="${HOMELAB_IMAGE:-localhost/homelab:latest}"
-NAME="${HOMELAB_NAME:-homelab}"
-PORT="${HOMELAB_PORT:-8080}"
-VOLUME_NAME="${HOMELAB_VOLUME:-homelab-data}"
-ENV_FILE="${HOMELAB_ENV_FILE:-$DIR/.homelab/instance.env}"
-BIND_HOST="${HOMELAB_BIND_HOST:-0.0.0.0}"
+IMAGE="${METRONOME_IMAGE:-localhost/metronome:latest}"
+NAME="${METRONOME_NAME:-metronome}"
+PORT="${METRONOME_PORT:-8080}"
+VOLUME_NAME="${METRONOME_VOLUME:-metronome-data}"
+ENV_FILE="${METRONOME_ENV_FILE:-$DIR/.metronome/instance.env}"
+BIND_HOST="${METRONOME_BIND_HOST:-0.0.0.0}"
 
-if [ -n "${HOMELAB_RUNTIME:-}" ]; then
-  RT="$HOMELAB_RUNTIME"
+if [ -n "${METRONOME_RUNTIME:-}" ]; then
+  RT="$METRONOME_RUNTIME"
 elif command -v docker >/dev/null 2>&1; then
   RT=docker
 elif command -v podman >/dev/null 2>&1; then
@@ -28,8 +28,8 @@ if [ ! -f "$ENV_FILE" ]; then
   OLD_UMASK="$(umask)"
   umask 077
   {
-    printf 'HOMELAB_PASSPHRASE=%s\n' "$(openssl rand -hex 24)"
-    printf 'HOMELAB_TOKEN=%s\n' "$(openssl rand -hex 24)"
+    printf 'METRONOME_PASSPHRASE=%s\n' "$(openssl rand -hex 24)"
+    printf 'METRONOME_TOKEN=%s\n' "$(openssl rand -hex 24)"
   } > "$ENV_FILE"
   umask "$OLD_UMASK"
   echo "Generated credentials in $ENV_FILE (mode 600)."
@@ -49,6 +49,6 @@ echo "==> Starting $NAME"
   "$IMAGE" >/dev/null
 
 echo
-echo "Homelab is running at http://$BIND_HOST:$PORT"
+echo "Metronome is running at http://$BIND_HOST:$PORT"
 echo "Credentials (do not commit) are in: $ENV_FILE"
-echo "Open the URL and enter HOMELAB_TOKEN on the login screen."
+echo "Open the URL and enter METRONOME_TOKEN on the login screen."

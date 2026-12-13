@@ -3,7 +3,7 @@ package server
 import (
 	"net/http"
 
-	"homelab/internal/modules"
+	"metronome/internal/modules"
 )
 
 type resourceInput struct {

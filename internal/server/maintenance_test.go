@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"homelab/internal/capabilities"
-	"homelab/internal/modules"
-	"homelab/internal/server"
-	"homelab/internal/store"
+	"metronome/internal/capabilities"
+	"metronome/internal/modules"
+	"metronome/internal/server"
+	"metronome/internal/store"
 )
 
 func TestMaintenanceModeBlocksMutations(t *testing.T) {

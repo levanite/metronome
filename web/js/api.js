@@ -1,5 +1,5 @@
 function getToken() {
-  return localStorage.getItem("homelab.token") || "";
+  return localStorage.getItem("metronome.token") || "";
 }
 
 async function api(path, { method = "GET", body } = {}) {
@@ -43,7 +43,7 @@ async function apiBlob(path, { method = "POST", body } = {}) {
   if (!res.ok) throw apiError(res.status, await res.text());
   const disposition = res.headers.get("content-disposition") || "";
   const match = disposition.match(/filename="([^"]+)"/);
-  return { blob: await res.blob(), filename: match ? match[1] : "homelab-export.zip" };
+  return { blob: await res.blob(), filename: match ? match[1] : "metronome-export.zip" };
 }
 
 // apiForm submits multipart form data (e.g. the import archive).

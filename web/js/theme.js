@@ -85,7 +85,7 @@ const STATE = {
   down: { hue: 27, chroma: 0.16, l: { light: 0.51, dark: 0.69 } },
 };
 
-const STORE_KEY = "homelab.theme";
+const STORE_KEY = "metronome.theme";
 
 function rawOklch(L, C, hueDeg) {
   const h = (hueDeg * Math.PI) / 180;

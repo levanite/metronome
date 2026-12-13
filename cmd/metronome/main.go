@@ -13,14 +13,14 @@ import (
 	"syscall"
 	"time"
 
-	"homelab/internal/capabilities"
-	"homelab/internal/collector"
-	"homelab/internal/config"
-	"homelab/internal/modules"
-	"homelab/internal/monitor"
-	"homelab/internal/server"
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/capabilities"
+	"metronome/internal/collector"
+	"metronome/internal/config"
+	"metronome/internal/modules"
+	"metronome/internal/monitor"
+	"metronome/internal/server"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 func main() {
@@ -66,10 +66,10 @@ func main() {
 	log.Printf("collecting module state every %s", cfg.CollectInterval)
 
 	if cfg.PassphraseIsDefault {
-		log.Println("[warn] HOMELAB_PASSPHRASE not set - using an insecure dev passphrase")
+		log.Println("[warn] METRONOME_PASSPHRASE not set - using an insecure dev passphrase")
 	}
 	if cfg.Token == "" {
-		log.Println("[warn] HOMELAB_TOKEN not set - API authentication is DISABLED (dev mode)")
+		log.Println("[warn] METRONOME_TOKEN not set - API authentication is DISABLED (dev mode)")
 	}
 
 	httpSrv := &http.Server{
@@ -86,7 +86,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("listen: %v", err)
 	}
-	log.Printf("homelab listening on http://%s", ln.Addr().String())
+	log.Printf("metronome listening on http://%s", ln.Addr().String())
 	log.Printf("state: %s", cfg.DBPath)
 
 	go func() {

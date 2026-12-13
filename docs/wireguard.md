@@ -70,8 +70,8 @@ Provisioning and adoption write interfaces into the definitive config keyed by
     "listenPort": 51820,
     "privateKeyFile": "/etc/wireguard/wg0.key",
     "preservePrivateKey": false,
-    "postUp": ["nft -f /etc/nftables.d/90-homelab-wg0.nft"],
-    "postDown": ["nft delete table inet homelab_wg0 2>/dev/null || true"],
+    "postUp": ["nft -f /etc/nftables.d/90-metronome-wg0.nft"],
+    "postDown": ["nft delete table inet metronome_wg0 2>/dev/null || true"],
     "peers": [
       {
         "hostId": "<peerHostId>",

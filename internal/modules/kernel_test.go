@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"homelab/internal/store"
+	"metronome/internal/store"
 )
 
 func TestRenderKernelEntries(t *testing.T) {
@@ -17,7 +17,7 @@ func TestRenderKernelEntries(t *testing.T) {
 	if !strings.Contains(out, "net.ipv4.ip_forward = 1") || !strings.Contains(out, "vm.swappiness = 10") {
 		t.Fatalf("missing entries:\n%s", out)
 	}
-	if !strings.Contains(out, "# Managed by homelab") {
+	if !strings.Contains(out, "# Managed by Metronome") {
 		t.Fatalf("missing header:\n%s", out)
 	}
 	if strings.Contains(out, "# vm.swappiness") {
@@ -30,7 +30,7 @@ func TestRenderKernelEntries(t *testing.T) {
 }
 
 func TestParseKernelEntries(t *testing.T) {
-	content := "# Managed by homelab\n\nnet.ipv4.ip_forward = 1\nvm.swappiness = 10\n"
+	content := "# Managed by Metronome\n\nnet.ipv4.ip_forward = 1\nvm.swappiness = 10\n"
 	entries := parseKernelEntries(content)
 	if len(entries) != 2 {
 		t.Fatalf("entries = %+v", entries)
@@ -45,11 +45,11 @@ func TestParseKernelEntries(t *testing.T) {
 
 func TestParseKernelOutput(t *testing.T) {
 	raw := `@@FILE
-# Managed by homelab
+# Managed by Metronome
 net.ipv4.ip_forward = 1
 
 @@GROUPFILE
-# Managed by homelab
+# Managed by Metronome
 vm.swappiness = 10
 @@VALUES
 @@KV net.ipv4.ip_forward=1

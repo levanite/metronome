@@ -19,7 +19,7 @@ const state = {
   renameKeyId: null,
   moduleData: Object.create(null),
   moduleUi: Object.assign(Object.create(null), {
-    wireguard: { selected: null, topology: localStorage.getItem("homelab.wgTopology") || "auto" },
+    wireguard: { selected: null, topology: localStorage.getItem("metronome.wgTopology") || "auto" },
     disks: { selected: null },
     kernel: { selected: null, selectedGroup: null },
     stacks: { tab: "overview", runResult: null },
@@ -29,7 +29,7 @@ const state = {
 
 function loadDisabled() {
   try {
-    return new Set(JSON.parse(localStorage.getItem("homelab.disabledModules") || "[]"));
+    return new Set(JSON.parse(localStorage.getItem("metronome.disabledModules") || "[]"));
   } catch {
     return new Set();
   }
@@ -42,7 +42,7 @@ function isEnabled(id) {
 function toggleModule(id) {
   if (state.disabled.has(id)) state.disabled.delete(id);
   else state.disabled.add(id);
-  localStorage.setItem("homelab.disabledModules", JSON.stringify([...state.disabled]));
+  localStorage.setItem("metronome.disabledModules", JSON.stringify([...state.disabled]));
 }
 
 function modState(id) {

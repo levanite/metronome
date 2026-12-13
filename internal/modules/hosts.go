@@ -3,7 +3,7 @@ package modules
 import (
 	"sync"
 
-	"homelab/internal/store"
+	"metronome/internal/store"
 )
 
 // selectHosts returns every host, or just hostID when one is given.

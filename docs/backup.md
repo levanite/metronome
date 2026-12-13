@@ -36,7 +36,7 @@ config and `stacks/` files are replaced together when "Replace module
 config" is selected. Env secret values are imported only when that option
 is selected.
 Importing the same archive twice is safe. Import does not change the destination
-instance's `HOMELAB_PASSPHRASE` or `HOMELAB_TOKEN`; the exported `settings` are
+instance's `METRONOME_PASSPHRASE` or `METRONOME_TOKEN`; the exported `settings` are
 for restoring the same deployment manually.
 
 Because exports include private keys, only export from a real instance when you

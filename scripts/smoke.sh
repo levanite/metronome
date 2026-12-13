@@ -3,19 +3,19 @@
 set -eu
 
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="$DIR/.homelab/homelab"
-PORT="${HOMELAB_PORT:-17999}"
-STATE="$DIR/.homelab/smoke/state.json"
+BIN="$DIR/.metronome/metronome"
+PORT="${METRONOME_PORT:-17999}"
+STATE="$DIR/.metronome/smoke/state.json"
 BASE="http://127.0.0.1:$PORT"
 
 if [ ! -x "$BIN" ]; then
-  echo "build the binary first: go build -o .homelab/homelab ./cmd/homelab" >&2
+  echo "build the binary first: go build -o .metronome/metronome ./cmd/metronome" >&2
   exit 1
 fi
 
-rm -rf "$DIR/.homelab/smoke"
+rm -rf "$DIR/.metronome/smoke"
 
-HOMELAB_PORT="$PORT" HOMELAB_DB="$STATE" HOMELAB_PASSPHRASE=smoke HOMELAB_CHECK_INTERVAL=1s "$BIN" >/dev/null 2>&1 &
+METRONOME_PORT="$PORT" METRONOME_DB="$STATE" METRONOME_PASSPHRASE=smoke METRONOME_CHECK_INTERVAL=1s "$BIN" >/dev/null 2>&1 &
 PID=$!
 trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true' EXIT
 sleep 1

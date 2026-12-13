@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"homelab/internal/apperr"
-	"homelab/internal/modules"
+	"metronome/internal/apperr"
+	"metronome/internal/modules"
 )
 
 type stackTargetInput struct {

@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"homelab/internal/apperr"
-	"homelab/internal/archive"
-	"homelab/internal/modules"
-	"homelab/internal/store"
+	"metronome/internal/apperr"
+	"metronome/internal/archive"
+	"metronome/internal/modules"
+	"metronome/internal/store"
 )
 
 // exportBundle is the plaintext document sealed inside an export archive. It is
@@ -101,7 +101,7 @@ func (s *Server) exportArchive(r *http.Request) (*rawResponse, error) {
 		return nil, apperr.New(500, "build archive: %v", err)
 	}
 
-	name := "homelab-export-" + time.Now().UTC().Format("20060102-150405") + ".zip"
+	name := "metronome-export-" + time.Now().UTC().Format("20060102-150405") + ".zip"
 	_ = s.opts.Store.Audit("archive.export", name, "", "system")
 	return &rawResponse{
 		Status:      http.StatusOK,
@@ -239,7 +239,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 		if errors.Is(err, archive.ErrWrongPassword) {
 			return 0, nil, apperr.New(400, "wrong password or corrupt archive")
 		}
-		return 0, nil, apperr.New(400, "not a Homelab export archive")
+		return 0, nil, apperr.New(400, "not a Metronome export archive")
 	}
 
 	var bundle exportBundle

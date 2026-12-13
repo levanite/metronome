@@ -263,14 +263,15 @@ function renderLogin(message) {
   box.hidden = false;
   box.innerHTML = `
     <div class="login-card">
-      <div class="login-brand"><span class="brand-mark" aria-hidden="true"></span> homelab</div>
+      <div class="login-brand"><span class="brand-mark" aria-hidden="true"></span> Metronome</div>
+      <p class="muted">One tempo for the whole fleet.</p>
       <p class="muted">Connect to this controller with your API token.</p>
       ${message ? `<div class="login-error">${esc(message)}</div>` : ""}
       <form id="login-form">
-        <label>API token<input id="login-token" type="password" autocomplete="off" placeholder="HOMELAB_TOKEN"></label>
+        <label>API token<input id="login-token" type="password" autocomplete="off" placeholder="METRONOME_TOKEN"></label>
         <button class="btn primary" type="submit">Connect</button>
       </form>
-      <p class="hint">Set by <span class="mono">HOMELAB_TOKEN</span> on the server.</p>
+      <p class="hint">Set by <span class="mono">METRONOME_TOKEN</span> on the server.</p>
     </div>`;
   const input = el("login-token");
   if (input) input.focus();

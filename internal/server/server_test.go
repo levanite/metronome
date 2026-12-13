@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"homelab/internal/capabilities"
-	"homelab/internal/modules"
-	"homelab/internal/server"
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/capabilities"
+	"metronome/internal/modules"
+	"metronome/internal/server"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 func newTestServer(t *testing.T, token string) (*httptest.Server, *store.Store) {
@@ -88,7 +88,7 @@ func TestHealthStaticAndModules(t *testing.T) {
 	}
 	defer res.Body.Close()
 	page, _ := io.ReadAll(res.Body)
-	if !strings.Contains(string(page), "<title>Homelab</title>") {
+	if !strings.Contains(string(page), "<title>Metronome</title>") {
 		t.Fatal("UI not served")
 	}
 	if !strings.Contains(string(page), `id="nav-modules"`) {

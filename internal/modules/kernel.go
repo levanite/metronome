@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"homelab/internal/apperr"
-	"homelab/internal/remote"
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/apperr"
+	"metronome/internal/remote"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 // Kernel parameters live in two managed drop-ins. The group file has a lower
@@ -22,8 +22,8 @@ import (
 // it. Only these files are read or written; vendor drop-ins are untouched.
 const (
 	kernelDir       = "/etc/sysctl.d"
-	kernelFile      = "90-homelab-kernel.conf"
-	kernelGroupFile = "80-homelab-group.conf"
+	kernelFile      = "90-metronome-kernel.conf"
+	kernelGroupFile = "80-metronome-group.conf"
 )
 
 type KernelParam struct {
@@ -164,7 +164,7 @@ func discoverKernel(ctx *Context, input map[string]any) (any, error) {
 
 	return KernelDiscovery{
 		ReadOnly:  true,
-		Notice:    "Read-only. Only the managed 80-homelab-group.conf and 90-homelab-kernel.conf files are read.",
+		Notice:    "Read-only. Only the managed 80-metronome-group.conf and 90-metronome-kernel.conf files are read.",
 		Dir:       kernelDir,
 		GroupFile: kernelGroupFile,
 		Catalog:   kernelCatalog,
@@ -642,7 +642,7 @@ func renderKernelEntries(values map[string]string) string {
 	keys := slices.Sorted(maps.Keys(values))
 
 	var b strings.Builder
-	b.WriteString("# Managed by homelab. Edits are overwritten on save.\n")
+	b.WriteString("# Managed by Metronome. Edits are overwritten on save.\n")
 	b.WriteString("# Generated: " + time.Now().UTC().Format(time.RFC3339) + "\n")
 	b.WriteString("\n")
 	for _, k := range keys {
@@ -676,8 +676,8 @@ func kernelApplyScript(filename, content string, reloadSystem bool) string {
 DIR=%s
 FILE="$DIR/%s"
 mkdir -p "$DIR"
-TMP="$FILE.homelab-tmp"
-BAK="$FILE.homelab-bak"
+TMP="$FILE.metronome-tmp"
+BAK="$FILE.metronome-bak"
 had=0
 if [ -e "$FILE" ]; then cp -p "$FILE" "$BAK"; had=1; fi
 printf '%%s' '%s' | base64 -d > "$TMP"

@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"homelab/internal/apperr"
-	"homelab/internal/remote"
-	"homelab/internal/store"
+	"metronome/internal/apperr"
+	"metronome/internal/remote"
+	"metronome/internal/store"
 )
 
 // DaemonNetwork is one network reported by a host's Docker/Podman daemon.

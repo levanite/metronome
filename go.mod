@@ -1,3 +1,3 @@
-module homelab
+module metronome
 
 go 1.24

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 func newVault(t *testing.T, pass string) (*vault.Vault, *store.Store) {

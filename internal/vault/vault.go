@@ -11,7 +11,7 @@ import (
 	"errors"
 	"strings"
 
-	"homelab/internal/store"
+	"metronome/internal/store"
 )
 
 // Encrypt-at-rest for secrets held by the controller. Uses stdlib primitives
@@ -24,7 +24,7 @@ const iterations = 210_000
 
 // verifierValue is encrypted once and stored in vault.json. Startup decrypts it
 // to prove the configured passphrase matches the existing secrets.
-const verifierValue = "homelab:vault-verifier:v1"
+const verifierValue = "metronome:vault-verifier:v1"
 
 type Vault struct {
 	key []byte

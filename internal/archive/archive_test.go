@@ -98,7 +98,7 @@ func TestNotAnArchive(t *testing.T) {
 }
 
 func TestManifestTamperRejected(t *testing.T) {
-	// A zip with a manifest that does not identify a Homelab export must be
+	// A zip with a manifest that does not identify a Metronome export must be
 	// rejected before any decryption is attempted.
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)

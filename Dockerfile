@@ -7,7 +7,7 @@ COPY go.mod ./
 COPY cmd ./cmd
 COPY internal ./internal
 COPY web ./web
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/homelab ./cmd/homelab
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/metronome ./cmd/metronome
 
 # Runtime: small base with ssh tooling for key generation / login tests and the
 # Compose client used by the Containers module. The plugin binary also runs
@@ -17,17 +17,17 @@ RUN apk add --no-cache openssh-client ca-certificates sshpass tini docker-cli-co
  && compose_bin="$(find /usr/libexec/docker/cli-plugins -type f -name docker-compose | head -n 1)" \
  && test -n "$compose_bin" \
  && ln -sf "$compose_bin" /usr/local/bin/docker-compose \
- && adduser -D -u 10001 homelab \
- && mkdir -p /data /home/homelab/.ssh \
- && chown -R homelab:homelab /data /home/homelab
+ && adduser -D -u 10001 metronome \
+ && mkdir -p /data /home/metronome/.ssh \
+ && chown -R metronome:metronome /data /home/metronome
 
-COPY --from=build /out/homelab /usr/local/bin/homelab
+COPY --from=build /out/metronome /usr/local/bin/metronome
 
-ENV HOMELAB_BIND=0.0.0.0 \
-    HOMELAB_DB=/data/state.json \
-    HOME=/home/homelab
+ENV METRONOME_BIND=0.0.0.0 \
+    METRONOME_DB=/data/state.json \
+    HOME=/home/metronome
 
-USER homelab
+USER metronome
 VOLUME ["/data"]
 EXPOSE 8080
-ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/homelab"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/metronome"]

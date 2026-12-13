@@ -14,12 +14,12 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"homelab/internal/apperr"
-	"homelab/internal/collector"
-	"homelab/internal/modules"
-	"homelab/internal/store"
-	"homelab/internal/vault"
-	"homelab/web"
+	"metronome/internal/apperr"
+	"metronome/internal/collector"
+	"metronome/internal/modules"
+	"metronome/internal/store"
+	"metronome/internal/vault"
+	"metronome/web"
 )
 
 type Options struct {

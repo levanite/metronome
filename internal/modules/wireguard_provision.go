@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"homelab/internal/apperr"
-	"homelab/internal/remote"
-	"homelab/internal/store"
+	"metronome/internal/apperr"
+	"metronome/internal/remote"
+	"metronome/internal/store"
 )
 
 const (
@@ -568,7 +568,7 @@ if grep -qF "PublicKey = $PUB" "$FILE"; then
   fi
   exit 0
 fi
-BAK="$FILE.homelab-bak"
+BAK="$FILE.metronome-bak"
 cp -p "$FILE" "$BAK"
 printf '\n[Peer]\nPublicKey = %%s\nAllowedIPs = %%s\n' "$PUB" "$IP" >> "$FILE"
 if command -v wg-quick >/dev/null 2>&1 && ! wg-quick strip "$FILE" >/dev/null 2>&1; then

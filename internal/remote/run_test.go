@@ -47,8 +47,8 @@ func TestRunRedactsPasswords(t *testing.T) {
 }
 
 func TestChildEnvDropsSecrets(t *testing.T) {
-	t.Setenv("HOMELAB_TOKEN", "token-secret")
-	t.Setenv("HOMELAB_PASSPHRASE", "passphrase-secret")
+	t.Setenv("METRONOME_TOKEN", "token-secret")
+	t.Setenv("METRONOME_PASSPHRASE", "passphrase-secret")
 	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
 	for _, entry := range childEnv() {
 		if strings.Contains(entry, "token-secret") || strings.Contains(entry, "passphrase-secret") || strings.Contains(entry, "agent.sock") {

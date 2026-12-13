@@ -1,4 +1,4 @@
-// Package archive builds and reads encrypted Homelab export archives. The
+// Package archive builds and reads encrypted Metronome export archives. The
 // container is a standard ZIP so it can be moved like any other file, but the
 // contents are a single AES-256-GCM payload whose key is derived from a
 // user-supplied password (PBKDF2-SHA256). Only the standard library is used.
@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	Format  = "homelab-export"
+	Format  = "metronome-export"
 	Version = 1
 
 	iterations   = 310_000
@@ -37,8 +37,8 @@ var (
 	// ErrWrongPassword means the archive authenticated but did not open with the
 	// supplied password.
 	ErrWrongPassword = errors.New("wrong password or corrupt archive")
-	// ErrBadArchive means the file is not a Homelab export at all.
-	ErrBadArchive = errors.New("not a homelab export archive")
+	// ErrBadArchive means the file is not a Metronome export at all.
+	ErrBadArchive = errors.New("not a Metronome export archive")
 )
 
 // Manifest is stored in the clear so a tool can identify the archive without

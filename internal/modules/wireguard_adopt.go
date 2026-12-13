@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"homelab/internal/apperr"
-	"homelab/internal/remote"
-	"homelab/internal/store"
+	"metronome/internal/apperr"
+	"metronome/internal/remote"
+	"metronome/internal/store"
 )
 
 // AdoptMember is one interface in a previewed or adopted network.

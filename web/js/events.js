@@ -492,7 +492,7 @@ document.addEventListener("click", async (event) => {
       toggleModule(id);
       renderPage();
     } else if (action === "sign-out") {
-      localStorage.removeItem("homelab.token");
+      localStorage.removeItem("metronome.token");
       state.unauthorized = true;
       state.authError = null;
       renderPage();
@@ -933,7 +933,7 @@ document.addEventListener("submit", async (event) => {
       toast("Enter a token", "error");
       return;
     }
-    localStorage.setItem("homelab.token", value);
+    localStorage.setItem("metronome.token", value);
     await loadAll();
     if (!state.unauthorized) toast("Token updated");
   } else if (form.id === "login-form") {
@@ -943,7 +943,7 @@ document.addEventListener("submit", async (event) => {
       toast("Enter a token", "error");
       return;
     }
-    localStorage.setItem("homelab.token", value);
+    localStorage.setItem("metronome.token", value);
     await loadAll();
   } else if (form.id === "credentials-form") {
     event.preventDefault();
@@ -997,7 +997,7 @@ document.addEventListener("change", (event) => {
   }
   if (event.target.id === "wg-topo") {
     modUi("wireguard").topology = event.target.value;
-    localStorage.setItem("homelab.wgTopology", modUi("wireguard").topology);
+    localStorage.setItem("metronome.wgTopology", modUi("wireguard").topology);
     renderPage();
   }
   if (event.target.id === "wg-provision-host") {

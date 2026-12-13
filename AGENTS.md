@@ -10,7 +10,7 @@ covers conventions and work that is **planned but not built**.
 
 - Go 1.24+, standard library only. Do not add external Go modules.
 - Build and test: `./dev.sh` runs the server,
-  `go build -o .homelab/homelab ./cmd/homelab`, `go test ./...`, `go vet ./...`.
+  `go build -o .metronome/metronome ./cmd/metronome`, `go test ./...`, `go vet ./...`.
 - Modules declare required tools in `Requires`. The registry hides a module when
   a tool is missing; do not add separate tool checks elsewhere.
 - Preserve the security invariants: private keys and host passwords are
@@ -101,13 +101,13 @@ Manages firewall and NAT rules for WireGuard interfaces. WireGuard hook editing
   optional `input`, `inputPolicy`, `sshPort`, `inputRules`, `extraRules`, and
   external `.nft` paths.
 - Render one namespaced table per interface at
-  `/etc/nftables.d/90-homelab-<iface>.nft`: `table inet homelab_<iface>` with a
+  `/etc/nftables.d/90-metronome-<iface>.nft`: `table inet metronome_<iface>` with a
   `forward` chain, a `postrouting` NAT chain, and an optional `input` chain.
   Never edit `/etc/nftables.conf`, flush a ruleset, or touch other tables;
   removal deletes only this table.
 - Generate hooks through the existing WireGuard hook editor:
   `PostUp = nft -f <file>` and
-  `PostDown = nft delete table inet homelab_<iface> 2>/dev/null || true`.
+  `PostDown = nft delete table inet metronome_<iface> 2>/dev/null || true`.
   Kernel forwarding stays in the kernel module.
 - External `.nft` files are co-loaded by recording the path and adding
   `nft -f <path>` to `PostUp`; never parse, rewrite, or flush them. An
@@ -140,7 +140,7 @@ extra runtimes) and keep both builds' docs aligned.
 
 Let the mobile app find the server on the LAN.
 
-- Advertise mDNS/DNS-SD (`_homelab._tcp`) with the name, server ID, version, and
+- Advertise mDNS/DNS-SD (`_metronome._tcp`) with the name, server ID, version, and
   TLS fingerprint.
 - A logged-out app lists what it finds and offers to connect; login is still
   required.

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"homelab/internal/store"
+	"metronome/internal/store"
 )
 
 func TestParseWGShowAll(t *testing.T) {
@@ -229,7 +229,7 @@ func TestParseWGHooks(t *testing.T) {
 	raw := `@@IFACE wg0
 PostUp = nft -f /a.nft
 PostUp = sysctl -w net.ipv4.ip_forward=1
-PostDown = nft delete table inet homelab_wg0
+PostDown = nft delete table inet metronome_wg0
 @@IFACE wg1
 PostUp = true
 `
@@ -237,7 +237,7 @@ PostUp = true
 	if len(hooks["wg0"].PostUp) != 2 || len(hooks["wg0"].PostDown) != 1 {
 		t.Fatalf("wg0 hooks = %+v", hooks["wg0"])
 	}
-	if hooks["wg0"].PostUp[0] != "nft -f /a.nft" || hooks["wg0"].PostDown[0] != "nft delete table inet homelab_wg0" {
+	if hooks["wg0"].PostUp[0] != "nft -f /a.nft" || hooks["wg0"].PostDown[0] != "nft delete table inet metronome_wg0" {
 		t.Fatalf("wg0 hooks = %+v", hooks["wg0"])
 	}
 	if len(hooks["wg1"].PostUp) != 1 || len(hooks["wg1"].PostDown) != 0 {
@@ -388,8 +388,8 @@ PostUp = peer-level-hook
 	}
 
 	script := wgHooksScriptAt(dir, "wg0", WGHooks{
-		PostUp:   []string{"nft -f /etc/nftables.d/90-homelab-wg0.nft"},
-		PostDown: []string{"nft delete table inet homelab_wg0 2>/dev/null || true"},
+		PostUp:   []string{"nft -f /etc/nftables.d/90-metronome-wg0.nft"},
+		PostDown: []string{"nft delete table inet metronome_wg0 2>/dev/null || true"},
 	})
 	// Stand in for wg-quick, which derives the interface name from the config
 	// file name. A temp file that is not <iface>.conf must be rejected.
@@ -440,10 +440,10 @@ PostUp = peer-level-hook
 	if strings.Contains(got, "old up") || strings.Contains(got, "old down") || strings.Contains(got, "peer-level-hook") {
 		t.Fatalf("old hooks were not removed:\n%s", got)
 	}
-	if !strings.Contains(got, "PostUp = nft -f /etc/nftables.d/90-homelab-wg0.nft") {
+	if !strings.Contains(got, "PostUp = nft -f /etc/nftables.d/90-metronome-wg0.nft") {
 		t.Fatalf("new PostUp missing:\n%s", got)
 	}
-	if !strings.Contains(got, "PostDown = nft delete table inet homelab_wg0") {
+	if !strings.Contains(got, "PostDown = nft delete table inet metronome_wg0") {
 		t.Fatalf("new PostDown missing:\n%s", got)
 	}
 	if n := strings.Count(got, "PostUp = wg set %i private-key /etc/wireguard/priv.key"); n != 1 {

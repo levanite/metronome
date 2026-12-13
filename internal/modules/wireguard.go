@@ -14,10 +14,10 @@ import (
 	"strconv"
 	"strings"
 
-	"homelab/internal/apperr"
-	"homelab/internal/remote"
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/apperr"
+	"metronome/internal/remote"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 // The remote script only reads non-secret state:
@@ -697,7 +697,7 @@ DIR="%s"
 IFACE="%s"
 FILE="$DIR/$IFACE.conf"
 [ -e "$FILE" ] || { echo "missing $FILE" >&2; exit 1; }
-BAK="$FILE.homelab-bak"
+BAK="$FILE.metronome-bak"
 # wg-quick derives the interface name from the file name, so the temp copy must
 # still be called <iface>.conf or validation fails on a perfectly good config.
 TMPDIR="$(mktemp -d "$FILE.d.XXXXXX")"

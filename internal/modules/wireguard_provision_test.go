@@ -125,8 +125,8 @@ func TestSuggestWGAddress(t *testing.T) {
 func TestRenderWGProvisionConfig(t *testing.T) {
 	addr := provisionAddress{IP: net.ParseIP("10.1.0.6"), Net: mustCIDR(t, "10.1.0.0/24"), CIDR: "10.1.0.6/24"}
 	config := renderWGProvisionConfig("wg1", addr, 51821, WGHooks{
-		PostUp:   []string{"nft -f /etc/nftables.d/90-homelab-wg1.nft"},
-		PostDown: []string{"nft delete table inet homelab_wg1"},
+		PostUp:   []string{"nft -f /etc/nftables.d/90-metronome-wg1.nft"},
+		PostDown: []string{"nft delete table inet metronome_wg1"},
 	}, []provisionPeer{{
 		PublicKey:  "PEERPUBLICKEY",
 		AllowedIPs: "10.1.0.1/32",
@@ -136,8 +136,8 @@ func TestRenderWGProvisionConfig(t *testing.T) {
 		"Address = 10.1.0.6/24",
 		"ListenPort = 51821",
 		"PostUp = wg set %i private-key /etc/wireguard/wg1.key",
-		"PostUp = nft -f /etc/nftables.d/90-homelab-wg1.nft",
-		"PostDown = nft delete table inet homelab_wg1",
+		"PostUp = nft -f /etc/nftables.d/90-metronome-wg1.nft",
+		"PostDown = nft delete table inet metronome_wg1",
 		"PublicKey = PEERPUBLICKEY",
 		"AllowedIPs = 10.1.0.1/32",
 		"Endpoint = 10.0.0.1:51820",

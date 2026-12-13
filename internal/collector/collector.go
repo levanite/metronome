@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"homelab/internal/modules"
+	"metronome/internal/modules"
 )
 
 // Entry is the cached snapshot for one module.

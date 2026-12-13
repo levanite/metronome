@@ -1,7 +1,7 @@
 # Storage
 
 The controller keeps its declarative config in a few JSON files next to
-`HOMELAB_DB` (default `.homelab/state.json`), plus `vault.json`, `runtime.json`,
+`METRONOME_DB` (default `.metronome/state.json`), plus `vault.json`, `runtime.json`,
 and an append-only `audit.log`.
 
 - `state.json` is the manifest: `schemaVersion` and `revision` only. It is
@@ -16,7 +16,7 @@ and an append-only `audit.log`.
   JSON config.
 - `vault.json` holds the encryption salt and ciphertext for SSH/sudo passwords,
   private keys, and module-managed secrets such as env secret values.
-  Mode 0600. Values are encrypted with `HOMELAB_PASSPHRASE`; the file is never
+  Mode 0600. Values are encrypted with `METRONOME_PASSPHRASE`; the file is never
   returned by the API.
 - `runtime.json` holds host status, latency, detected distro, and check
   timestamps. It is safe to delete; the next probe repopulates it. It is not

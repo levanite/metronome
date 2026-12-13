@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"homelab/internal/store"
+	"metronome/internal/store"
 )
 
 // seedHost adds a host with a fixed ID so module config keyed by host ID can be

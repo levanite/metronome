@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"homelab/internal/store"
+	"metronome/internal/store"
 )
 
 func TestPersistAcrossReopen(t *testing.T) {

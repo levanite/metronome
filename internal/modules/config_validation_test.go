@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"homelab/internal/store"
+	"metronome/internal/store"
 )
 
 func TestValidateModuleConfigs(t *testing.T) {

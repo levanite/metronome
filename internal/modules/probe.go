@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"homelab/internal/apperr"
-	"homelab/internal/remote"
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/apperr"
+	"metronome/internal/remote"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 type ProbeResult struct {

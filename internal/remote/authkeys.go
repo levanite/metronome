@@ -85,7 +85,7 @@ KEY=$(printf '%%s' '%s' | base64 -d)
 ID=$(printf '%%s' '%s' | base64 -d)
 AK="$HOME/.ssh/authorized_keys"
 if [ -f "$AK" ]; then
-  TMP=$(mktemp "$AK.homelab.XXXXXX")
+  TMP=$(mktemp "$AK.metronome.XXXXXX")
   trap 'rm -f "$TMP"' EXIT
   awk -v id="$ID" '{keep=1; for(i=1;i<=NF;i++) if($i==id) keep=0; if(keep) print}' "$AK" > "$TMP"
   cat "$TMP" > "$AK"

@@ -534,8 +534,8 @@ function wgProvisionForm(p, target) {
     <div class="provision-links">${linkRows}</div>
     <details class="provision-hooks">
       <summary>PostUp / PostDown hooks (optional)</summary>
-      <label>PostUp<textarea name="postUp" rows="3" spellcheck="false" placeholder="nft -f /etc/nftables.d/90-homelab.conf">${esc(p.postUp || "")}</textarea></label>
-      <label>PostDown<textarea name="postDown" rows="3" spellcheck="false" placeholder="nft delete table inet homelab">${esc(p.postDown || "")}</textarea></label>
+      <label>PostUp<textarea name="postUp" rows="3" spellcheck="false" placeholder="nft -f /etc/nftables.d/90-metronome.conf">${esc(p.postUp || "")}</textarea></label>
+      <label>PostDown<textarea name="postDown" rows="3" spellcheck="false" placeholder="nft delete table inet metronome">${esc(p.postDown || "")}</textarea></label>
     </details>
     <div class="modal-actions">
       <button class="btn primary" type="submit" ${canProvision && !p.submitting ? "" : "disabled"}>${p.submitting ? "Provisioning..." : "Provision host"}</button>

@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"homelab/internal/apperr"
+	"metronome/internal/apperr"
 )
 
 type maintenanceFlag struct {

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"homelab/internal/monitor"
-	"homelab/internal/store"
+	"metronome/internal/monitor"
+	"metronome/internal/store"
 )
 
 func TestRunChecksImmediatelyAndPeriodically(t *testing.T) {

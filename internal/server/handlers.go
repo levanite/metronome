@@ -15,11 +15,11 @@ import (
 	"strconv"
 	"strings"
 
-	"homelab/internal/apperr"
-	"homelab/internal/capabilities"
-	"homelab/internal/modules"
-	"homelab/internal/remote"
-	"homelab/internal/store"
+	"metronome/internal/apperr"
+	"metronome/internal/capabilities"
+	"metronome/internal/modules"
+	"metronome/internal/remote"
+	"metronome/internal/store"
 )
 
 var hostNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
@@ -115,7 +115,7 @@ func validKeyName(name string) bool {
 func (s *Server) health(*http.Request) (int, any, error) {
 	return http.StatusOK, map[string]any{
 		"status":      "ok",
-		"name":        "homelab",
+		"name":        "metronome",
 		"version":     s.opts.Version,
 		"maintenance": s.MaintenanceActive(),
 	}, nil
@@ -228,7 +228,7 @@ func (s *Server) createHost(r *http.Request) (int, any, error) {
 			Name:          keyName,
 			Type:          "ed25519",
 			PublicKey:     publicKey,
-			Comment:       "homelab:" + name,
+			Comment:       "metronome:" + name,
 			PrivateKeyEnc: enc,
 		})
 		if err != nil {
@@ -631,7 +631,7 @@ func (s *Server) rotateKey(r *http.Request) (int, any, error) {
 		Name:          name,
 		Type:          "ed25519",
 		PublicKey:     newPublic,
-		Comment:       "homelab:" + host.Name,
+		Comment:       "metronome:" + host.Name,
 		PrivateKeyEnc: enc,
 	})
 	if err != nil {
@@ -749,7 +749,7 @@ func (s *Server) createKey(r *http.Request) (int, any, error) {
 		Name:          name,
 		Type:          keyType,
 		PublicKey:     publicKey,
-		Comment:       "homelab:" + name,
+		Comment:       "metronome:" + name,
 		PrivateKeyEnc: enc,
 	})
 	if err != nil {

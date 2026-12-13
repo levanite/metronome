@@ -1,4 +1,6 @@
-# Homelab Automation Platform
+# Metronome
+
+> One tempo for the whole fleet.
 
 A self-hosted tool for managing a homelab from one place: hosts, SSH keys,
 secrets, health checks, and modules.
@@ -20,12 +22,12 @@ offline into a static binary.
 
 ```sh
 ./dev.sh                                # http://127.0.0.1:8080
-go build -o .homelab/homelab ./cmd/homelab
-./scripts/docker-up.sh                  # container; token in .homelab/instance.env
+go build -o .metronome/metronome ./cmd/metronome
+./scripts/docker-up.sh                  # container; token in .metronome/instance.env
 ```
 
-The main settings are `HOMELAB_PORT`, `HOMELAB_BIND`, `HOMELAB_DB`,
-`HOMELAB_PASSPHRASE`, `HOMELAB_TOKEN`, and `HOMELAB_CHECK_INTERVAL`. Defaults are
+The main settings are `METRONOME_PORT`, `METRONOME_BIND`, `METRONOME_DB`,
+`METRONOME_PASSPHRASE`, `METRONOME_TOKEN`, and `METRONOME_CHECK_INTERVAL`. Defaults are
 fine for local use; set a passphrase and token for anything real.
 
 ## Modules

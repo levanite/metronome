@@ -3,9 +3,9 @@ package modules
 import (
 	"errors"
 
-	"homelab/internal/remote"
-	"homelab/internal/store"
-	"homelab/internal/vault"
+	"metronome/internal/remote"
+	"metronome/internal/store"
+	"metronome/internal/vault"
 )
 
 // sshTarget resolves a host's stored auth into a remote.Target. Private material

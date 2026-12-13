@@ -66,7 +66,7 @@ func runWithTimeout(t Target, script string, useSudo bool, timeout time.Duration
 
 	keyDir := ""
 	if t.PrivateKey != "" {
-		dir, err := os.MkdirTemp("", "homelab-run-")
+		dir, err := os.MkdirTemp("", "metronome-run-")
 		if err != nil {
 			return "", err
 		}

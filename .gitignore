@@ -1,4 +1,4 @@
-.homelab/
+.metronome/
 node_modules/
 __pycache__/
 *.pyc
@@ -6,4 +6,4 @@ __pycache__/
 *.sqlite-wal
 *.sqlite-shm
 .DS_Store
-/homelab
+/metronome

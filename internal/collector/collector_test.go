@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"homelab/internal/modules"
+	"metronome/internal/modules"
 )
 
 func demoRegistry(called *int) *modules.Registry {
