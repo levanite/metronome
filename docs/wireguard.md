@@ -86,9 +86,7 @@ Provisioning and adoption write interfaces into the definitive config keyed by
 }
 ```
 
-Hooks live in the same interface entry. There is no separate `hooks` map and no
-`interfaces` wrapper. Only this flat shape is accepted; a pre-flat document must
-be converted (a one-off conversion was run for the existing deployment).
+Hooks live in the same interface entry.
 
 Private key material is never stored. `privateKeyFile` is a path only.
 `preservePrivateKey` means the key is inline or owned outside the controller; a

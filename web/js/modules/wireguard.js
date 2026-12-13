@@ -1,17 +1,13 @@
 import { state, modState, modUi } from "../state.js";
-import { asArray, esc, short, timeAgo, copyButton, options } from "../util.js";
+import { asArray, esc, short, copyButton, options } from "../util.js";
 import { section, panel, panelEmpty, splitSide, driftRow, driftList } from "../layout.js";
 import { openModal, closeModal, modalOpen } from "../modal.js";
 
-function viewWireGuard(mod) {
+function viewWireGuard() {
   syncProvisionModal(modUi("wireguard").provision, state.hosts);
   syncAdoptModal(modUi("wireguard").adopt, modState("wireguard").data);
   const ms = modState("wireguard");
-  const updated = ms.updatedAt ? ` · updated ${timeAgo(ms.updatedAt)}` : "";
-  let body = section(mod.name, "", {
-    note: `Read-only. Private and preshared keys are never read or transferred. Discovery uses <span class="mono">wg show</span> and network/unit state only.${esc(updated)}`,
-    action: `<div class="action-row"><button class="btn" data-action="wg-adopt-open">Add existing network</button><button class="btn primary" data-action="module-run" data-module="wireguard" data-module-action="discover" ${ms.loading ? "disabled" : ""}>${ms.loading ? "Discovering..." : "Re-discover"}</button></div>`,
-  });
+  let body = "";
 
   if (ms.loading && !ms.data) {
     body += `<div class="card"><p class="muted">Discovering WireGuard state over SSH...</p></div>`;
@@ -42,9 +38,10 @@ function wireGuardBody(data) {
     <div class="muted small wg-counts">${detected.managedNodes || 0} registered - ${detected.externalNodes || 0} external - ${detected.edges || 0} links</div>
   </div>`;
 
+  const note = `<p class="hint">Read-only. Private and preshared keys are never read or transferred. Discovery uses <span class="mono">wg show</span> and network/unit state only.</p>`;
   const map = asArray(detected.nodes).length
-    ? `<div class="card wg-map"><h2>Topology map</h2>${wgGraph(detected, effective)}</div>`
-    : `<div class="card wg-map"><p class="empty">No nodes discovered.</p></div>`;
+    ? `<div class="card wg-map"><h2>Topology map</h2>${note}${wgGraph(detected, effective)}</div>`
+    : `<div class="card wg-map"><h2>Topology map</h2>${note}<p class="empty">No nodes discovered.</p></div>`;
 
   return `<div class="wg-top"><div class="card wg-topo-card">${topoBar}</div>${wgDrift(data)}</div>
     ${splitSide(map, wgPanel(detected, asArray(data.hosts)))}`;

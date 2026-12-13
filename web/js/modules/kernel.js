@@ -1,21 +1,16 @@
 import { state, modState, modUi } from "../state.js";
-import { asArray, esc, timeAgo } from "../util.js";
+import { asArray, esc } from "../util.js";
 import { section, panel, panelEmpty, splitList, driftRow, driftList } from "../layout.js";
 
-export function viewKernel(mod) {
+export function viewKernel() {
   const ms = modState("kernel");
-  const updated = ms.updatedAt ? ` · updated ${timeAgo(ms.updatedAt)}` : "";
-  const header = section(mod.name, "", {
-    note: `Per-host values go to <span class="mono">/etc/sysctl.d/90-homelab-kernel.conf</span>. Group defaults go to the lower-priority <span class="mono">80-homelab-group.conf</span>.${esc(updated)}`,
-    action: `<button class="btn primary" data-action="module-run" data-module="kernel" data-module-action="discover" ${ms.loading ? "disabled" : ""}>${ms.loading ? "Scanning..." : "Re-scan"}</button>`,
-  });
 
-  if (ms.loading && !ms.data) return header + `<div class="card"><p class="muted">Scanning...</p></div>`;
-  if (ms.error && !ms.data) return header + `<div class="card"><div class="warnbox">${esc(ms.error)}</div></div>`;
-  if (!ms.data) return header + `<div class="card"><p class="empty">No data yet.</p></div>`;
+  if (ms.loading && !ms.data) return `<div class="card"><p class="muted">Scanning...</p></div>`;
+  if (ms.error && !ms.data) return `<div class="card"><div class="warnbox">${esc(ms.error)}</div></div>`;
+  if (!ms.data) return `<div class="card"><p class="empty">No data yet.</p></div>`;
 
   const errBox = ms.error ? section("Last action", `<div class="warnbox">${esc(ms.error)}</div>`) : "";
-  return header + errBox + kernelDrift(ms.data) + splitList(kernelListView(ms.data), kernelMain(ms.data));
+  return errBox + kernelDrift(ms.data) + splitList(kernelListView(ms.data), kernelMain(ms.data));
 }
 
 export function kernelEntryValues(form) {

@@ -1,5 +1,5 @@
-import { isEnabled, modUi, state } from "./state.js";
-import { icon, mark } from "./util.js";
+import { isEnabled, modState, modUi, state } from "./state.js";
+import { icon, mark, timeAgo } from "./util.js";
 import { viewModuleGeneric, probeTable } from "./views/module.js";
 import { viewWireGuard } from "./modules/wireguard.js";
 import { viewDisks } from "./modules/disks.js";
@@ -35,11 +35,21 @@ function withProject(prev, hostId, project, present) {
   };
 }
 
+// Extra page-header content for a module. The standard Refresh button already
+// re-runs discovery, so this only carries the last scan time and any
+// module-specific action that is not a refresh.
+function pageInfo(moduleId, extra = "") {
+  const ms = modState(moduleId);
+  const updated = ms.updatedAt ? `<span class="muted small">updated ${timeAgo(ms.updatedAt)}</span>` : "";
+  return `${updated}${extra}`;
+}
+
 const MODULE_UI = {
   wireguard: {
     glyph: () => mark("wireguard"),
     autoAction: "discover",
     view: viewWireGuard,
+    pageActions: () => pageInfo("wireguard", `<button class="btn" type="button" data-action="wg-adopt-open">Add existing network</button>`),
     onStart: (actionId) => {
       if (actionId === "discover") {
         modUi("wireguard").selected = null;
@@ -57,11 +67,12 @@ const MODULE_UI = {
       return result;
     },
   },
-  disks: { glyph: () => icon("disk"), autoAction: "discover", view: viewDisks },
+  disks: { glyph: () => icon("disk"), autoAction: "discover", view: viewDisks, pageActions: () => pageInfo("disks") },
   kernel: {
     glyph: () => icon("sliders"),
     autoAction: "discover",
     view: viewKernel,
+    pageActions: () => pageInfo("kernel"),
     onResult(prev, result, actionId) {
       if ((actionId === "apply" || actionId === "adopt") && result && result.host && prev && Array.isArray(prev.hosts)) {
         return withHost(prev, result.host);
@@ -102,12 +113,17 @@ const MODULE_UI = {
       return result;
     },
   },
-  probe: { glyph: () => icon("activity"), view: (mod) => viewModuleGeneric(mod) + probeTable(), refresh: "hosts" },
+  probe: { glyph: () => icon("activity"), view: () => probeTable(), refresh: "hosts" },
 };
 
 function moduleView(mod) {
   const ui = MODULE_UI[mod.id];
   return ui && ui.view ? ui.view(mod) : viewModuleGeneric(mod);
+}
+
+function modulePageActions(id) {
+  const ui = MODULE_UI[id];
+  return ui && ui.pageActions ? ui.pageActions() : "";
 }
 
 function moduleGlyph(id) {
@@ -124,4 +140,4 @@ function moduleSecretPanels() {
     .join("");
 }
 
-export { MODULE_UI, moduleView, moduleGlyph, moduleSecretPanels };
+export { MODULE_UI, moduleView, moduleGlyph, modulePageActions, moduleSecretPanels };

@@ -86,7 +86,7 @@ deployment.
 - **Settings** shows discovery details.
 
 Discovery is automatic: it runs when the page opens, after a change, and every
-five minutes. There is no manual re-scan button.
+five minutes.
 
 ## Deploy
 

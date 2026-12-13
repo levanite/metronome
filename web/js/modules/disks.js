@@ -1,15 +1,9 @@
 import { modState, modUi } from "../state.js";
-import { asArray, esc, fmtBytes, timeAgo } from "../util.js";
+import { asArray, esc, fmtBytes } from "../util.js";
 import { section, panel, panelEmpty, splitList } from "../layout.js";
 
-export function viewDisks(mod) {
+export function viewDisks() {
   const ms = modState("disks");
-  const updated = ms.updatedAt ? ` · updated ${timeAgo(ms.updatedAt)}` : "";
-  const header = section(mod.name, "", {
-    cls: "disk-head",
-    note: `Read-only. Select a host, then expand a disk for SMART and filesystem details.${esc(updated)}`,
-    action: `<button class="btn primary" data-action="module-run" data-module="disks" data-module-action="discover" ${ms.loading ? "disabled" : ""}>${ms.loading ? "Scanning..." : "Re-scan"}</button>`,
-  });
 
   let list;
   let detail;
@@ -30,7 +24,7 @@ export function viewDisks(mod) {
     detail = panelEmpty("Select a host to inspect its disks.");
   }
 
-  return splitList(header + list, detail);
+  return splitList(list, detail);
 }
 
 // usedPct returns a clamped whole percentage; a missing or zero total reads as 0

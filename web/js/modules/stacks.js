@@ -23,7 +23,7 @@ export function viewStacks() {
   const updated = ms.updatedAt ? `<p class="muted small container-updated">Updated ${esc(timeAgo(ms.updatedAt))}</p>` : "";
   const warn = ms.error ? `<div class="warnbox">${esc(ms.error)}</div>` : "";
   let body;
-  if (ui.tab === "config") body = configView(ms);
+  if (ui.tab === "config") body = configView();
   else if (ui.tab === "networks") body = resourceView("network", ms);
   else if (ui.tab === "volumes") body = resourceView("volume", ms);
   else if (ui.tab === "settings") body = settingsView(ms);
@@ -213,7 +213,7 @@ function resourceCard(kind, resources, key, addLabel) {
 
 /* ---------------- Configurations ---------------- */
 
-function configView(ms) {
+function configView() {
   const templates = asArray(state.containers.templates);
   const envs = asArray(state.containers.envFiles);
   const tRows = templates.length
@@ -253,28 +253,28 @@ function configView(ms) {
         .join("")
     : `<p class="empty small">No env files yet.</p>`;
   return `<div class="config-grid">
-    ${section("Templates", `<p class="hint">Compose files. A deployment picks one template and adds env files.</p><div class="config-list">${tRows}</div>`, {
+    ${section("Templates", `<div class="config-list">${tRows}</div>`, {
+      note: "Compose files. A deployment picks one template and adds env files.",
       action: `<button class="btn primary" type="button" data-action="container-template-new">New template</button>`,
     })}
-    ${section("Env files", `<p class="hint">Shared, user-named files. A deployment selects which ones to apply; later files win.</p><div class="config-list">${eRows}</div>`, {
+    ${section("Env files", `<div class="config-list">${eRows}</div>`, {
+      note: "Shared, user-named files. A deployment selects which ones to apply; later files win.",
       action: `<button class="btn primary" type="button" data-action="container-env-new">New env file</button>`,
     })}
-  </div>${ms.data && ms.data.compose ? `<p class="hint">Compose client: <span class="mono">${esc(ms.data.compose)}</span></p>` : ""}`;
+  </div>`;
 }
 
 /* ---------------- Settings ---------------- */
 
 function settingsView(ms) {
   const compose = ms.data && ms.data.compose;
-  const discovery = section(
+  return section(
     "Discovery",
-    `<p class="hint">Hosts are scanned automatically when this page opens, after a change, and every five minutes. The controller runs Compose locally against each host's daemon socket over SSH.</p>
-    <div class="list">
+    `<div class="list">
       <div class="list-row"><div class="grow muted">Compose client</div><div class="mono">${esc(compose || "not detected")}</div></div>
-      <div class="list-row"><div class="grow muted">Secrets</div><div>Attached to env files under Configurations</div></div>
-    </div>`
+    </div>`,
+    { note: "Hosts are scanned automatically when this page opens, after a change, and every five minutes. The controller runs Compose locally against each host's daemon socket over SSH." }
   );
-  return discovery;
 }
 
 /* ---------------- Editors ---------------- */

@@ -26,14 +26,6 @@ function moduleActionForm(mod, action, ms) {
 
 function viewModuleGeneric(mod) {
   const ms = modState(mod.id);
-  const reqList = asArray(mod.requires);
-  const caps = reqList.length
-    ? reqList.map((r) => `<span class="cap ${state.caps[r] ? "on" : ""}">${esc(r)}</span>`).join("")
-    : `<span class="cap on">no external tools</span>`;
-  const status = `<div class="caps">${caps}</div>
-    <div class="muted small">${mod.available ? "Available" : "Unavailable - missing tools"} &middot; category: ${esc(mod.category)}</div>`;
-  const header = section(mod.name, status, { note: esc(mod.description) });
-
   const actions = asArray(mod.actions).map((a) =>
     section(a.name, `${a.description ? `<p class="muted small">${esc(a.description)}</p>` : ""}${moduleActionForm(mod, a, ms)}`));
 
@@ -44,7 +36,7 @@ function viewModuleGeneric(mod) {
     result = section("Result", `<pre class="module-result">${esc(JSON.stringify(ms.data, null, 2))}</pre>`);
   }
 
-  return header + (actions.length ? actions.join("") : section("Actions", `<p class="empty">No actions.</p>`)) + result;
+  return (actions.length ? actions.join("") : section("Actions", `<p class="empty">No actions.</p>`)) + result;
 }
 
 function probeTable() {

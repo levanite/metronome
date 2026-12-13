@@ -30,7 +30,7 @@ function viewHosts() {
       }).join("")
     : emptyRow(8, "No hosts yet.");
 
-  return section("Hosts", `<table>
+  return section("", `<table>
         <thead><tr><th></th><th>Host</th><th>Address</th><th>User</th><th>Group</th><th>Auth</th><th>State</th><th></th></tr></thead>
         <tbody>${rows}</tbody>
       </table>`)

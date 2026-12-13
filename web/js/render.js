@@ -6,7 +6,7 @@ import { viewOverview } from "./views/overview.js";
 import { viewHosts } from "./views/hosts.js";
 import { viewSecrets } from "./views/secrets.js";
 import { viewSettings } from "./views/settings.js";
-import { MODULE_UI, moduleView, moduleGlyph } from "./registry.js";
+import { MODULE_UI, moduleView, moduleGlyph, modulePageActions } from "./registry.js";
 import { closeModal } from "./modal.js";
 
 let moduleLoader = null;
@@ -201,9 +201,16 @@ function renderPage() {
   el("page-title").textContent = title;
   el("page-sub").textContent = sub;
 
-  const refresh = `<button class="btn ghost icon-btn" data-action="refresh" title="Refresh" aria-label="Refresh">${icon("refresh", 16)}</button>`;
+  const moduleUi = route.name === "module" ? MODULE_UI[route.id] : null;
+  const autoAction = moduleUi && moduleUi.autoAction
+    ? ` data-module="${esc(route.id)}" data-module-action="${esc(moduleUi.autoAction)}"`
+    : "";
+  const refresh = `<button class="btn ghost icon-btn" data-action="refresh"${autoAction} title="Refresh" aria-label="Refresh">${icon("refresh", 16)}</button>`;
   const addHost = route.name === "overview" ? `<a class="btn primary" href="#/hosts">Add host</a>` : "";
-  el("head-right").innerHTML = refresh + addHost;
+  const moduleActions = route.name === "module" ? modulePageActions(route.id) : "";
+  const headRight = el("head-right");
+  headRight.innerHTML = refresh + moduleActions + addHost;
+  applyMaintenanceGate(headRight);
 
   // Module side panels scroll internally; keep that position across re-renders
   // so editing a section near the bottom does not jump back to the top.

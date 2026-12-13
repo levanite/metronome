@@ -138,6 +138,8 @@ document.addEventListener("click", async (event) => {
   try {
     if (action === "refresh") {
       await loadAll();
+      const moduleId = button.dataset.module;
+      if (moduleId && !state.maintenance) await runModuleAction(moduleId, button.dataset.moduleAction || "discover");
     } else if (action === "check") {
       const r = await api(`/api/hosts/${id}/check`, { method: "POST" });
       toast(`Check: ${r.status}${r.latencyMs != null ? ` (${r.latencyMs}ms)` : ""}`);
