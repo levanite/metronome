@@ -411,6 +411,9 @@ func borgBackupScript(entry BorgEntry, destination store.Host, archive string) s
 	if backup.Compression != "" {
 		b.WriteString(" --compression " + remote.ShellQuote(backup.Compression))
 	}
+	for _, pattern := range backup.ExcludePatterns {
+		b.WriteString(" --exclude " + remote.ShellQuote(pattern))
+	}
 	b.WriteString(" \"$REPO::$ARCHIVE\"")
 	for _, path := range backup.SourcePaths {
 		b.WriteString(" " + remote.ShellQuote(path))

@@ -68,6 +68,7 @@ type BorgBackup struct {
 	SourceHostID      string   `json:"sourceHostId"`
 	DestinationHostID string   `json:"destinationHostId"`
 	SourcePaths       []string `json:"sourcePaths"`
+	ExcludePatterns   []string `json:"excludePatterns,omitempty"`
 	RepositoryPath    string   `json:"repositoryPath"`
 	Schedule          string   `json:"schedule"`
 	Encryption        string   `json:"encryption,omitempty"`
@@ -200,6 +201,7 @@ func Borg() *Module {
 					{Name: "sourceHostId", Type: "string", Label: "Backup source host"},
 					{Name: "destinationHostId", Type: "string", Label: "Backup destination host"},
 					{Name: "sourcePaths", Type: "string", Label: "Backup source paths (one per line)"},
+					{Name: "excludePatterns", Type: "string", Label: "Ignore patterns (one per line)"},
 					{Name: "repositoryPath", Type: "string", Label: "Destination repository path"},
 					{Name: "schedule", Type: "string", Label: "Cron schedule"},
 					{Name: "encryption", Type: "string", Label: "Repository encryption mode"},
@@ -657,17 +659,23 @@ func normalizeBorgEntry(entry *BorgEntry) {
 		if backup.Encryption == "" {
 			backup.Encryption = borgDefaultEncryption
 		}
-		paths := make([]string, 0, len(backup.SourcePaths))
-		seen := map[string]bool{}
-		for _, path := range backup.SourcePaths {
-			path = strings.TrimSpace(path)
-			if path != "" && !seen[path] {
-				paths = append(paths, path)
-				seen[path] = true
-			}
-		}
-		backup.SourcePaths = paths
+		backup.SourcePaths = cleanBorgList(backup.SourcePaths)
+		backup.ExcludePatterns = cleanBorgList(backup.ExcludePatterns)
 	}
+}
+
+func cleanBorgList(items []string) []string {
+	out := make([]string, 0, len(items))
+	seen := map[string]bool{}
+	for _, item := range items {
+		item = strings.TrimSpace(item)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
 }
 
 func normalizeBorgRequires(in []string) []string {
@@ -761,6 +769,14 @@ func checkBorgEntry(hostIDs map[string]bool, entry BorgEntry) error {
 				return apperr.New(400, "borg: backup entry %q has an invalid source path", entry.ID)
 			}
 		}
+		if len(backup.ExcludePatterns) > 256 {
+			return apperr.New(400, "borg: backup entry %q has too many ignore patterns", entry.ID)
+		}
+		for _, pattern := range backup.ExcludePatterns {
+			if !validBorgExcludePattern(pattern) {
+				return apperr.New(400, "borg: backup entry %q has an invalid ignore pattern", entry.ID)
+			}
+		}
 		if !validBorgRepositoryPath(backup.RepositoryPath) {
 			return apperr.New(400, "borg: backup entry %q needs an absolute destination repository path", entry.ID)
 		}
@@ -790,6 +806,10 @@ func validBorgMonitorPath(path string) bool {
 
 func validBorgSourcePath(path string) bool {
 	return path != "" && len(path) <= 1024 && !strings.HasPrefix(path, "-") && !strings.ContainsAny(path, "\r\n\t\x00")
+}
+
+func validBorgExcludePattern(pattern string) bool {
+	return pattern != "" && len(pattern) <= 1024 && !strings.ContainsAny(pattern, "\r\n\t\x00")
 }
 
 func validBorgRepositoryPath(path string) bool {
@@ -860,6 +880,7 @@ func saveBorgEntry(ctx *Context, input map[string]any) (any, error) {
 			SourceHostID:      inputID(input, "sourceHostId"),
 			DestinationHostID: inputID(input, "destinationHostId"),
 			SourcePaths:       borgPathsInput(input["sourcePaths"]),
+			ExcludePatterns:   borgPathsInput(input["excludePatterns"]),
 			RepositoryPath:    inputID(input, "repositoryPath"),
 			Schedule:          inputID(input, "schedule"),
 			Encryption:        inputID(input, "encryption"),

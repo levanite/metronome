@@ -30,6 +30,8 @@ repository on the destination host:
 
 - Source host and destination host.
 - Source paths, one per line. The source SSH user must be able to read them.
+- Optional ignore patterns, one per line. They are passed to `borg create` as
+  `--exclude`.
 - An absolute repository path on the destination.
 - A five-field cron schedule (`minute hour day month weekday`), evaluated in the
   controller's local time.
@@ -72,8 +74,9 @@ load; `type` defaults to `monitor`.
       "backup": {
         "sourceHostId": "source-host-id",
         "destinationHostId": "destination-host-id",
-        "sourcePaths": ["/home", "/etc"],
-        "repositoryPath": "/srv/borg/home",
+        		"sourcePaths": ["/home", "/etc"],
+        		"excludePatterns": ["sh:/home/*/.cache", "*.tmp"],
+        		"repositoryPath": "/srv/borg/home",
         "schedule": "0 2 * * *",
         "encryption": "repokey-blake2",
         "compression": "zstd,3",

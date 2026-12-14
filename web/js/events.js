@@ -918,6 +918,7 @@ document.addEventListener("submit", async (event) => {
         sourceHostId: String(f.get("sourceHostId") || ""),
         destinationHostId: String(f.get("destinationHostId") || ""),
         sourcePaths: String(f.get("sourcePaths") || ""),
+        excludePatterns: String(f.get("excludePatterns") || ""),
         repositoryPath: String(f.get("repositoryPath") || "").trim(),
         schedule: String(f.get("schedule") || "").trim(),
         encryption: String(f.get("encryption") || ""),

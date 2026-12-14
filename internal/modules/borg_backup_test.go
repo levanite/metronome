@@ -127,6 +127,9 @@ func TestValidateBorgBackupConfig(t *testing.T) {
 		{Repositories: []BorgEntry{{ID: "x", Name: "X", Type: "backup", Backup: &BorgBackup{
 			SourceHostID: "h1", DestinationHostID: "h2", SourcePaths: []string{"/"}, RepositoryPath: "/r", Schedule: "bad",
 		}}}},
+		{Repositories: []BorgEntry{{ID: "x", Name: "X", Type: "backup", Backup: &BorgBackup{
+			SourceHostID: "h1", DestinationHostID: "h2", SourcePaths: []string{"/"}, ExcludePatterns: []string{"bad\npattern"}, RepositoryPath: "/r", Schedule: "0 2 * * *",
+		}}}},
 		{Repositories: []BorgEntry{{ID: "x", Name: "X", Type: "monitor", HostID: "h1", Path: "/r", Backup: &BorgBackup{}}}},
 		{Repositories: []BorgEntry{{ID: "x", Name: "X", Type: "other", HostID: "h1", Path: "/r"}}},
 	}
@@ -180,6 +183,7 @@ func TestBorgBackupScript(t *testing.T) {
 			SourceHostID:      "h1",
 			DestinationHostID: "h2",
 			SourcePaths:       []string{"/home", "/etc"},
+			ExcludePatterns:   []string{"sh:/home/*/.cache", "*.tmp"},
 			RepositoryPath:    "/srv/borg/home",
 			Schedule:          "0 2 * * *",
 			Encryption:        "repokey-blake2",
@@ -194,7 +198,7 @@ func TestBorgBackupScript(t *testing.T) {
 	script := borgBackupScript(entry, destination, "home-2024-01-01T02-00-00")
 	for _, want := range []string{
 		"init --encryption='repokey-blake2'",
-		"\"$BORG\" create --stats --compression 'zstd,3'",
+		"\"$BORG\" create --stats --compression 'zstd,3' --exclude 'sh:/home/*/.cache' --exclude '*.tmp'",
 		"\"$REPO::$ARCHIVE\" '/home' '/etc'",
 		"\"$BORG\" prune --stats --keep-daily 7 --keep-weekly 4 --keep-monthly 6 \"$REPO\"",
 		"\"$BORG\" compact \"$REPO\"",
@@ -275,6 +279,7 @@ func TestSaveBorgBackupEntry(t *testing.T) {
 		"sourceHostId":      source.ID,
 		"destinationHostId": destination.ID,
 		"sourcePaths":       "/home\n/etc",
+		"excludePatterns":   "*.tmp\nsh:/home/*/.cache",
 		"repositoryPath":    "/srv/borg/home",
 		"schedule":          "0 2 * * *",
 		"keepDaily":         float64(7),
@@ -296,7 +301,7 @@ func TestSaveBorgBackupEntry(t *testing.T) {
 	if entry.ID != "home-backup" || entry.Backup.RepositoryPath != "/srv/borg/home" {
 		t.Fatalf("entry = %+v", entry)
 	}
-	if len(entry.Backup.SourcePaths) != 2 || entry.Backup.KeepDaily != 7 || !entry.Backup.Compact {
+	if len(entry.Backup.SourcePaths) != 2 || len(entry.Backup.ExcludePatterns) != 2 || entry.Backup.KeepDaily != 7 || !entry.Backup.Compact {
 		t.Fatalf("backup = %+v", entry.Backup)
 	}
 	if len(entry.Requires) != 1 || entry.Requires[0] != "borg" {

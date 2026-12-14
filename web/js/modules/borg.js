@@ -239,6 +239,8 @@ function entryPanel(entry, status, loading) {
   let body = "";
   if (type === "backup") {
     body += kv("Repository", entry.backup && entry.backup.repositoryPath);
+    const excludes = asArray(entry.backup && entry.backup.excludePatterns);
+    if (excludes.length) body += kv("Ignore patterns", excludes.join(", "));
     body += repoFacts(status);
     body += backupFacts(entry, status);
     body += errorBlocks(status, type);
@@ -303,6 +305,7 @@ export function openBorgEntryEditor(id) {
   const backup = entry && entry.backup ? entry.backup : {};
   const stale = entry && entry.staleHours ? entry.staleHours : "";
   const sourcePaths = asArray(backup.sourcePaths).join("\n");
+  const excludePatterns = asArray(backup.excludePatterns).join("\n");
   const compact = backup.compact ? " checked" : "";
   const disabled = backup.disabled ? " checked" : "";
   const body = `<form class="borg-entry-form" data-id="${entry ? esc(entry.id) : ""}">
@@ -327,7 +330,8 @@ export function openBorgEntryEditor(id) {
         <label>Destination host<select name="destinationHostId" required>${hostOptions(backup.destinationHostId, "Select a host")}</select></label>
       </div>
       <div class="formgrid">
-        <label class="wide">Source paths (one per line)<textarea name="sourcePaths" required placeholder="/home&#10;/etc">${esc(sourcePaths)}</textarea></label>
+        <label>Source paths (one per line)<textarea name="sourcePaths" required placeholder="/home&#10;/etc">${esc(sourcePaths)}</textarea></label>
+        <label>Ignore patterns (one per line)<textarea name="excludePatterns" placeholder="sh:/home/*/.cache&#10;*.tmp">${esc(excludePatterns)}</textarea></label>
       </div>
       <div class="formgrid">
         <label>Destination repository path<input name="repositoryPath" required value="${backup.repositoryPath ? esc(backup.repositoryPath) : ""}" placeholder="/srv/borg/home"></label>
