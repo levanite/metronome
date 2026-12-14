@@ -200,10 +200,11 @@ Deleting a deployment leaves its template, env files, and secret values in place
 The env files can be used by another deployment; delete them explicitly to
 remove their secrets.
 
-Deploy and stop are synchronous and capped at four minutes for the whole run, so
-they fit inside the controller's HTTP timeout. Large image pulls that exceed that
-should be pre-pulled on the host. Delete returns immediately; remote cleanup runs
-in the background.
+Deploy and stop run as server-owned operations with a four-minute budget for
+the whole run. The page follows the operation, shows per-host progress, and
+keeps the last scan visible; closing or reloading the page does not stop the
+run. Large image pulls that exceed the budget should be pre-pulled on the host.
+Delete returns immediately; remote cleanup runs in the background.
 
 ## Drift
 

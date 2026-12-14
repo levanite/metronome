@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"metronome/internal/apperr"
@@ -414,9 +415,16 @@ func applyKernelGroup(ctx *Context, input map[string]any) (any, error) {
 	}
 
 	hosts := hostsInGroup(ctx.Store, group)
-
+	ctx.report(fmt.Sprintf("Applying group %s to %d host(s)", group, len(hosts)), 0, len(hosts))
+	var completed atomic.Int64
 	results := scanHosts(hosts, 6, func(h store.Host) KernelGroupApply {
-		return applyKernelGroupHost(h, values, ctx.Store, ctx.Vault)
+		res := applyKernelGroupHost(h, values, ctx.Store, ctx.Vault)
+		if res.OK {
+			ctx.report(h.Name+" updated", int(completed.Add(1)), len(hosts))
+		} else {
+			ctx.report(h.Name+": "+res.Error, int(completed.Add(1)), len(hosts))
+		}
+		return res
 	})
 
 	_ = ctx.Store.Audit("kernel.group.apply", group, kernelGroupFile, "system")

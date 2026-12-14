@@ -70,6 +70,19 @@ only where needed (WireGuard topology, storage tables, probe, and the Compose
 stacks editor). Action inputs come from the module schema, so adding a module
 with actions needs no frontend change.
 
+## Long-running operations
+
+Module actions run as server-owned operations. The page starts the run and then
+follows it; the work continues if the tab is closed or reloaded. While a run is
+active the header refresh control spins and a short status line next to it shows
+the latest progress and elapsed time. Nothing is inserted into the page body, so
+the layout does not move while work runs.
+
+`GET /api/operations` lists running work and a short finished history. On load
+the UI reattaches to anything still running, so a reload shows the real status
+rather than treating the run as cancelled. A synchronous run is still available
+for callers that need the result in the same request.
+
 ## Maintenance mode
 
 Maintenance mode pauses probes, collectors, and module actions at the server and

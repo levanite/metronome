@@ -17,6 +17,7 @@ import (
 	"metronome/internal/apperr"
 	"metronome/internal/collector"
 	"metronome/internal/modules"
+	"metronome/internal/operations"
 	"metronome/internal/store"
 	"metronome/internal/vault"
 	"metronome/web"
@@ -41,6 +42,7 @@ type Server struct {
 	maintenanceMu sync.Mutex
 	stackMu       sync.Mutex
 	hostLocks     keyedLocks
+	ops           *operations.Manager
 }
 
 // keyedLocks serializes work per host (rotation, provisioning, etc.) without
@@ -66,7 +68,7 @@ func (l *keyedLocks) lock(key string) func() {
 }
 
 func New(opts Options) *Server {
-	s := &Server{opts: opts, mux: http.NewServeMux()}
+	s := &Server{opts: opts, mux: http.NewServeMux(), ops: operations.New()}
 	if readMaintenanceFlag(opts.MaintenancePath) {
 		s.maintenance.Store(true)
 		if opts.Registry != nil {
@@ -123,6 +125,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/export", s.handleRaw(s.exportArchive))
 	s.mux.HandleFunc("POST /api/import", s.handle(s.importArchive))
 	s.mux.HandleFunc("GET /api/modules/{moduleId}/state", s.handle(s.moduleState))
+	s.mux.HandleFunc("GET /api/operations", s.handle(s.listOperations))
+	s.mux.HandleFunc("GET /api/operations/{id}", s.handle(s.getOperation))
 	s.mux.HandleFunc("POST /api/modules/{moduleId}/actions/{actionId}", s.handle(s.runAction))
 }
 

@@ -19,10 +19,27 @@ type Field struct {
 	Default  any    `json:"default,omitempty"`
 }
 
+// Progress is an optional status update from a long-running action. Actions
+// that report progress keep the UI useful without changing their result.
+type Progress struct {
+	Message string
+	Done    int
+	Total   int
+}
+
 // Context is handed to module actions. Modules only see what they need.
 type Context struct {
 	Store *store.Store
 	Vault *vault.Vault
+	// Report is nil for background collectors and on-demand sync requests. The
+	// server sets it for actions tracked as an operation.
+	Report func(Progress)
+}
+
+func (c *Context) report(message string, done, total int) {
+	if c != nil && c.Report != nil {
+		c.Report(Progress{Message: message, Done: done, Total: total})
+	}
 }
 
 type Action struct {
@@ -121,6 +138,40 @@ func (r *Registry) Get(id string) (*Module, bool) {
 	return m, ok
 }
 
+// Check validates an action without running it, so a request can fail before
+// it starts a background operation.
+func (r *Registry) Check(moduleID, actionID string) error {
+	r.mu.Lock()
+	maintenance := r.maintenance
+	r.mu.Unlock()
+	if maintenance {
+		return apperr.New(423, "maintenance mode")
+	}
+	mod, _, err := r.lookup(moduleID, actionID)
+	if err != nil {
+		return err
+	}
+	for _, req := range mod.Requires {
+		if !r.caps[req] {
+			return apperr.New(409, "module unavailable; missing: %s", req)
+		}
+	}
+	return nil
+}
+
+func (r *Registry) lookup(moduleID, actionID string) (*Module, *Action, error) {
+	mod, ok := r.byID[moduleID]
+	if !ok {
+		return nil, nil, apperr.New(404, "module not found")
+	}
+	for i := range mod.Actions {
+		if mod.Actions[i].ID == actionID {
+			return mod, &mod.Actions[i], nil
+		}
+	}
+	return nil, nil, apperr.New(404, "action not found")
+}
+
 // Run executes a module action, enforcing capability gating and maintenance
 // mode. Active runs are counted so entering maintenance can wait for them.
 func (r *Registry) Run(moduleID, actionID string, ctx *Context, input map[string]any) (any, error) {
@@ -137,19 +188,9 @@ func (r *Registry) Run(moduleID, actionID string, ctx *Context, input map[string
 		r.mu.Unlock()
 	}()
 
-	mod, ok := r.byID[moduleID]
-	if !ok {
-		return nil, apperr.New(404, "module not found")
-	}
-	var action *Action
-	for i := range mod.Actions {
-		if mod.Actions[i].ID == actionID {
-			action = &mod.Actions[i]
-			break
-		}
-	}
-	if action == nil {
-		return nil, apperr.New(404, "action not found")
+	mod, action, err := r.lookup(moduleID, actionID)
+	if err != nil {
+		return nil, err
 	}
 	for _, req := range mod.Requires {
 		if !r.caps[req] {

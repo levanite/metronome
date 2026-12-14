@@ -244,6 +244,7 @@ func provisionWG(ctx *Context, input map[string]any) (any, error) {
 	if err != nil {
 		return nil, apperr.New(400, "%v", err)
 	}
+	ctx.report("Checking WireGuard on "+host.Name, 0, 0)
 	status, err := wgProvisionStatus(target)
 	if err != nil {
 		return nil, apperr.New(502, "check target failed: %v", err)
@@ -256,6 +257,7 @@ func provisionWG(ctx *Context, input map[string]any) (any, error) {
 	}
 
 	allHosts := ctx.Store.ListHosts()
+	ctx.report(fmt.Sprintf("Discovering WireGuard on %d host(s)", len(allHosts)), 0, 0)
 	allResults := scanHosts(allHosts, 6, func(h store.Host) HostResult {
 		return discoverHost(h, ctx.Store, ctx.Vault)
 	})
@@ -317,6 +319,7 @@ func provisionWG(ctx *Context, input map[string]any) (any, error) {
 	}
 
 	rr := reachHosts(target, linkHosts, linkResults, excludeIPs(host.Address, targetRes.LocalIPs))
+	ctx.report("Testing reachability from "+host.Name, 0, 0)
 
 	peers := []provisionPeer{}
 	for i, h := range linkHosts {
@@ -355,6 +358,7 @@ func provisionWG(ctx *Context, input map[string]any) (any, error) {
 	}
 
 	config := renderWGProvisionConfig(iface, addr, listenPort, hooks, peers)
+	ctx.report("Creating "+iface+" on "+host.Name, 0, 0)
 	out, err := remote.RunTimeout(target, wgProvisionCreateScriptAt(wgDir, iface, config), 90*time.Second)
 	if err != nil {
 		return nil, apperr.New(502, "provision failed: %v", err)
@@ -368,10 +372,12 @@ func provisionWG(ctx *Context, input map[string]any) (any, error) {
 	}
 
 	linkOut := []ProvisionLinkResult{}
-	for _, peer := range peers {
+	ctx.report(fmt.Sprintf("Linking %d peer(s)", len(peers)), 0, len(peers))
+	for i, peer := range peers {
 		linkTarget, err := sshTarget(hostsByID[peer.HostID], ctx.Store, ctx.Vault)
 		if err != nil {
 			linkOut = append(linkOut, ProvisionLinkResult{HostID: peer.HostID, HostName: peer.HostName, Error: err.Error()})
+			ctx.report("Link failed: "+peer.HostName, i+1, len(peers))
 			continue
 		}
 		script := wgProvisionLinkScriptAt(wgDir, peer.Interface, pub, hostRoute(addr.IP))
@@ -395,6 +401,11 @@ func provisionWG(ctx *Context, input map[string]any) (any, error) {
 			}
 		}
 		linkOut = append(linkOut, result)
+		if result.OK {
+			ctx.report("Linked "+peer.HostName, i+1, len(peers))
+		} else {
+			ctx.report("Link failed: "+peer.HostName, i+1, len(peers))
+		}
 	}
 
 	_ = ctx.Store.Audit("wireguard.provision", host.Name+"/"+iface, addr.CIDR, "system")

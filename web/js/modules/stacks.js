@@ -27,19 +27,19 @@ export function viewStacks() {
   else if (ui.tab === "networks") body = resourceView("network", ms);
   else if (ui.tab === "volumes") body = resourceView("volume", ms);
   else if (ui.tab === "settings") body = settingsView(ms);
-  else body = overviewView(ui, ms);
+  else body = overviewView(ms);
   return `<div class="subtabs">${tabs}</div>${updated}${warn}${body}`;
 }
 
 /* ---------------- Overview ---------------- */
 
-function overviewView(ui, ms) {
+function overviewView(ms) {
+  const ui = modUi("stacks");
   const deployments = asArray(state.containers.deployments);
   const rows = deployments.length
     ? deployments.map((dep) => deploymentRow(dep, ms)).join("")
     : `<p class="empty small">No stacks yet. Deploy one to get started.</p>`;
   const main = section("Deployments", `<p class="hint">Live projects on each target host. Change a deployment and choose Save &amp; redeploy to apply it; Stop keeps volumes.</p>
-    ${runProgress(ui)}
     ${runResult(ui)}
     <div class="deployment-list">${rows}</div>
     ${unmanagedSection(ms)}`, {
@@ -141,7 +141,7 @@ function deploymentStatus(dep, ms) {
 // present but stopped or unhealthy is not drift.
 function driftNotice(ms) {
   const deployments = asArray(state.containers.deployments);
-  if (!ms.data || ms.loading || !deployments.length) return "";
+  if (!ms.data || !deployments.length) return "";
   const discovery = new Map(asArray(ms.data.hosts).map((h) => [h.hostId, h]));
   const hosts = hostMap();
   const rows = [];
@@ -441,12 +441,6 @@ export function envSecretRowHTML(secret = {}) {
 }
 
 /* ---------------- Helpers ---------------- */
-
-function runProgress(ui) {
-  if (ui.running === "deploy") return `<div class="stack-run-result"><div class="muted small">Deploying to the selected hosts…</div></div>`;
-  if (ui.running === "down") return `<div class="stack-run-result"><div class="muted small">Stopping on the selected hosts…</div></div>`;
-  return "";
-}
 
 function runResult(ui) {
   const result = ui.runResult;

@@ -181,8 +181,7 @@ per-module install scripts or duplicate checks.
 - Per-deployment export/download (a zip of `compose.yaml` plus selected env
   files). The controller layout is already portable for manual copying.
 - Image update/rollback and a pull policy beyond the force re-pull toggle.
-- Async deploy with a log stream; deploys are currently synchronous and capped
-  at four minutes.
+- Full deploy output stream; the header status shows per-host progress only.
 - Live container status per deployment; discovery only reports project presence.
 - Offer an explicit volume-removal scope when deleting a deployment.
 - Warn on save when a Compose file uses a relative bind mount, which resolves on

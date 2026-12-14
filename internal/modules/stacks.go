@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"metronome/internal/apperr"
@@ -1168,13 +1169,23 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 	// The Compose project is the immutable deployment slug.
 	project := deploymentID
 	deadline := time.Now().Add(stackDeployTimeout)
-	results := scanHosts(hosts, 4, func(h store.Host) StackHostResult {
-		res := StackHostResult{
+	ctx.report(fmt.Sprintf("Deploying %s to %d host(s)", dep.Name, len(hosts)), 0, len(hosts))
+	var completed atomic.Int64
+	results := scanHosts(hosts, 4, func(h store.Host) (res StackHostResult) {
+		res = StackHostResult{
 			HostID:   h.ID,
 			HostName: h.Name,
 			Address:  h.Address,
 			Username: h.Username,
 		}
+		defer func() {
+			n := int(completed.Add(1))
+			if res.OK {
+				ctx.report(h.Name+" deployed", n, len(hosts))
+			} else {
+				ctx.report(h.Name+": "+res.Error, n, len(hosts))
+			}
+		}()
 		if time.Until(deadline) <= 0 {
 			res.Error = "deployment budget exhausted before this host started"
 			return res
@@ -1247,7 +1258,9 @@ func downStack(ctx *Context, input map[string]any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	ctx.report(fmt.Sprintf("Stopping %s on %d host(s)", dep.Name, len(hosts)), 0, len(hosts))
 	results := stopProjectOnHosts(ctx, deploymentID, hosts, time.Now().Add(stackDeployTimeout), nil)
+	ctx.report("Stopped "+dep.Name, len(results), len(results))
 	_ = ctx.Store.Audit("stack.down", dep.Name, deploymentID, "system")
 	return map[string]any{
 		"deployment": deploymentID,

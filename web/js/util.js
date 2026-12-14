@@ -119,6 +119,16 @@ function timeAgo(iso) {
   return `${Math.round(h / 24)}d ago`;
 }
 
+// durationSince formats elapsed time for a running operation (0:07, 3:41).
+function durationSince(iso) {
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "";
+  const total = Math.max(0, Math.floor((Date.now() - then) / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 async function copyText(text) {
   try {
     if (navigator.clipboard && window.isSecureContext) {
@@ -153,4 +163,4 @@ function fmtBytes(n) {
   return `${i === 0 || v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
-export { ICONS, icon, mark, distroChip, esc, copyButton, short, timeAgo, copyText, fmtBytes, asArray, options, emptyRow };
+export { ICONS, icon, mark, distroChip, esc, copyButton, short, timeAgo, durationSince, copyText, fmtBytes, asArray, options, emptyRow };

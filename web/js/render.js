@@ -1,5 +1,5 @@
 import { state, isEnabled, modState } from "./state.js";
-import { esc, icon } from "./util.js";
+import { esc, icon, asArray, durationSince } from "./util.js";
 import { el } from "./dom.js";
 import { section } from "./layout.js";
 import { viewOverview } from "./views/overview.js";
@@ -148,6 +148,44 @@ function renderMaintenanceBanner() {
   node.innerHTML = `<div><strong>Maintenance mode</strong><div class="muted small">Probes, discovery, and module actions are paused. Only the definitive config editor can write.</div></div><button class="btn xs" data-action="open-config">Open config</button>`;
 }
 
+function operationName(op) {
+  const mod = state.modules.find((m) => m.id === op.moduleId);
+  const action = mod && (mod.actions || []).find((a) => a.id === op.actionId);
+  return `${mod ? mod.name : op.moduleId} · ${action ? action.name : op.actionId}`;
+}
+
+// Loading state lives next to the refresh control: the button spins and a short
+// status line shows the server-owned operation. Nothing is inserted into the
+// page, so running work does not shift the layout.
+function renderOperations() {
+  const status = el("op-status");
+  const button = document.querySelector('#head-right [data-action="refresh"]');
+  const running = asArray(state.operations)
+    .filter((op) => op.status === "running")
+    .sort((a, b) => new Date(b.startedAt || 0) - new Date(a.startedAt || 0));
+  if (button) button.classList.toggle("spinning", running.length > 0);
+  if (!status) return;
+  if (!running.length) {
+    status.hidden = true;
+    status.innerHTML = "";
+    return;
+  }
+  const op = running[0];
+  const progress = op.progress || {};
+  const message = progress.message && progress.message !== "Starting" ? progress.message : operationName(op);
+  const count = progress.total ? ` <span class="op-count">${Math.min(progress.done || 0, progress.total)}/${progress.total}</span>` : "";
+  const extra = running.length > 1 ? ` <span class="op-count">+${running.length - 1}</span>` : "";
+  status.hidden = false;
+  status.innerHTML = `<span class="op-status-text">${esc(message)}</span>${count}${extra} <span class="op-elapsed" data-op-started="${esc(op.startedAt || "")}">${esc(durationSince(op.startedAt))}</span>`;
+}
+
+function tickOperations() {
+  document.querySelectorAll("[data-op-started]").forEach((node) => {
+    const started = node.getAttribute("data-op-started");
+    if (started) node.textContent = durationSince(started);
+  });
+}
+
 function renderPage() {
   if (state.unauthorized) {
     renderLogin(state.authError);
@@ -209,7 +247,7 @@ function renderPage() {
   const addHost = route.name === "overview" ? `<a class="btn primary" href="#/hosts">Add host</a>` : "";
   const moduleActions = route.name === "module" ? modulePageActions(route.id) : "";
   const headRight = el("head-right");
-  headRight.innerHTML = refresh + moduleActions + addHost;
+  headRight.innerHTML = `<span id="op-status" class="op-status" role="status" aria-live="polite" hidden></span>` + refresh + moduleActions + addHost;
   applyMaintenanceGate(headRight);
 
   // Module side panels scroll internally; keep that position across re-renders
@@ -245,6 +283,7 @@ function renderPage() {
   el("version").textContent = state.health.version ? `v${state.health.version}` : "";
   renderNav();
   renderMaintenanceBanner();
+  renderOperations();
 
   if (route.name === "module") {
     const ui = MODULE_UI[route.id];
@@ -277,4 +316,4 @@ function renderLogin(message) {
   if (input) input.focus();
 }
 
-export { currentRoute, renderPage };
+export { currentRoute, renderPage, renderOperations, tickOperations };

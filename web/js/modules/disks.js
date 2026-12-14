@@ -7,7 +7,7 @@ export function viewDisks() {
 
   let list;
   let detail;
-  if (ms.loading) {
+  if (ms.loading && !ms.data) {
     list = section("Hosts", `<p class="muted">Scanning storage over SSH...</p>`, { cls: "disk-list" });
     detail = panelEmpty("Scanning...");
   } else if (ms.error && !ms.data) {

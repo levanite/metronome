@@ -10,6 +10,7 @@ const state = {
   configRevision: 0,
   maintenance: false,
   audit: [],
+  operations: [],
   caps: {},
   health: { version: "" },
   unauthorized: false,
@@ -47,7 +48,7 @@ function toggleModule(id) {
 
 function modState(id) {
   if (!Object.prototype.hasOwnProperty.call(state.moduleData, id)) {
-    state.moduleData[id] = { data: null, loading: false, error: null, autoRan: false, updatedAt: null, polls: 0 };
+	    state.moduleData[id] = { data: null, loading: false, error: null, autoRan: false, updatedAt: null, polls: 0 };
   }
   return state.moduleData[id];
 }
