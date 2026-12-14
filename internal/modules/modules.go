@@ -364,5 +364,6 @@ func Build(caps map[string]bool) *Registry {
 	r.Register(Disks())
 	r.Register(Kernel())
 	r.Register(Stacks())
+	r.Register(Borg())
 	return r
 }

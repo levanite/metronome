@@ -419,6 +419,7 @@ func (s *Server) pruneModuleHostRefs() {
 			return m.RemapHostIDs(raw, ids)
 		})
 	}
+	modules.PruneBorgSecrets(s.opts.Store)
 }
 
 func (s *Server) checkHost(r *http.Request) (int, any, error) {
@@ -1189,6 +1190,7 @@ func (s *Server) applyConfig(body []byte) (int, any, error) {
 		return 0, nil, apperr.New(400, "%v", err)
 	}
 	modules.PruneEnvSecrets(s.opts.Store)
+	modules.PruneBorgSecrets(s.opts.Store)
 
 	_ = s.opts.Store.Audit("config.update", "maintenance", "", "system")
 	return http.StatusOK, updated, nil

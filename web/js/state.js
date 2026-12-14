@@ -24,6 +24,7 @@ const state = {
     disks: { selected: null },
     kernel: { selected: null, selectedGroup: null },
     stacks: { tab: "overview", runResult: null },
+    borg: { selected: null },
   }),
   disabled: loadDisabled(),
 };

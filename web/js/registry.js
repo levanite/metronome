@@ -5,6 +5,7 @@ import { viewWireGuard } from "./modules/wireguard.js";
 import { viewDisks } from "./modules/disks.js";
 import { viewKernel } from "./modules/kernel.js";
 import { viewStacks } from "./modules/stacks.js";
+import { viewBorg } from "./modules/borg.js";
 
 // Each module owns its rail glyph: a product mark where one exists, an inline
 // stroke glyph otherwise, so the sidebar never repeats a generic cube.
@@ -115,6 +116,7 @@ const MODULE_UI = {
     },
   },
   probe: { glyph: () => icon("activity"), view: () => probeTable(), refresh: "hosts" },
+  borg: { glyph: () => icon("archive"), autoAction: "discover", view: viewBorg, pageActions: () => pageInfo("borg") },
 };
 
 function moduleView(mod) {

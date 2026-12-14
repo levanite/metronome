@@ -134,7 +134,7 @@ func (s *Server) buildExport() (exportBundle, error) {
 		for name, enc := range secrets {
 			// Export only secrets the current model owns. Older or unknown
 			// prefixes are left in the local vault so an export stays importable.
-			if !modules.ValidEnvSecretKey(name) {
+			if !modules.ValidEnvSecretKey(name) && !modules.ValidBorgSecretKey(name) {
 				continue
 			}
 			plain, err := s.opts.Vault.Decrypt(enc)
@@ -423,7 +423,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 			}
 		}
 		for name, plain := range bundle.ExtraSecrets {
-			if !modules.ValidEnvSecretKey(name) {
+			if !modules.ValidEnvSecretKey(name) && !modules.ValidBorgSecretKey(name) {
 				rollback()
 				return 0, nil, apperr.New(400, "archive contains an invalid secret name")
 			}
@@ -453,6 +453,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 			return 0, nil, err
 		}
 		modules.PruneEnvSecrets(s.opts.Store)
+		modules.PruneBorgSecrets(s.opts.Store)
 		configApplied = true
 	}
 

@@ -335,7 +335,8 @@ code { font-family: var(--mono); }
    under a form keep the block spacing. */
 .deployment-row .action-row,
 .config-row .action-row,
-.drift-row .action-row { margin-top: 0; }
+.drift-row .action-row,
+.panel-head .action-row { margin-top: 0; }
 .module-result {
   background: var(--bg);
   border: 1px solid var(--line);

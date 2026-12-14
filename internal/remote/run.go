@@ -42,19 +42,25 @@ func RunUser(t Target, script string) (string, error) {
 // RunTimeout is Run with an explicit timeout, for scripts that may take longer
 // than the default (e.g. SMART queries on spinning disks).
 func RunTimeout(t Target, script string, timeout time.Duration) (string, error) {
-	return runWithTimeout(t, script, true, timeout)
+	return runWithTimeout(t, script, true, timeout, "")
 }
 
 // RunUserTimeout is RunUser with an explicit timeout.
 func RunUserTimeout(t Target, script string, timeout time.Duration) (string, error) {
-	return runWithTimeout(t, script, false, timeout)
+	return runWithTimeout(t, script, false, timeout, "")
+}
+
+// RunUserStdinTimeout is RunUserTimeout with extra bytes written to the remote
+// command's stdin. It lets a script read a secret without placing it in argv.
+func RunUserStdinTimeout(t Target, script, stdin string, timeout time.Duration) (string, error) {
+	return runWithTimeout(t, script, false, timeout, stdin)
 }
 
 func run(t Target, script string, useSudo bool) (string, error) {
-	return runWithTimeout(t, script, useSudo, 25*time.Second)
+	return runWithTimeout(t, script, useSudo, 25*time.Second, "")
 }
 
-func runWithTimeout(t Target, script string, useSudo bool, timeout time.Duration) (string, error) {
+func runWithTimeout(t Target, script string, useSudo bool, timeout time.Duration, stdin string) (string, error) {
 	if t.PrivateKey == "" && t.Password == "" {
 		return "", errors.New("no SSH key or password configured")
 	}
@@ -82,8 +88,7 @@ func runWithTimeout(t Target, script string, useSudo bool, timeout time.Duration
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = env
 
-	stdin := ""
-	if useSudo && t.Username != "root" && t.SudoPassword != "" {
+	if stdin == "" && useSudo && t.Username != "root" && t.SudoPassword != "" {
 		stdin = t.SudoPassword + "\n"
 	}
 	if stdin != "" {

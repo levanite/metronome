@@ -1,6 +1,6 @@
 import { state, toggleModule, modUi, modState } from "./state.js";
 import { el, toast } from "./dom.js";
-import { copyText, esc, short, fmtBytes } from "./util.js";
+import { asArray, copyText, esc, short, fmtBytes } from "./util.js";
 import { api, apiBlob, apiForm } from "./api.js";
 import { loadAll, handleError, runModuleAction, applyConfigFiles } from "./actions.js";
 import { renderPage } from "./render.js";
@@ -8,6 +8,7 @@ import { setBase, setMode } from "./theme.js";
 import { confirmModal, closeModal } from "./modal.js";
 import { kernelEntryValues } from "./modules/kernel.js";
 import { openTemplateEditor, openEnvEditor, openDeploymentEditor, openResourceCreate, openImagePull, envSecretRowHTML } from "./modules/stacks.js";
+import { openBorgRepoEditor } from "./modules/borg.js";
 
 const splitLines = (value) => String(value || "").split("\n").map((s) => s.trim()).filter(Boolean);
 
@@ -56,6 +57,11 @@ function targetHostIDs(targets) {
 function hostLabel(hostId) {
   const host = state.hosts.find((h) => h.id === hostId);
   return host ? host.name : hostId;
+}
+
+function borgRepoById(id) {
+  const cfg = state.configDoc && state.configDoc.config && state.configDoc.config.borg;
+  return asArray(cfg && cfg.repositories).find((repo) => repo.id === id) || null;
 }
 
 function deployToast(res) {
@@ -126,6 +132,12 @@ document.addEventListener("click", async (event) => {
   const diskHostEl = event.target.closest("[data-disk-host]");
   if (diskHostEl) {
     modUi("disks").selected = diskHostEl.getAttribute("data-disk-host");
+    renderPage();
+    return;
+  }
+  const borgRepoEl = event.target.closest("[data-borg-repo]");
+  if (borgRepoEl) {
+    modUi("borg").selected = borgRepoEl.getAttribute("data-borg-repo");
     renderPage();
     return;
   }
@@ -347,6 +359,37 @@ document.addEventListener("click", async (event) => {
           await runModuleAction("kernel", "adopt", { hostId: id });
         }
       }
+    } else if (action === "borg-repo-new") {
+      openBorgRepoEditor(null);
+    } else if (action === "borg-repo-edit") {
+      openBorgRepoEditor(id);
+    } else if (action === "borg-repo-delete") {
+      const repo = borgRepoById(id);
+      const name = repo ? repo.name : id;
+      const ok = await confirmModal({
+        title: "Delete repository",
+        message: `Delete <strong>${esc(name)}</strong>?`,
+        detail: "This removes its monitoring config and stored passphrase. The borg repository itself is not changed.",
+        confirmLabel: "Delete repository",
+        requireText: name,
+      });
+      if (!ok) return;
+      const run = await runModuleAction("borg", "delete-repo", { repoId: id });
+      if (run) {
+        if (modUi("borg").selected === id) modUi("borg").selected = null;
+        await loadAll();
+      }
+    } else if (action === "borg-passphrase-clear") {
+      const repo = borgRepoById(id);
+      const name = repo ? repo.name : id;
+      const ok = await confirmModal({
+        title: "Clear passphrase",
+        message: `Clear the stored passphrase for <strong>${esc(name)}</strong>?`,
+        detail: "Scans will fail until a passphrase is stored again.",
+        confirmLabel: "Clear passphrase",
+      });
+      if (!ok) return;
+      await runModuleAction("borg", "clear-passphrase", { repoId: id });
     } else if (action === "wireguard-drift-adopt") {
       const hostId = button.dataset.host;
       const iface = button.dataset.interface;
@@ -847,6 +890,40 @@ document.addEventListener("submit", async (event) => {
     // A mutating run changes what discovery would report; refresh it instead of
     // waiting for the next collector interval.
     await runModuleAction("stacks", "discover");
+  } else if (form.classList.contains("borg-repo-form")) {
+    event.preventDefault();
+    const f = new FormData(form);
+    const run = await runModuleAction("borg", "save-repo", {
+      repoId: form.dataset.id || "",
+      name: String(f.get("name") || "").trim(),
+      hostId: String(f.get("hostId") || ""),
+      path: String(f.get("path") || "").trim(),
+      staleHours: Number(f.get("staleHours") || 0),
+    });
+    if (!run) {
+      const error = modState("borg").error;
+      if (error) toast(error, "error");
+      return;
+    }
+    closeModal();
+    if (run.result && run.result.repository) modUi("borg").selected = run.result.repository.id;
+    toast("Repository saved");
+    await loadAll();
+    renderPage();
+  } else if (form.classList.contains("borg-passphrase-form")) {
+    event.preventDefault();
+    const value = String(new FormData(form).get("passphrase") || "");
+    if (!value) {
+      toast("Enter a passphrase", "error");
+      return;
+    }
+    const run = await runModuleAction("borg", "save-passphrase", { repoId: form.dataset.repo, passphrase: value });
+    if (!run) {
+      const error = modState("borg").error;
+      if (error) toast(error, "error");
+      return;
+    }
+    toast("Passphrase stored");
   } else if (form.classList.contains("module-action-form")) {
     event.preventDefault();
     const moduleId = form.dataset.module;
