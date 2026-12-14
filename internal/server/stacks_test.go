@@ -365,7 +365,7 @@ func TestEnvRenameMovesAttachmentAndReferences(t *testing.T) {
 	_ = deploymentID
 }
 
-func TestConfigEditorEditsContainerFiles(t *testing.T) {
+func TestConfigEditorHidesContainerFiles(t *testing.T) {
 	ts, st := newTestServer(t, "")
 	status, template := call(t, ts, "POST", "/api/stacks/templates", map[string]any{
 		"name": "App", "compose": "services: {}",
@@ -386,24 +386,17 @@ func TestConfigEditorEditsContainerFiles(t *testing.T) {
 	revision, _ := filesBody["revision"].(float64)
 	rawFiles, _ := filesBody["files"].([]any)
 	files := make([]map[string]string, 0, len(rawFiles))
-	sawCompose, sawEnv := false, false
 	for _, raw := range rawFiles {
 		entry, _ := raw.(map[string]any)
 		path, _ := entry["path"].(string)
 		content, _ := entry["content"].(string)
-		if path == "stacks/"+templateID+"/compose.yaml" {
-			content = "services:\n  web:\n    image: alpine\n"
-			sawCompose = true
-		}
-		if path == "stacks/env/app.env" {
-			content = "A=2\n"
-			sawEnv = true
+		if path == "stacks/"+templateID+"/compose.yaml" || path == "stacks/env/app.env" {
+			t.Fatalf("config editor should hide container file %q", path)
 		}
 		files = append(files, map[string]string{"path": path, "content": content})
 	}
-	if !sawCompose || !sawEnv {
-		t.Fatalf("config files missing attachments: compose=%v env=%v", sawCompose, sawEnv)
-	}
+
+	// Saving the visible files must not drop attachments the module owns.
 	status, body := call(t, ts, "PUT", "/api/config/files", map[string]any{
 		"revision": int(revision),
 		"files":    files,
@@ -411,12 +404,11 @@ func TestConfigEditorEditsContainerFiles(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("save config files: %d %v", status, body)
 	}
-	content, ok := st.Attachment("stacks/" + templateID + "/compose.yaml")
-	if !ok || !strings.Contains(content, "alpine") {
-		t.Fatalf("compose attachment not updated: %q ok=%v", content, ok)
+	if content, ok := st.Attachment("stacks/" + templateID + "/compose.yaml"); !ok || !strings.Contains(content, "services: {}") {
+		t.Fatalf("compose attachment was dropped: %q ok=%v", content, ok)
 	}
-	if content, ok := st.Attachment("stacks/env/app.env"); !ok || content != "A=2\n" {
-		t.Fatalf("env attachment not updated: %q ok=%v", content, ok)
+	if content, ok := st.Attachment("stacks/env/app.env"); !ok || content != "A=1\n" {
+		t.Fatalf("env attachment was dropped: %q ok=%v", content, ok)
 	}
 }
 

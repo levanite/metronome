@@ -94,8 +94,8 @@ blocks mutations other than the config editor. A banner across the top says so
 on every page; module, host, and secret controls are disabled.
 
 The Definitive config editor lists the split config files (`hosts.json`,
-`keys.json`, `modules/*.json`, and module files such as `stacks/*`)
-and saves them together. `state.json` is not editable. The editor is read-only
+`keys.json`, `modules/*.json`, and module files not already edited in a
+module's own UI) and saves them together. `state.json` is not editable. The editor is read-only
 until maintenance is on, then saves go through validation and a revision check.
 Leaving maintenance resumes collectors immediately and probes on the next check
 cycle.

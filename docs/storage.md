@@ -35,9 +35,10 @@ module file names. An unsupported `schemaVersion` stops the server with a
 migration error; a v2 monolithic `state.json` is split into the files above on
 first start.
 
-The Definitive config editor lists the editable files (`hosts.json`, `keys.json`,
-`modules/*.json`, and module attachments such as `stacks/*`) and
-saves them together, so per-file edits are still one atomic, validated write.
+The Definitive config editor lists `hosts.json`, `keys.json`, `modules/*.json`,
+and module attachments not already edited in the owning module's UI (the
+Containers module hides `stacks/*`). Saving writes them together, so per-file
+edits are still one atomic, validated write.
 `state.json` is not editable. The editor is read-only until maintenance mode is
 on. Maintenance pauses probes, collectors, and module actions, blocks other
 mutations, and accepts only validated config writes. A write must carry the

@@ -160,7 +160,9 @@ func Stacks() *Module {
 		Requires:       []string{"ssh", "docker-compose"},
 		ConfigSchema:   []Field{},
 		ValidateConfig: validateStacksConfig,
-		RemapHostIDs:   remapStacksHostIDs,
+		// Template and env files have their own editors in the Containers module.
+		HiddenConfigFiles: store.ValidAttachmentPath,
+		RemapHostIDs:      remapStacksHostIDs,
 		Actions: []Action{
 			{
 				ID:          "discover",

@@ -24,7 +24,9 @@ covers conventions and work that is **planned but not built**.
 - The definitive config editor reads and writes the split declarative files
   (`hosts.json`, `keys.json`, `modules/*.json`) plus module attachments
   (`stacks/*/compose.yaml`, `stacks/env/*.env`) through `/api/config/files`.
-  `state.json` is a controller-managed manifest (`schemaVersion`, `revision`).
+  A module can hide files it edits itself (`Module.HiddenConfigFiles`); hidden
+  attachments are omitted from the editor and preserved on save. `state.json`
+  is a controller-managed manifest (`schemaVersion`, `revision`).
   Everything is recomposed into one document for validation and written
   atomically. The editor is read-only until maintenance mode is on; maintenance
   pauses probes, collectors, and module runs, and blocks other mutations at the

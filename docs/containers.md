@@ -27,10 +27,10 @@ stacks/<template-id>/compose.yaml      the Compose file
 stacks/env/<name>.env                  a shared env file
 ```
 
-`vault.json` holds env secret values. The definitive config editor lists the
-JSON and the files under `stacks/`, so they can be edited like any other
-declarative config. Env file content is plaintext config and appears in exports;
-attached secrets stay encrypted in the vault.
+`vault.json` holds env secret values. Compose and env files have their own
+editors in this module, so the definitive config editor omits them. Env file
+content is plaintext config and appears in exports; attached secrets stay
+encrypted in the vault.
 
 ```json
 {
