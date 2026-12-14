@@ -116,7 +116,20 @@ const MODULE_UI = {
     },
   },
   probe: { glyph: () => icon("activity"), view: () => probeTable(), refresh: "hosts" },
-  borg: { glyph: () => icon("archive"), autoAction: "discover", view: viewBorg, pageActions: () => pageInfo("borg") },
+  borg: {
+    glyph: () => icon("archive"),
+    autoAction: "discover",
+    view: viewBorg,
+    pageActions: () => pageInfo("borg"),
+    onStart: (actionId) => {
+      if (actionId === "run-backup") modUi("borg").runResult = null;
+    },
+    onResult(prev, result, actionId) {
+      if (actionId === "discover") return result;
+      if (actionId === "run-backup") modUi("borg").runResult = result;
+      return prev;
+    },
+  },
 };
 
 function moduleView(mod) {

@@ -509,6 +509,15 @@ input[type="file"] { padding: 6px 8px; }
 .formgrid label.checkline { flex-direction: row; align-items: center; gap: 8px; color: var(--ink-2); font-size: 11.5px; }
 .formgrid label.checkline input { width: auto; }
 .form-actions { display: flex; align-items: end; gap: 8px; }
+.borg-fields > .formgrid + .formgrid,
+.borg-fields > .formgrid + label,
+.borg-fields > label + .formgrid,
+.borg-fields > .formgrid + .hint { margin-top: 10px; }
+.borg-fields > label { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--ink-2); }
+.borg-fields label.checkline { flex-direction: row; align-items: center; gap: 8px; }
+.borg-fields label.checkline input { width: auto; }
+.borg-fields .wide { grid-column: 1 / -1; }
+.borg-fields textarea { min-height: 84px; resize: vertical; font-family: var(--mono); font-size: 11px; }
 .hint { font-size: 11.5px; color: var(--ink-3); margin-top: 12px; line-height: 1.55; }
 /* Compact import/export pair */
 .backup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; align-items: start; }

@@ -65,6 +65,17 @@ func main() {
 	coll.Start(collectCtx)
 	log.Printf("collecting module state every %s", cfg.CollectInterval)
 
+	borgCtx, stopBorg := context.WithCancel(context.Background())
+	defer stopBorg()
+	go modules.RunBorgScheduler(borgCtx, st, func(id string) {
+		_, err := registry.Run("borg", "run-backup", &modules.Context{Store: st, Vault: v}, map[string]any{"backupId": id})
+		if err != nil {
+			log.Printf("borg: scheduled backup %q: %v", id, err)
+		}
+		coll.Refresh("borg")
+	}, registry.Maintenance)
+	log.Printf("borg: managed backups follow their schedules")
+
 	if cfg.PassphraseIsDefault {
 		log.Println("[warn] METRONOME_PASSPHRASE not set - using an insecure dev passphrase")
 	}
@@ -101,6 +112,7 @@ func main() {
 
 	stopMonitor()
 	stopCollect()
+	stopBorg()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(ctx)

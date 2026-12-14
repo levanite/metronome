@@ -45,8 +45,8 @@ A module declares the tools it needs, so unavailable ones are hidden. Built in:
   `docs/kernel.md`).
 - **containers** manages Compose templates, shared env files, and deployments to
   hosts or groups, and deploys them over SSH (see `docs/containers.md`).
-- **borg** monitors borg repositories on hosts: archive count, last backup,
-  size, and staleness, read-only (see `docs/borg.md`).
+- **borg** monitors borg repositories and runs scheduled source-to-destination
+  backups, reporting missing packages as drift (see `docs/borg.md`).
 
 ## Security
 

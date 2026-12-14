@@ -70,9 +70,9 @@ second, explicit force delete).
 ## Modules
 
 All modules render through one pipeline (`js/registry.js`), with custom views
-only where needed (WireGuard topology, storage tables, probe, borg repository
-status, and the Compose stacks editor). Action inputs come from the module
-schema, so adding a module with actions needs no frontend change.
+only where needed (WireGuard topology, storage tables, probe, borg monitor and
+backup entries, and the Compose stacks editor). Action inputs come from the
+module schema, so adding a module with actions needs no frontend change.
 
 ## Long-running operations
 

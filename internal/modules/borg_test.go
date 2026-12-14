@@ -10,7 +10,10 @@ import (
 )
 
 func TestParseBorgScan(t *testing.T) {
-	raw := `@@VERSION
+	raw := `@@TOOLS
+borg=1
+ssh=1
+@@VERSION
 borg 1.4.0
 @@INFO
 @@INFOOK
@@ -23,13 +26,16 @@ borg 1.4.0
 @@END
 `
 	now := time.Date(2024, 6, 3, 0, 0, 0, 0, time.UTC)
-	repo := BorgRepository{ID: "nas", Name: "NAS", HostID: "h1", Path: "/srv/borg"}
+	repo := BorgEntry{ID: "nas", Name: "NAS", HostID: "h1", Path: "/srv/borg"}
 	res := parseBorgScan(raw, repo, 0, true, now)
 	if !res.OK || res.Error != "" {
 		t.Fatalf("scan = %+v", res)
 	}
 	if res.BorgVersion != "borg 1.4.0" || res.Encryption != "repokey" {
 		t.Fatalf("version/encryption = %q/%q", res.BorgVersion, res.Encryption)
+	}
+	if !res.Tools["borg"] || !res.Tools["ssh"] {
+		t.Fatalf("tools = %v", res.Tools)
 	}
 	if res.ArchiveCount != 12 || res.LastArchive != "home-2024-06-02" {
 		t.Fatalf("count/last = %d/%q", res.ArchiveCount, res.LastArchive)
@@ -71,7 +77,7 @@ func TestParseBorgScanStale(t *testing.T) {
 @@END
 `
 	now := time.Date(2024, 6, 4, 0, 0, 0, 0, time.UTC)
-	res := parseBorgScan(raw, BorgRepository{ID: "r", StaleHours: 24}, 0, false, now)
+	res := parseBorgScan(raw, BorgEntry{ID: "r", StaleHours: 24}, 0, false, now)
 	if !res.OK || !res.Stale {
 		t.Fatalf("expected stale status: %+v", res)
 	}
@@ -81,16 +87,20 @@ func TestParseBorgScanStale(t *testing.T) {
 }
 
 func TestParseBorgScanFailures(t *testing.T) {
-	noborg := parseBorgScan("@@NOBORG\n", BorgRepository{ID: "r"}, 0, false, time.Now())
+	noborg := parseBorgScan("@@NOBORG\n", BorgEntry{ID: "r"}, 0, false, time.Now())
 	if noborg.OK || !strings.Contains(noborg.Error, "not installed") {
 		t.Fatalf("noborg = %+v", noborg)
+	}
+	noborgTools := parseBorgScan("@@TOOLS\nborg=0\nssh=1\n@@NOBORG\n", BorgEntry{ID: "r"}, 0, false, time.Now())
+	if noborgTools.Tools["borg"] || !noborgTools.Tools["ssh"] {
+		t.Fatalf("noborg tools = %v", noborgTools.Tools)
 	}
 
 	locked := `@@INFOFAIL
 Passphrase supplied in BORG_PASSPHRASE is incorrect
 @@END
 `
-	res := parseBorgScan(locked, BorgRepository{ID: "r"}, 0, false, time.Now())
+	res := parseBorgScan(locked, BorgEntry{ID: "r"}, 0, false, time.Now())
 	if res.OK || !strings.Contains(strings.ToLower(res.Error), "passphrase") {
 		t.Fatalf("failure = %+v", res)
 	}
@@ -98,7 +108,7 @@ Passphrase supplied in BORG_PASSPHRASE is incorrect
 		t.Fatalf("warnings = %v", res.Warnings)
 	}
 
-	empty := parseBorgScan("@@INFOOK\nnot json\n@@COUNT\n0\n@@END\n", BorgRepository{ID: "r"}, 0, false, time.Now())
+	empty := parseBorgScan("@@INFOOK\nnot json\n@@COUNT\n0\n@@END\n", BorgEntry{ID: "r"}, 0, false, time.Now())
 	if empty.OK || !strings.Contains(empty.Error, "cannot parse") {
 		t.Fatalf("bad json = %+v", empty)
 	}
@@ -109,7 +119,7 @@ Passphrase supplied in BORG_PASSPHRASE is incorrect
 0
 @@END
 `
-	res = parseBorgScan(noarch, BorgRepository{ID: "r"}, 0, false, time.Now())
+	res = parseBorgScan(noarch, BorgEntry{ID: "r"}, 0, false, time.Now())
 	if !res.OK || res.ArchiveCount != 0 {
 		t.Fatalf("empty repo = %+v", res)
 	}
@@ -139,7 +149,7 @@ func TestValidateBorgConfig(t *testing.T) {
 	hosts := []store.Host{{ID: "h1"}}
 	good := BorgConfig{
 		StaleHours: 48,
-		Repositories: []BorgRepository{
+		Repositories: []BorgEntry{
 			{ID: "nas", Name: "NAS", HostID: "h1", Path: "/srv/borg", StaleHours: 24},
 		},
 	}
@@ -148,13 +158,13 @@ func TestValidateBorgConfig(t *testing.T) {
 	}
 
 	badHost := good
-	badHost.Repositories = []BorgRepository{{ID: "nas", Name: "NAS", HostID: "nope", Path: "/srv/borg"}}
+	badHost.Repositories = []BorgEntry{{ID: "nas", Name: "NAS", HostID: "nope", Path: "/srv/borg"}}
 	if err := validateBorgConfig(hosts, mustMarshalBorg(badHost)); err == nil {
 		t.Fatal("unknown host accepted")
 	}
 
 	dup := good
-	dup.Repositories = []BorgRepository{
+	dup.Repositories = []BorgEntry{
 		{ID: "nas", Name: "A", HostID: "h1", Path: "/a"},
 		{ID: "nas", Name: "B", HostID: "h1", Path: "/b"},
 	}
@@ -163,14 +173,14 @@ func TestValidateBorgConfig(t *testing.T) {
 	}
 
 	badPath := good
-	badPath.Repositories = []BorgRepository{{ID: "nas", Name: "NAS", HostID: "h1", Path: "-rf"}}
+	badPath.Repositories = []BorgEntry{{ID: "nas", Name: "NAS", HostID: "h1", Path: "-rf"}}
 	if err := validateBorgConfig(hosts, mustMarshalBorg(badPath)); err == nil {
 		t.Fatal("leading dash path accepted")
 	}
 }
 
 func TestRemapBorgHostIDs(t *testing.T) {
-	cfg := BorgConfig{Repositories: []BorgRepository{
+	cfg := BorgConfig{Repositories: []BorgEntry{
 		{ID: "a", Name: "A", HostID: "old", Path: "/a"},
 		{ID: "b", Name: "B", HostID: "gone", Path: "/b"},
 	}}
@@ -214,7 +224,7 @@ func TestParseBorgInfoStatsFallback(t *testing.T) {
 
 func TestBorgScanScriptIsolatesCache(t *testing.T) {
 	script := borgScanScript("/srv/borg")
-	for _, want := range []string{"read -r BORG_PASSPHRASE", "BORG_CACHE_DIR", "BORG_LOCK_WAIT", "df -Pk"} {
+	for _, want := range []string{"read -r BORG_PASSPHRASE", "BORG_CACHE_DIR", "BORG_LOCK_WAIT", "df -Pk", "@@TOOLS"} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("script missing %q:\n%s", want, script)
 		}

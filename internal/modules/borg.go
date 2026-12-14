@@ -16,17 +16,22 @@ import (
 	"metronome/internal/vault"
 )
 
-// Borg scans repositories over SSH as the host's login user. It reads metadata
-// only: `borg info --json` and `borg list --short`. It never creates, prunes,
-// or modifies archives.
+// Monitor scans read metadata over SSH as the host's login user: `borg info
+// --json` and `borg list --short`. Managed backup actions are separate and run
+// create, prune, and compact on the destination repository.
 const (
-	borgConfigKey     = "borg"
-	borgSecretPrefix  = "borg-repo-passphrase/"
-	borgScanTimeout   = 60 * time.Second
-	borgMaxStaleHours = 24 * 365
+	borgConfigKey         = "borg"
+	borgSecretPrefix      = "borg-repo-passphrase/"
+	borgDefaultEncryption = "repokey-blake2"
+	borgScanTimeout       = 60 * time.Second
+	borgBackupTimeout     = 12 * time.Hour
+	borgMaxStaleHours     = 24 * 365
 )
 
-var borgRepoIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
+var (
+	borgRepoIDRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
+	borgCompressionRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9,=:._-]{0,63}$`)
+)
 
 // borgRepoLocks serializes scans of the same repository. Borg takes an exclusive
 // lock on its local cache, so two scans of one repository must not overlap.
@@ -39,65 +44,131 @@ func lockBorgRepository(id string) func() {
 	return mu.Unlock
 }
 
-// BorgRepository is one monitored repository. The host runs borg; the path is
-// whatever `borg info` accepts there, including an SSH location.
-type BorgRepository struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	HostID     string `json:"hostId"`
-	Path       string `json:"path"`
+// BorgEntry is either a read-only monitor or a managed source-to-destination
+// backup. Type is empty on older configs and means monitor.
+type BorgEntry struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type,omitempty"`
+	// Requires lists packages the participating hosts need. Borg is always added.
+	Requires []string `json:"requires,omitempty"`
+
+	// Monitor fields.
+	HostID     string `json:"hostId,omitempty"`
+	Path       string `json:"path,omitempty"`
 	StaleHours int    `json:"staleHours,omitempty"`
+
+	// Backup fields.
+	Backup *BorgBackup `json:"backup,omitempty"`
 }
 
-// BorgConfig is the module config stored in modules/borg.json.
+// BorgBackup describes a scheduled backup from a source host to a repository
+// on a destination host. Borg runs on the source and writes through SSH.
+type BorgBackup struct {
+	SourceHostID      string   `json:"sourceHostId"`
+	DestinationHostID string   `json:"destinationHostId"`
+	SourcePaths       []string `json:"sourcePaths"`
+	RepositoryPath    string   `json:"repositoryPath"`
+	Schedule          string   `json:"schedule"`
+	Encryption        string   `json:"encryption,omitempty"`
+	Compression       string   `json:"compression,omitempty"`
+	KeepDaily         int      `json:"keepDaily,omitempty"`
+	KeepWeekly        int      `json:"keepWeekly,omitempty"`
+	KeepMonthly       int      `json:"keepMonthly,omitempty"`
+	Compact           bool     `json:"compact,omitempty"`
+	Disabled          bool     `json:"disabled,omitempty"`
+}
+
+// BorgConfig is the module config stored in modules/borg.json. Repositories is
+// kept as the JSON key so existing monitor entries load unchanged.
 type BorgConfig struct {
-	StaleHours   int              `json:"staleHours,omitempty"`
-	Repositories []BorgRepository `json:"repositories,omitempty"`
+	StaleHours   int         `json:"staleHours,omitempty"`
+	Repositories []BorgEntry `json:"repositories,omitempty"`
 }
 
 type BorgRepositoryStatus struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	HostID          string   `json:"hostId"`
-	HostName        string   `json:"hostName"`
-	Address         string   `json:"address"`
-	Username        string   `json:"username"`
-	Path            string   `json:"path"`
-	OK              bool     `json:"ok"`
-	Error           string   `json:"error,omitempty"`
-	BorgVersion     string   `json:"borgVersion,omitempty"`
-	Encryption      string   `json:"encryption,omitempty"`
-	ArchiveCount    int      `json:"archiveCount"`
-	LastBackup      string   `json:"lastBackup,omitempty"`
-	LastArchive     string   `json:"lastArchive,omitempty"`
-	AgeHours        *float64 `json:"ageHours,omitempty"`
-	Stale           bool     `json:"stale"`
-	StaleHours      int      `json:"staleHours"`
-	PassphraseSet   bool     `json:"passphraseSet"`
-	OriginalBytes   uint64   `json:"originalBytes"`
-	CompressedBytes uint64   `json:"compressedBytes"`
-	StoredBytes     uint64   `json:"storedBytes"`
-	DiskTotalBytes  *uint64  `json:"diskTotalBytes,omitempty"`
-	DiskUsedBytes   *uint64  `json:"diskUsedBytes,omitempty"`
-	DiskAvailBytes  *uint64  `json:"diskAvailBytes,omitempty"`
-	Local           bool     `json:"local"`
-	TotalChunks     uint64   `json:"totalChunks"`
-	UniqueChunks    uint64   `json:"uniqueChunks"`
-	Warnings        []string `json:"warnings"`
+	ID              string          `json:"id"`
+	Name            string          `json:"name"`
+	HostID          string          `json:"hostId"`
+	HostName        string          `json:"hostName"`
+	Address         string          `json:"address"`
+	Username        string          `json:"username"`
+	Path            string          `json:"path"`
+	OK              bool            `json:"ok"`
+	Error           string          `json:"error,omitempty"`
+	BorgVersion     string          `json:"borgVersion,omitempty"`
+	Encryption      string          `json:"encryption,omitempty"`
+	ArchiveCount    int             `json:"archiveCount"`
+	LastBackup      string          `json:"lastBackup,omitempty"`
+	LastArchive     string          `json:"lastArchive,omitempty"`
+	AgeHours        *float64        `json:"ageHours,omitempty"`
+	Stale           bool            `json:"stale"`
+	StaleHours      int             `json:"staleHours"`
+	PassphraseSet   bool            `json:"passphraseSet"`
+	OriginalBytes   uint64          `json:"originalBytes"`
+	CompressedBytes uint64          `json:"compressedBytes"`
+	StoredBytes     uint64          `json:"storedBytes"`
+	DiskTotalBytes  *uint64         `json:"diskTotalBytes,omitempty"`
+	DiskUsedBytes   *uint64         `json:"diskUsedBytes,omitempty"`
+	DiskAvailBytes  *uint64         `json:"diskAvailBytes,omitempty"`
+	Local           bool            `json:"local"`
+	Tools           map[string]bool `json:"tools,omitempty"`
+	TotalChunks     uint64          `json:"totalChunks"`
+	UniqueChunks    uint64          `json:"uniqueChunks"`
+	Warnings        []string        `json:"warnings"`
+}
+
+// BorgRequirementStatus is one host's package check. Missing holds required
+// tools that command -v could not find; that state is drift.
+type BorgRequirementStatus struct {
+	HostID   string   `json:"hostId"`
+	HostName string   `json:"hostName"`
+	Address  string   `json:"address"`
+	Username string   `json:"username"`
+	Required []string `json:"required"`
+	Missing  []string `json:"missing"`
+	OK       bool     `json:"ok"`
+	Error    string   `json:"error,omitempty"`
+}
+
+// BorgEntryStatus is the union of a monitor repository's scan and a managed
+// backup's host, schedule, and run state. Repository fields are flattened for
+// both types; for a backup they describe the destination repository.
+type BorgEntryStatus struct {
+	BorgRepositoryStatus
+	Type string `json:"type"`
+
+	Requirements []BorgRequirementStatus `json:"requirements,omitempty"`
+	Drift        bool                    `json:"drift"`
+
+	SourceHostID        string `json:"sourceHostId,omitempty"`
+	SourceHostName      string `json:"sourceHostName,omitempty"`
+	DestinationHostID   string `json:"destinationHostId,omitempty"`
+	DestinationHostName string `json:"destinationHostName,omitempty"`
+	SSHReady            bool   `json:"sshReady"`
+	SSHError            string `json:"sshError,omitempty"`
+	Schedule            string `json:"schedule,omitempty"`
+	NextRun             string `json:"nextRun,omitempty"`
+	LastRunAt           string `json:"lastRunAt,omitempty"`
+	LastRunOK           bool   `json:"lastRunOk"`
+	LastRunError        string `json:"lastRunError,omitempty"`
+	LastRunArchive      string `json:"lastRunArchive,omitempty"`
+	Running             bool   `json:"running"`
 }
 
 type BorgDiscovery struct {
-	ReadOnly     bool                   `json:"readOnly"`
-	Notice       string                 `json:"notice"`
-	Repositories []BorgRepositoryStatus `json:"repositories"`
-	Warnings     int                    `json:"warnings"`
+	ReadOnly bool              `json:"readOnly"`
+	Notice   string            `json:"notice"`
+	Entries  []BorgEntryStatus `json:"entries"`
+	Warnings int               `json:"warnings"`
+	Drift    int               `json:"drift"`
 }
 
 func Borg() *Module {
 	return &Module{
 		ID:          borgConfigKey,
 		Name:        "Borg backups",
-		Description: "Monitor borg repositories on hosts: size, archive count, last backup, and staleness.",
+		Description: "Monitor borg repositories and run scheduled source-to-destination backups.",
 		Category:    "backup",
 		Requires:    []string{"ssh"},
 		ConfigSchema: []Field{
@@ -117,23 +188,43 @@ func Borg() *Module {
 			},
 			{
 				ID:          "save-repo",
-				Name:        "Save repository",
-				Description: "Add or update a monitored repository.",
+				Name:        "Save entry",
+				Description: "Add or update a monitor or managed backup entry.",
 				InputSchema: []Field{
-					{Name: "repoId", Type: "string", Label: "Repository ID"},
+					{Name: "repoId", Type: "string", Label: "Entry ID"},
+					{Name: "type", Type: "string", Label: "Type (monitor or backup)"},
 					{Name: "name", Type: "string", Label: "Name", Required: true},
-					{Name: "hostId", Type: "string", Label: "Host", Required: true},
-					{Name: "path", Type: "string", Label: "Repository path", Required: true},
+					{Name: "hostId", Type: "string", Label: "Monitor host"},
+					{Name: "path", Type: "string", Label: "Monitor repository path"},
 					{Name: "staleHours", Type: "number", Label: "Warn when older than (hours)"},
+					{Name: "sourceHostId", Type: "string", Label: "Backup source host"},
+					{Name: "destinationHostId", Type: "string", Label: "Backup destination host"},
+					{Name: "sourcePaths", Type: "string", Label: "Backup source paths (one per line)"},
+					{Name: "repositoryPath", Type: "string", Label: "Destination repository path"},
+					{Name: "schedule", Type: "string", Label: "Cron schedule"},
+					{Name: "encryption", Type: "string", Label: "Repository encryption mode"},
+					{Name: "compression", Type: "string", Label: "Compression spec"},
+					{Name: "keepDaily", Type: "number", Label: "Keep daily archives"},
+					{Name: "keepWeekly", Type: "number", Label: "Keep weekly archives"},
+					{Name: "keepMonthly", Type: "number", Label: "Keep monthly archives"},
+					{Name: "compact", Type: "boolean", Label: "Compact after pruning"},
+					{Name: "disabled", Type: "boolean", Label: "Disable the schedule"},
 				},
-				Run: saveBorgRepository,
+				Run: saveBorgEntry,
 			},
 			{
 				ID:          "delete-repo",
-				Name:        "Delete repository",
-				Description: "Stop monitoring a repository and remove its stored passphrase.",
-				InputSchema: []Field{{Name: "repoId", Type: "string", Label: "Repository ID", Required: true}},
-				Run:         deleteBorgRepository,
+				Name:        "Delete entry",
+				Description: "Stop monitoring or backing up and remove the stored passphrase.",
+				InputSchema: []Field{{Name: "repoId", Type: "string", Label: "Entry ID", Required: true}},
+				Run:         deleteBorgEntry,
+			},
+			{
+				ID:          "run-backup",
+				Name:        "Run backup now",
+				Description: "Run a managed backup immediately.",
+				InputSchema: []Field{{Name: "backupId", Type: "string", Label: "Backup entry ID", Required: true}},
+				Run:         runBorgBackup,
 			},
 			{
 				ID:          "save-passphrase",
@@ -162,32 +253,52 @@ func discoverBorg(ctx *Context, input map[string]any) (any, error) {
 		return nil, apperr.New(400, "borg config: %v", err)
 	}
 	hostFilter, _ := input["hostId"].(string)
-	repos := make([]BorgRepository, 0, len(cfg.Repositories))
-	for _, repo := range cfg.Repositories {
-		if hostFilter != "" && repo.HostID != hostFilter {
-			continue
+	entries := make([]BorgEntry, 0, len(cfg.Repositories))
+	for _, entry := range cfg.Repositories {
+		if borgEntryMatchesHost(entry, hostFilter) {
+			entries = append(entries, entry)
 		}
-		repos = append(repos, repo)
 	}
 
-	statuses := mapConcurrent(repos, 4, func(repo BorgRepository) BorgRepositoryStatus {
-		return scanBorgRepository(ctx, repo, cfg.StaleHours)
+	statuses := mapConcurrent(entries, 4, func(entry BorgEntry) BorgEntryStatus {
+		return scanBorgEntry(ctx, entry, cfg.StaleHours)
 	})
 	disc := BorgDiscovery{
-		ReadOnly:     true,
-		Notice:       "Read-only. Runs borg as the host's SSH user; passphrases stay encrypted in the vault.",
-		Repositories: statuses,
+		ReadOnly: true,
+		Notice:   "Read-only scans. Managed backups run borg on the source host; passphrases stay encrypted in the vault.",
+		Entries:  statuses,
 	}
 	for _, status := range statuses {
 		if !status.OK {
 			disc.Warnings++
 		}
 		disc.Warnings += len(status.Warnings)
+		if status.Drift {
+			disc.Drift++
+		}
 	}
 	return disc, nil
 }
 
-func scanBorgRepository(ctx *Context, repo BorgRepository, defaultStale int) BorgRepositoryStatus {
+func borgEntryType(entry BorgEntry) string {
+	typ := strings.ToLower(strings.TrimSpace(entry.Type))
+	if typ == "" {
+		return "monitor"
+	}
+	return typ
+}
+
+func borgEntryMatchesHost(entry BorgEntry, hostID string) bool {
+	if hostID == "" {
+		return true
+	}
+	if borgEntryType(entry) == "backup" && entry.Backup != nil {
+		return entry.Backup.SourceHostID == hostID || entry.Backup.DestinationHostID == hostID
+	}
+	return entry.HostID == hostID
+}
+
+func scanBorgRepository(ctx *Context, repo BorgEntry, defaultStale int) BorgRepositoryStatus {
 	unlock := lockBorgRepository(repo.ID)
 	defer unlock()
 
@@ -248,7 +359,7 @@ func scanBorgRepository(ctx *Context, repo BorgRepository, defaultStale int) Bor
 
 // parseBorgScan turns the marker-delimited remote output into a status. It is
 // separate from the SSH call so the parsing rules can be tested directly.
-func parseBorgScan(raw string, repo BorgRepository, defaultStale int, passphraseSet bool, now time.Time) BorgRepositoryStatus {
+func parseBorgScan(raw string, repo BorgEntry, defaultStale int, passphraseSet bool, now time.Time) BorgRepositoryStatus {
 	res := BorgRepositoryStatus{
 		ID:            repo.ID,
 		Name:          repo.Name,
@@ -265,6 +376,15 @@ func parseBorgScan(raw string, repo BorgRepository, defaultStale int, passphrase
 	res.StaleHours = threshold
 
 	sections := splitByMarkers(raw)
+	res.BorgVersion = strings.TrimSpace(sectionBody(sections, "@@VERSION"))
+	res.Local = borgPathIsLocal(repo.Path)
+	res.Tools = map[string]bool{}
+	for _, line := range strings.Split(sectionBody(sections, "@@TOOLS"), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok {
+			res.Tools[key] = value == "1"
+		}
+	}
 	if hasSection(sections, "@@NOBORG") {
 		res.Error = "borg is not installed for the SSH user"
 		return res
@@ -273,8 +393,6 @@ func parseBorgScan(raw string, repo BorgRepository, defaultStale int, passphrase
 		res.Error = "cannot create a temporary directory on the host"
 		return res
 	}
-	res.BorgVersion = strings.TrimSpace(sectionBody(sections, "@@VERSION"))
-	res.Local = borgPathIsLocal(repo.Path)
 
 	if hasSection(sections, "@@INFOFAIL") {
 		res.Error = strings.TrimSpace(sectionBody(sections, "@@INFOFAIL"))
@@ -457,7 +575,11 @@ func borgScanScript(path string) string {
 	b.WriteString("[ -n \"$cache_root\" ] || cache_root=\"${HOME:+$HOME/.cache}\"\n")
 	b.WriteString("[ -n \"$cache_root\" ] || cache_root=/tmp/metronome-borg-cache\n")
 	b.WriteString("export BORG_CACHE_DIR=\"$cache_root/metronome-borg\"\n")
+	b.WriteString("export BORG_SECURITY_DIR=\"$cache_root/metronome-borg-security\"\n")
 	b.WriteString("export BORG_LOCK_WAIT=20\n")
+	b.WriteString("echo @@TOOLS\n")
+	b.WriteString("if command -v borg >/dev/null 2>&1 || [ -x /usr/bin/borg ] || [ -x /usr/local/bin/borg ] || [ -x /opt/borg/borg ]; then echo borg=1; else echo borg=0; fi\n")
+	b.WriteString("if command -v ssh >/dev/null 2>&1; then echo ssh=1; else echo ssh=0; fi\n")
 	b.WriteString("BORG=\"\"\n")
 	b.WriteString("if command -v borg >/dev/null 2>&1; then BORG=$(command -v borg); fi\n")
 	b.WriteString("if [ -z \"$BORG\" ]; then\n")
@@ -506,12 +628,60 @@ func LoadBorg(st *store.Store) (BorgConfig, error) {
 
 func normalizeBorgConfig(cfg *BorgConfig) {
 	for i := range cfg.Repositories {
-		repo := &cfg.Repositories[i]
-		repo.ID = strings.TrimSpace(repo.ID)
-		repo.Name = strings.TrimSpace(repo.Name)
-		repo.HostID = strings.TrimSpace(repo.HostID)
-		repo.Path = strings.TrimSpace(repo.Path)
+		normalizeBorgEntry(&cfg.Repositories[i])
 	}
+}
+
+func normalizeBorgEntry(entry *BorgEntry) {
+	entry.ID = strings.TrimSpace(entry.ID)
+	entry.Name = strings.TrimSpace(entry.Name)
+	entry.Type = strings.ToLower(strings.TrimSpace(entry.Type))
+	if entry.Type == "" {
+		if entry.Backup != nil {
+			entry.Type = "backup"
+		} else {
+			entry.Type = "monitor"
+		}
+	}
+	entry.HostID = strings.TrimSpace(entry.HostID)
+	entry.Path = strings.TrimSpace(entry.Path)
+	entry.Requires = normalizeBorgRequires(entry.Requires)
+	if entry.Backup != nil {
+		backup := entry.Backup
+		backup.SourceHostID = strings.TrimSpace(backup.SourceHostID)
+		backup.DestinationHostID = strings.TrimSpace(backup.DestinationHostID)
+		backup.RepositoryPath = strings.TrimSpace(backup.RepositoryPath)
+		backup.Schedule = strings.TrimSpace(backup.Schedule)
+		backup.Compression = strings.TrimSpace(backup.Compression)
+		backup.Encryption = strings.TrimSpace(backup.Encryption)
+		if backup.Encryption == "" {
+			backup.Encryption = borgDefaultEncryption
+		}
+		paths := make([]string, 0, len(backup.SourcePaths))
+		seen := map[string]bool{}
+		for _, path := range backup.SourcePaths {
+			path = strings.TrimSpace(path)
+			if path != "" && !seen[path] {
+				paths = append(paths, path)
+				seen[path] = true
+			}
+		}
+		backup.SourcePaths = paths
+	}
+}
+
+func normalizeBorgRequires(in []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, item := range append([]string{"borg"}, in...) {
+		item = strings.ToLower(strings.TrimSpace(item))
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
 }
 
 func validateBorgConfig(hosts []store.Host, raw json.RawMessage) error {
@@ -525,35 +695,116 @@ func validateBorgConfig(hosts []store.Host, raw json.RawMessage) error {
 	}
 	known := hostIDSet(hosts)
 	seen := map[string]bool{}
-	for _, repo := range cfg.Repositories {
-		if err := checkBorgRepository(known, repo); err != nil {
+	repositories := map[string]string{}
+	for _, entry := range cfg.Repositories {
+		if err := checkBorgEntry(known, entry); err != nil {
 			return err
 		}
-		if seen[repo.ID] {
-			return apperr.New(400, "borg: duplicate repository id %q", repo.ID)
+		if seen[entry.ID] {
+			return apperr.New(400, "borg: duplicate entry id %q", entry.ID)
 		}
-		seen[repo.ID] = true
+		seen[entry.ID] = true
+		if borgEntryType(entry) == "backup" && entry.Backup != nil {
+			key := entry.Backup.DestinationHostID + "\x00" + entry.Backup.RepositoryPath
+			if other, exists := repositories[key]; exists {
+				return apperr.New(400, "borg: entries %q and %q share a destination repository; use separate repositories so pruning cannot remove each other's archives", other, entry.ID)
+			}
+			repositories[key] = entry.ID
+		}
 	}
 	return nil
 }
 
-func checkBorgRepository(hostIDs map[string]bool, repo BorgRepository) error {
-	if !borgRepoIDRe.MatchString(repo.ID) {
-		return apperr.New(400, "borg: invalid repository id %q", repo.ID)
+func checkBorgEntry(hostIDs map[string]bool, entry BorgEntry) error {
+	if !borgRepoIDRe.MatchString(entry.ID) {
+		return apperr.New(400, "borg: invalid entry id %q", entry.ID)
 	}
-	if repo.Name == "" || len(repo.Name) > 80 || strings.ContainsAny(repo.Name, "\r\n\t") {
-		return apperr.New(400, "borg: repository %q needs a name of 1-80 printable characters", repo.ID)
+	if entry.Name == "" || len(entry.Name) > 80 || strings.ContainsAny(entry.Name, "\r\n\t") {
+		return apperr.New(400, "borg: entry %q needs a name of 1-80 printable characters", entry.ID)
 	}
-	if !hostIDs[repo.HostID] {
-		return apperr.New(400, "borg: repository %q points at unknown host %q", repo.ID, repo.HostID)
+	for _, required := range entry.Requires {
+		if required != "borg" && required != "ssh" {
+			return apperr.New(400, "borg: entry %q requires unknown package %q", entry.ID, required)
+		}
 	}
-	if repo.Path == "" || len(repo.Path) > 1024 || strings.HasPrefix(repo.Path, "-") || strings.ContainsAny(repo.Path, "\r\n\t\x00") {
-		return apperr.New(400, "borg: repository %q needs a valid path", repo.ID)
+	if entry.StaleHours < 0 || entry.StaleHours > borgMaxStaleHours {
+		return apperr.New(400, "borg: entry %q staleHours must be between 0 and %d", entry.ID, borgMaxStaleHours)
 	}
-	if repo.StaleHours < 0 || repo.StaleHours > borgMaxStaleHours {
-		return apperr.New(400, "borg: repository %q staleHours must be between 0 and %d", repo.ID, borgMaxStaleHours)
+
+	switch borgEntryType(entry) {
+	case "monitor":
+		if entry.Backup != nil {
+			return apperr.New(400, "borg: monitor entry %q cannot have backup settings", entry.ID)
+		}
+		if !hostIDs[entry.HostID] {
+			return apperr.New(400, "borg: monitor entry %q points at unknown host %q", entry.ID, entry.HostID)
+		}
+		if !validBorgMonitorPath(entry.Path) {
+			return apperr.New(400, "borg: monitor entry %q needs a valid repository path", entry.ID)
+		}
+	case "backup":
+		if entry.Backup == nil {
+			return apperr.New(400, "borg: backup entry %q needs backup settings", entry.ID)
+		}
+		backup := entry.Backup
+		if !hostIDs[backup.SourceHostID] {
+			return apperr.New(400, "borg: backup entry %q points at unknown source host %q", entry.ID, backup.SourceHostID)
+		}
+		if !hostIDs[backup.DestinationHostID] {
+			return apperr.New(400, "borg: backup entry %q points at unknown destination host %q", entry.ID, backup.DestinationHostID)
+		}
+		if len(backup.SourcePaths) == 0 || len(backup.SourcePaths) > 256 {
+			return apperr.New(400, "borg: backup entry %q needs 1-256 source paths", entry.ID)
+		}
+		for _, path := range backup.SourcePaths {
+			if !validBorgSourcePath(path) {
+				return apperr.New(400, "borg: backup entry %q has an invalid source path", entry.ID)
+			}
+		}
+		if !validBorgRepositoryPath(backup.RepositoryPath) {
+			return apperr.New(400, "borg: backup entry %q needs an absolute destination repository path", entry.ID)
+		}
+		if _, err := parseCron(backup.Schedule); err != nil {
+			return apperr.New(400, "borg: backup entry %q schedule: %v", entry.ID, err)
+		}
+		if !validBorgEncryption(backup.Encryption) {
+			return apperr.New(400, "borg: backup entry %q has an unsupported encryption mode", entry.ID)
+		}
+		if backup.Compression != "" && !borgCompressionRe.MatchString(backup.Compression) {
+			return apperr.New(400, "borg: backup entry %q has an invalid compression spec", entry.ID)
+		}
+		for _, keep := range []int{backup.KeepDaily, backup.KeepWeekly, backup.KeepMonthly} {
+			if keep < 0 || keep > 9999 {
+				return apperr.New(400, "borg: backup entry %q keep counts must be between 0 and 9999", entry.ID)
+			}
+		}
+	default:
+		return apperr.New(400, "borg: entry %q has unknown type %q", entry.ID, entry.Type)
 	}
 	return nil
+}
+
+func validBorgMonitorPath(path string) bool {
+	return path != "" && len(path) <= 1024 && !strings.HasPrefix(path, "-") && !strings.ContainsAny(path, "\r\n\t\x00")
+}
+
+func validBorgSourcePath(path string) bool {
+	return path != "" && len(path) <= 1024 && !strings.HasPrefix(path, "-") && !strings.ContainsAny(path, "\r\n\t\x00")
+}
+
+func validBorgRepositoryPath(path string) bool {
+	return strings.HasPrefix(path, "/") && len(path) <= 1024 && !strings.ContainsAny(path, "\r\n\t\x00")
+}
+
+func validBorgEncryption(mode string) bool {
+	// Keyfile modes keep the key on the source client, which would make the
+	// destination repository unreadable to the monitoring scan.
+	switch mode {
+	case "repokey-blake2", "repokey", "none":
+		return true
+	default:
+		return false
+	}
 }
 
 func remapBorgHostIDs(raw json.RawMessage, ids map[string]string) (json.RawMessage, error) {
@@ -562,33 +813,70 @@ func remapBorgHostIDs(raw json.RawMessage, ids map[string]string) (json.RawMessa
 		return nil, err
 	}
 	normalizeBorgConfig(&cfg)
-	out := make([]BorgRepository, 0, len(cfg.Repositories))
-	for _, repo := range cfg.Repositories {
-		mapped, ok := ids[repo.HostID]
-		if !ok {
-			continue
+	out := make([]BorgEntry, 0, len(cfg.Repositories))
+	for _, entry := range cfg.Repositories {
+		if borgEntryType(entry) == "backup" && entry.Backup != nil {
+			backup := *entry.Backup
+			source, okSource := ids[backup.SourceHostID]
+			destination, okDestination := ids[backup.DestinationHostID]
+			if !okSource || !okDestination {
+				continue
+			}
+			backup.SourceHostID = source
+			backup.DestinationHostID = destination
+			entry.Backup = &backup
+		} else {
+			mapped, ok := ids[entry.HostID]
+			if !ok {
+				continue
+			}
+			entry.HostID = mapped
 		}
-		repo.HostID = mapped
-		out = append(out, repo)
+		out = append(out, entry)
 	}
 	cfg.Repositories = out
 	return json.Marshal(cfg)
 }
 
-func saveBorgRepository(ctx *Context, input map[string]any) (any, error) {
-	id := inputID(input, "repoId")
+func saveBorgEntry(ctx *Context, input map[string]any) (any, error) {
+	id := inputID(input, "repoId", "entryId")
+	typ := strings.ToLower(inputID(input, "type"))
+	if typ == "" {
+		typ = "monitor"
+	}
 	name := inputID(input, "name")
-	hostID := inputID(input, "hostId")
-	path := inputID(input, "path")
-	staleHours := intInput(input["staleHours"], 0)
 	editing := id != ""
 	if !editing {
 		id = slugifyBorgName(name)
 	}
-	repo := BorgRepository{ID: id, Name: name, HostID: hostID, Path: path, StaleHours: staleHours}
+	entry := BorgEntry{ID: id, Name: name, Type: typ, StaleHours: intInput(input["staleHours"], 0)}
+
+	switch typ {
+	case "monitor":
+		entry.HostID = inputID(input, "hostId")
+		entry.Path = inputID(input, "path")
+	case "backup":
+		entry.Backup = &BorgBackup{
+			SourceHostID:      inputID(input, "sourceHostId"),
+			DestinationHostID: inputID(input, "destinationHostId"),
+			SourcePaths:       borgPathsInput(input["sourcePaths"]),
+			RepositoryPath:    inputID(input, "repositoryPath"),
+			Schedule:          inputID(input, "schedule"),
+			Encryption:        inputID(input, "encryption"),
+			Compression:       inputID(input, "compression"),
+			KeepDaily:         intInput(input["keepDaily"], 0),
+			KeepWeekly:        intInput(input["keepWeekly"], 0),
+			KeepMonthly:       intInput(input["keepMonthly"], 0),
+			Compact:           boolInput(input["compact"]),
+			Disabled:          boolInput(input["disabled"]),
+		}
+	default:
+		return nil, apperr.New(400, "borg: unknown entry type %q", typ)
+	}
+	normalizeBorgEntry(&entry)
 
 	hosts := ctx.Store.ListHosts()
-	if err := checkBorgRepository(hostIDSet(hosts), repo); err != nil {
+	if err := checkBorgEntry(hostIDSet(hosts), entry); err != nil {
 		return nil, err
 	}
 	cfg, err := LoadBorg(ctx.Store)
@@ -603,15 +891,15 @@ func saveBorgRepository(ctx *Context, input map[string]any) (any, error) {
 		}
 	}
 	if editing && index < 0 {
-		return nil, apperr.New(404, "repository not found")
+		return nil, apperr.New(404, "entry not found")
 	}
 	if !editing && index >= 0 {
-		return nil, apperr.New(409, "repository id %q already exists", id)
+		return nil, apperr.New(409, "entry id %q already exists", id)
 	}
 	if index >= 0 {
-		cfg.Repositories[index] = repo
+		cfg.Repositories[index] = entry
 	} else {
-		cfg.Repositories = append(cfg.Repositories, repo)
+		cfg.Repositories = append(cfg.Repositories, entry)
 	}
 	if err := validateBorgConfig(hosts, mustMarshalBorg(cfg)); err != nil {
 		return nil, err
@@ -621,14 +909,14 @@ func saveBorgRepository(ctx *Context, input map[string]any) (any, error) {
 	}); err != nil {
 		return nil, err
 	}
-	_ = ctx.Store.Audit("borg.repo.save", repo.Name, repo.ID, "system")
-	return map[string]any{"repository": repo}, nil
+	_ = ctx.Store.Audit("borg.entry.save", entry.Name, entry.ID, "system")
+	return map[string]any{"entry": entry}, nil
 }
 
-func deleteBorgRepository(ctx *Context, input map[string]any) (any, error) {
-	id := inputID(input, "repoId")
+func deleteBorgEntry(ctx *Context, input map[string]any) (any, error) {
+	id := inputID(input, "repoId", "entryId")
 	if !borgRepoIDRe.MatchString(id) {
-		return nil, apperr.New(400, "invalid repository id")
+		return nil, apperr.New(400, "invalid entry id")
 	}
 	cfg, err := LoadBorg(ctx.Store)
 	if err != nil {
@@ -636,15 +924,15 @@ func deleteBorgRepository(ctx *Context, input map[string]any) (any, error) {
 	}
 	kept := cfg.Repositories[:0]
 	found := false
-	for _, repo := range cfg.Repositories {
-		if repo.ID == id {
+	for _, entry := range cfg.Repositories {
+		if entry.ID == id {
 			found = true
 			continue
 		}
-		kept = append(kept, repo)
+		kept = append(kept, entry)
 	}
 	if !found {
-		return nil, apperr.New(404, "repository not found")
+		return nil, apperr.New(404, "entry not found")
 	}
 	cfg.Repositories = kept
 	if err := ctx.Store.UpdateModuleConfig(borgConfigKey, func(json.RawMessage) (json.RawMessage, error) {
@@ -653,13 +941,38 @@ func deleteBorgRepository(ctx *Context, input map[string]any) (any, error) {
 		return nil, err
 	}
 	_ = ctx.Store.DeleteSecret(borgSecretKey(id))
-	_ = ctx.Store.Audit("borg.repo.delete", id, "", "system")
-	return map[string]any{"ok": true, "repositoryId": id}, nil
+	_ = ctx.Store.Audit("borg.entry.delete", id, "", "system")
+	return map[string]any{"ok": true, "entryId": id}, nil
+}
+
+func borgPathsInput(value any) []string {
+	switch v := value.(type) {
+	case string:
+		out := []string{}
+		for _, line := range strings.Split(v, "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				out = append(out, line)
+			}
+		}
+		return out
+	case []string:
+		return v
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 func saveBorgPassphrase(ctx *Context, input map[string]any) (any, error) {
-	id := inputID(input, "repoId")
-	if err := requireBorgRepository(ctx.Store, id); err != nil {
+	id := inputID(input, "repoId", "entryId")
+	if err := requireBorgEntry(ctx.Store, id); err != nil {
 		return nil, err
 	}
 	pass, _ := input["passphrase"].(string)
@@ -684,8 +997,8 @@ func saveBorgPassphrase(ctx *Context, input map[string]any) (any, error) {
 }
 
 func clearBorgPassphrase(ctx *Context, input map[string]any) (any, error) {
-	id := inputID(input, "repoId")
-	if err := requireBorgRepository(ctx.Store, id); err != nil {
+	id := inputID(input, "repoId", "entryId")
+	if err := requireBorgEntry(ctx.Store, id); err != nil {
 		return nil, err
 	}
 	if err := ctx.Store.DeleteSecret(borgSecretKey(id)); err != nil {
@@ -695,20 +1008,20 @@ func clearBorgPassphrase(ctx *Context, input map[string]any) (any, error) {
 	return map[string]any{"ok": true, "passphraseSet": false}, nil
 }
 
-func requireBorgRepository(st *store.Store, id string) error {
+func requireBorgEntry(st *store.Store, id string) error {
 	if !borgRepoIDRe.MatchString(id) {
-		return apperr.New(400, "invalid repository id")
+		return apperr.New(400, "invalid entry id")
 	}
 	cfg, err := LoadBorg(st)
 	if err != nil {
 		return apperr.New(400, "borg config: %v", err)
 	}
-	for _, repo := range cfg.Repositories {
-		if repo.ID == id {
+	for _, entry := range cfg.Repositories {
+		if entry.ID == id {
 			return nil
 		}
 	}
-	return apperr.New(404, "repository not found")
+	return apperr.New(404, "entry not found")
 }
 
 func borgSecretKey(id string) string {
