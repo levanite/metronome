@@ -65,6 +65,9 @@ type Module struct {
 	Requires       []string
 	ConfigSchema   []Field
 	ValidateConfig func(hosts []store.Host, raw json.RawMessage) error
+	// HiddenConfigFiles reports whether a declarative file is edited through
+	// this module's own UI, so the raw config editor omits it.
+	HiddenConfigFiles func(path string) bool
 	// RemapHostIDs rewrites host-id keys in imported module config. Entries for
 	// ids absent from the map are dropped so a restore cannot point at hosts that
 	// were not imported.
@@ -136,6 +139,20 @@ func (r *Registry) Register(m *Module) {
 func (r *Registry) Get(id string) (*Module, bool) {
 	m, ok := r.byID[id]
 	return m, ok
+}
+
+// HiddenConfigFile reports whether a module edits the declarative file through
+// its own UI, so the raw config editor should omit it.
+func (r *Registry) HiddenConfigFile(path string) bool {
+	if r == nil {
+		return false
+	}
+	for _, m := range r.order {
+		if m.HiddenConfigFiles != nil && m.HiddenConfigFiles(path) {
+			return true
+		}
+	}
+	return false
 }
 
 // Check validates an action without running it, so a request can fail before

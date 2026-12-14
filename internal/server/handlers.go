@@ -925,6 +925,9 @@ func (s *Server) getConfigFiles(*http.Request) (int, any, error) {
 	paths := slices.Sorted(maps.Keys(files))
 	out := make([]configFileInput, 0, len(paths))
 	for _, p := range paths {
+		if s.opts.Registry.HiddenConfigFile(p) {
+			continue
+		}
 		out = append(out, configFileInput{Path: p, Content: string(files[p])})
 	}
 	return http.StatusOK, map[string]any{
@@ -1001,6 +1004,14 @@ func (s *Server) putConfigFiles(r *http.Request) (int, any, error) {
 		default:
 			return 0, nil, apperr.New(400, "unknown config file %q", rel)
 		}
+	}
+	// Files a module edits elsewhere are hidden from this editor, so they are not
+	// submitted. Keep the stored copy instead of dropping it.
+	for rel, content := range s.opts.Store.AttachmentFiles() {
+		if _, ok := attachments[rel]; ok || !s.opts.Registry.HiddenConfigFile(rel) {
+			continue
+		}
+		attachments[rel] = content
 	}
 	if !sawHosts || !sawKeys {
 		return 0, nil, apperr.New(400, "files must include hosts.json and keys.json")

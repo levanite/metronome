@@ -82,7 +82,7 @@ function settingsConfig() {
   const list = files.length ? `<div class="subtabs config-files">${tabs}</div>` : `<p class="empty">No config files.</p>`;
   const text = current ? current.content : "[]";
 
-  return section("Definitive config", `<p class="hint">The config is split into editable files: <span class="mono">hosts.json</span>, <span class="mono">keys.json</span>, one file per module under <span class="mono">modules/</span>, and stack files under <span class="mono">stacks/</span>. <span class="mono">state.json</span> holds only <span class="mono">schemaVersion</span> and <span class="mono">revision</span> and is managed by the controller. Secrets live in <span class="mono">vault.json</span> and runtime state in <span class="mono">runtime.json</span>; neither is editable here. The editor is read-only until maintenance mode is on. Revision: <span class="mono">${esc(String(revision))}</span>.</p>
+  return section("Definitive config", `<p class="hint">The config is split into editable files: <span class="mono">hosts.json</span>, <span class="mono">keys.json</span>, one file per module under <span class="mono">modules/ </span>. <span class="mono">state.json</span> holds only <span class="mono">schemaVersion</span> and <span class="mono">revision</span> and is managed by the controller. The editor is read-only until maintenance mode is on. Revision: <span class="mono">${esc(String(revision))}</span>.</p>
     ${list}
     <form id="config-form" data-maintenance-ok>
       <textarea id="config-editor" class="config-editor" name="content" spellcheck="false" data-path="${esc(currentPath || "")}" ${canSave ? "" : "readonly"} aria-label="Config file JSON">${esc(text)}</textarea>
