@@ -4,10 +4,14 @@ Plain ES modules, no bundler, embedded in the Go binary.
 
 ## Layout
 
-A fixed sidebar and a content area. The sidebar has Overview, enabled modules,
-Hosts, Secrets, and Settings at the bottom. Page headers show a group label, the
-title, a live summary, and the page actions. Labels collapse to icons below
-760px.
+A fixed sidebar and a content area. The sidebar has Overview, enabled modules
+(sorted by name), Hosts, Secrets, and Settings at the bottom. Page headers show a
+group label, the title, a live summary, and the page actions. Labels collapse to
+icons below 760px.
+
+Interactive lists use individual bordered rows with a small gap, and the
+selected row is filled with the accent so the choice is obvious. The active nav
+row uses a faint accent wash, and section titles carry a short accent tick.
 
 Pages use a few primitives from `js/layout.js`: `section()` for cards,
 `splitList()` / `splitSide()` for a list plus detail, `panel()` for the detail

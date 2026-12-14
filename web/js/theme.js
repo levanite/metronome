@@ -186,6 +186,7 @@ function derive(baseKey, mode) {
   const accentInk = oklch(accentL > 0.6 ? 0.17 : 0.97, accentC * 0.5, preset.accentHue);
 
   const card = surface(ladder.card);
+  const accentSoft = mix(card, accent, mode === "light" ? 0.08 : 0.07);
   const up = oklch(STATE.up.l[mode], STATE.up.chroma, STATE.up.hue);
   const warn = oklch(STATE.warn.l[mode], STATE.warn.chroma, STATE.warn.hue);
   const down = oklch(STATE.down.l[mode], STATE.down.chroma, STATE.down.hue);
@@ -205,6 +206,7 @@ function derive(baseKey, mode) {
     "--accent": accent,
     "--accent-ink": accentInk,
     "--accent-ring": mix(accent, card, 0.72),
+    "--accent-soft": accentSoft,
     "--state-up": up,
     "--state-warn": warn,
     "--state-down": down,

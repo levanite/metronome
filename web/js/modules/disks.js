@@ -8,19 +8,19 @@ export function viewDisks() {
   let list;
   let detail;
   if (ms.loading && !ms.data) {
-    list = section("Hosts", `<p class="muted">Scanning storage over SSH...</p>`, { cls: "disk-list" });
+    list = section("Hosts", `<p class="muted">Scanning storage over SSH...</p>`);
     detail = panelEmpty("Scanning...");
   } else if (ms.error && !ms.data) {
-    list = section("Hosts", `<div class="warnbox">${esc(ms.error)}</div>`, { cls: "disk-list" });
+    list = section("Hosts", `<div class="warnbox">${esc(ms.error)}</div>`);
     detail = panelEmpty("No data.");
   } else if (ms.data) {
     const hosts = asArray(ms.data.hosts);
     const rows = hosts.length ? hosts.map(diskHostRow).join("") : `<p class="empty">No hosts to scan.</p>`;
-    list = section("Hosts", `<div class="pick">${rows}</div>`, { cls: "disk-list" });
+    list = section("Hosts", `<div class="pick">${rows}</div>`);
     const selected = hosts.find((h) => h.hostId === modUi("disks").selected) || null;
     detail = diskPanel(selected);
   } else {
-    list = section("Hosts", `<p class="empty">No scan data yet.</p>`, { cls: "disk-list" });
+    list = section("Hosts", `<p class="empty">No scan data yet.</p>`);
     detail = panelEmpty("Select a host to inspect its disks.");
   }
 

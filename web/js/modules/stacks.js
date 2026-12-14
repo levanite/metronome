@@ -20,7 +20,7 @@ export function viewStacks() {
   const tabs = DEPLOYMENT_TABS
     .map(([id, label]) => `<button class="subtab ${ui.tab === id ? "active" : ""}" type="button" data-action="container-tab" data-tab="${id}">${label}</button>`)
     .join("");
-  const updated = ms.updatedAt ? `<p class="muted small container-updated">Updated ${esc(timeAgo(ms.updatedAt))}</p>` : "";
+  const updated = ms.updatedAt ? `<p class="muted small">Updated ${esc(timeAgo(ms.updatedAt))}</p>` : "";
   const warn = ms.error ? `<div class="warnbox">${esc(ms.error)}</div>` : "";
   let body;
   if (ui.tab === "config") body = configView();

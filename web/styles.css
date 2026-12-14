@@ -34,6 +34,7 @@
   --accent: #eff1ef;
   --accent-ink: #111314;
   --accent-ring: #3a3d3f;
+  --accent-soft: #252729;
   --state-up: #43c387;
   --state-warn: #e0b44a;
   --state-down: #e8736a;
@@ -133,8 +134,8 @@ code { font-family: var(--mono); }
   position: relative;
   transition: background 140ms ease-out, color 140ms ease-out;
 }
-.nav-item:hover { background: var(--card); color: var(--ink-1); }
-.nav-item.active { background: var(--card); color: var(--ink-1); font-weight: 500; }
+.nav-item:hover { background: var(--card-2); color: var(--ink-1); }
+.nav-item.active { background: var(--accent-soft); color: var(--ink-1); font-weight: 500; }
 .nav-item.active::before {
   content: "";
   position: absolute;
@@ -207,11 +208,12 @@ code { font-family: var(--mono); }
   flex-direction: column;
   overflow-y: auto;
 }
-/* Content blocks keep their natural height; the final block fills the rest of
-   the viewport so panels reach the bottom. Long content scrolls inside it. */
+/* Content blocks keep their natural height. Only a split layout fills the rest
+   of the viewport, so its list and detail panels reach the bottom; a trailing
+   form or section stays its natural size instead of stretching into a big
+   empty box. */
 .view > * { flex: 0 0 auto; }
-.view > :last-child { flex: 1 1 auto; min-height: 0; }
-.view > .card:last-child { overflow: auto; }
+.view > .split:last-child { flex: 1 1 auto; min-height: 0; }
 /* Vertical rhythm for top-level blocks. Cards carry no bottom margin, so a
    grid/tiles block can never end up flush against what follows. */
 .view > * + * { margin-top: 14px; }
@@ -274,7 +276,15 @@ code { font-family: var(--mono); }
   gap: 16px;
   margin-bottom: 14px;
 }
-.section-head h2 { margin: 0; }
+.section-head h2, .sec-section h2, .wg-map > h2 { margin: 0; display: flex; align-items: center; gap: 8px; }
+.section-head h2::before, .sec-section h2::before, .wg-map > h2::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
 .section-head .muted.small { margin-top: 4px; }
 .section-head:last-child { margin-bottom: 0; }
 .section-actions { display: flex; gap: 8px; flex: 0 0 auto; }
@@ -297,24 +307,35 @@ code { font-family: var(--mono); }
 .panel-empty { padding: 34px 8px; text-align: center; }
 .panel-empty p { margin: 0 0 4px; }
 
-.pick { display: flex; flex-direction: column; gap: 2px; }
+/* Selectable rows are individual bordered items with a small gap; the active
+   item is filled with the accent so the selection is obvious. */
+.pick { display: flex; flex-direction: column; gap: 6px; }
 .pick-item {
   display: block;
   width: 100%;
   text-align: left;
   background: transparent;
   color: inherit;
-  border: 1px solid transparent;
+  border: 1px solid var(--line);
   border-radius: 8px;
-  padding: 9px 10px;
+  padding: 8px 10px;
   cursor: pointer;
   font: inherit;
-  transition: background 140ms ease-out;
+  transition: background 140ms ease-out, border-color 140ms ease-out;
 }
-.pick-item:hover { background: var(--card-2); }
-.pick-item.active { background: var(--card-2); border-color: var(--line-2); }
+.pick-item:hover { background: var(--card-2); border-color: var(--line-2); }
+.pick-item.active {
+  background: color-mix(in srgb, var(--accent) 16%, var(--card));
+  border-color: var(--accent);
+  color: var(--ink-1);
+}
 
-.action-row { margin-top: 10px; }
+.action-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+/* Row-level action groups align with the text beside them; only the groups
+   under a form keep the block spacing. */
+.deployment-row .action-row,
+.config-row .action-row,
+.drift-row .action-row { margin-top: 0; }
 .module-result {
   background: var(--bg);
   border: 1px solid var(--line);
@@ -482,7 +503,7 @@ input[type="file"] { padding: 6px 8px; }
 .hint strong { color: var(--ink-2); font-weight: 550; }
 
 /* Tabs, switches, chips ---------------------------------------------------- */
-.subtabs { display: flex; gap: 20px; border-bottom: 1px solid var(--line); margin-bottom: 18px; flex-wrap: wrap; }
+.subtabs { display: flex; gap: 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .subtab {
   background: none;
   border: 0;
@@ -497,10 +518,11 @@ input[type="file"] { padding: 6px 8px; }
 }
 .subtab:hover { color: var(--ink-1); }
 .subtab.active { color: var(--ink-1); border-bottom-color: var(--accent); font-weight: 550; }
+/* File picker inside the config card, where the page-level rhythm does not apply. */
+.config-files { margin-bottom: 18px; }
 
-.toggles { display: flex; flex-direction: column; }
-.toggle-row { display: flex; align-items: center; gap: 14px; padding: 12px 2px; border-top: 1px solid var(--line); }
-.toggle-row:first-child { border-top: none; }
+.toggles { display: flex; flex-direction: column; gap: 8px; }
+.toggle-row { display: flex; align-items: center; gap: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
 
 .switch {
   flex: 0 0 auto;
@@ -804,7 +826,6 @@ input[type="file"] { padding: 6px 8px; }
 .provision-hooks textarea { margin-top: 8px; min-height: 64px; resize: vertical; font-family: var(--mono); font-size: 11px; }
 
 /* Storage ------------------------------------------------------------------ */
-.disk-list { padding: 12px; }
 .disk-host-row-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .disk-host-row-sub { color: var(--ink-3); margin-top: 1px; }
 .disk-host-row .disk-bar { margin: 5px 0 3px; height: 4px; }
@@ -976,16 +997,15 @@ input[type="file"] { padding: 6px 8px; }
 .split-aside > .card.panel-enter { animation: panel-in 200ms ease-out both; }
 
 /* Containers ---------------------------------------------------------------- */
-.container-updated { margin: -4px 0 12px; }
-.deployment-list { display: flex; flex-direction: column; gap: 2px; }
+.deployment-list { display: flex; flex-direction: column; gap: 8px; }
 .deployment-row {
   display: flex;
   gap: 12px;
   align-items: flex-start;
-  padding: 10px 0;
-  border-top: 1px solid var(--line);
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
-.deployment-row:first-child { border-top: none; }
 .deployment-row .action-row { flex-shrink: 0; }
 .deployment-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .deployment-hosts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
@@ -996,25 +1016,25 @@ input[type="file"] { padding: 6px 8px; }
   gap: 14px;
   align-items: start;
 }
-.config-list { display: flex; flex-direction: column; gap: 2px; }
+.config-list { display: flex; flex-direction: column; gap: 8px; }
 .config-row {
   display: flex;
   gap: 10px;
   align-items: center;
-  padding: 9px 0;
-  border-top: 1px solid var(--line);
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
-.config-row:first-child { border-top: none; }
 .config-row .action-row { flex-shrink: 0; }
 .resource-host {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   padding: 8px 0;
   border-top: 1px solid var(--line);
 }
 .resource-host:first-child { border-top: none; }
-.resource-row { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.resource-row { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; }
 .check-list { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow: auto; }
 .check-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .check-row input { width: auto; margin: 0; }
@@ -1095,7 +1115,7 @@ input[type="file"] { padding: 6px 8px; }
   .config-grid { grid-template-columns: 1fr; }
   .split-aside { position: static; }
   .split-aside > .card { position: static; overflow: visible; }
-  .view > :last-child { flex: 0 0 auto; }
+  .view > .split:last-child { flex: 0 0 auto; }
   .split-col > :last-child { flex: 0 0 auto; }
   .view > .card:last-child, .split-col > .card:last-child { overflow: visible; }
 }

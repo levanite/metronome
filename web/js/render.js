@@ -93,7 +93,9 @@ function renderNav() {
     route: "overview", glyph: icon("overview"), label: "Overview", active: route.name === "overview",
   });
 
-  const enabled = state.modules.filter((m) => isEnabled(m.id));
+  const enabled = state.modules
+    .filter((m) => isEnabled(m.id))
+    .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
   el("nav-modules").innerHTML = enabled.length
     ? enabled.map((m) => navItem({
         route: `module/${encodeURIComponent(m.id)}`,
