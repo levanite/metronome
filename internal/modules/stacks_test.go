@@ -28,11 +28,101 @@ func TestSlugify(t *testing.T) {
 }
 
 func TestComposeUpArgs(t *testing.T) {
-	if got := strings.Join(composeUpArgs(Deployment{}), " "); got != "up -d --remove-orphans" {
+	if got := strings.Join(composeUpArgs(Deployment{}, false), " "); got != "up -d --remove-orphans" {
 		t.Fatalf("default args = %q", got)
 	}
-	if got := strings.Join(composeUpArgs(Deployment{PullAlways: true}), " "); got != "up -d --remove-orphans --pull always" {
+	if got := strings.Join(composeUpArgs(Deployment{PullAlways: true}, false), " "); got != "up -d --remove-orphans --pull always" {
 		t.Fatalf("pull args = %q", got)
+	}
+	if got := strings.Join(composeUpArgs(Deployment{PullAlways: true}, true), " "); got != "up -d --remove-orphans" {
+		t.Fatalf("pre-pulled args = %q", got)
+	}
+}
+
+func TestSplitImageRef(t *testing.T) {
+	cases := []struct {
+		ref, from, tag string
+	}{
+		{"nginx", "nginx", ""},
+		{"nginx:latest", "nginx", "latest"},
+		{"ghcr.io/org/app:1.2", "ghcr.io/org/app", "1.2"},
+		{"registry:5000/org/app", "registry:5000/org/app", ""},
+		{"registry:5000/org/app:v1", "registry:5000/org/app", "v1"},
+		{"app@sha256:abc", "app", "sha256:abc"},
+	}
+	for _, tc := range cases {
+		from, tag := splitImageRef(tc.ref)
+		if from != tc.from || tag != tc.tag {
+			t.Errorf("splitImageRef(%q) = %q, %q; want %q, %q", tc.ref, from, tag, tc.from, tc.tag)
+		}
+	}
+}
+
+func TestParseComposeImages(t *testing.T) {
+	data := []byte(`{"services":{
+		"web":{"image":"nginx:latest"},
+		"db":{"image":"postgres:16"},
+		"misc":{"image":"nginx:latest"},
+		"builder":{"build":{"context":"."}}
+	}}`)
+	images, err := parseComposeImages(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(images, ","); got != "postgres:16,nginx:latest" {
+		t.Fatalf("images = %q", got)
+	}
+}
+
+func TestParseDaemonContainersComposeLabels(t *testing.T) {
+	data := []byte(`[
+		{"Id":"abc","Names":["/web-1"],"Image":"nginx","State":"running","Status":"Up 2m","Labels":{"com.docker.compose.project":"app","com.docker.compose.service":"web"}},
+		{"Id":"def","Names":["/scratch"],"Image":"alpine","State":"exited","Labels":{}}
+	]`)
+	containers, err := parseDaemonContainers(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(containers) != 2 {
+		t.Fatalf("containers = %#v", containers)
+	}
+	if containers[0].Name != "scratch" || containers[0].Project != "" {
+		t.Fatalf("sorted first = %#v", containers[0])
+	}
+	if containers[1].Name != "web-1" || containers[1].Project != "app" || containers[1].Service != "web" {
+		t.Fatalf("compose container = %#v", containers[1])
+	}
+}
+
+func TestParseDaemonImages(t *testing.T) {
+	data := []byte(`[
+		{"Id":"sha256:bb","RepoTags":["nginx:latest"],"Size":100,"Created":20},
+		{"Id":"sha256:aa","RepoTags":["<none>:<none>"],"Size":50}
+	]`)
+	images, err := parseDaemonImages(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(images) != 2 {
+		t.Fatalf("images = %#v", images)
+	}
+	if images[0].RepoTags[0] != "nginx:latest" || images[0].Size != 100 {
+		t.Fatalf("tagged image first = %#v", images[0])
+	}
+	if images[1].ID != "sha256:aa" || len(images[1].RepoTags) != 0 {
+		t.Fatalf("untagged image = %#v", images[1])
+	}
+}
+
+func TestPullProgressSummary(t *testing.T) {
+	p := newPullProgress()
+	p.update(imagePullEvent{Status: "Downloading", ID: "layer1", ProgressDetail: struct {
+		Current int64 `json:"current"`
+		Total   int64 `json:"total"`
+	}{Current: 5 << 20, Total: 10 << 20}})
+	got := p.summary()
+	if !strings.Contains(got, "Downloading") || !strings.Contains(got, "5.0 MiB / 10 MiB") {
+		t.Fatalf("summary = %q", got)
 	}
 }
 

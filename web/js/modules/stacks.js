@@ -1,12 +1,14 @@
 import { state, modState, modUi } from "../state.js";
-import { asArray, esc, timeAgo } from "../util.js";
-import { section, driftRow, driftList } from "../layout.js";
+import { asArray, esc, timeAgo, fmtBytes } from "../util.js";
+import { section, panel, panelEmpty, splitList } from "../layout.js";
 import { openModal, closeModal } from "../modal.js";
 import { api } from "../api.js";
 
 const SYSTEM_NETWORKS = new Set(["bridge", "host", "none", "podman"]);
 const DEPLOYMENT_TABS = [
   ["overview", "Overview"],
+  ["containers", "Containers"],
+  ["images", "Images"],
   ["config", "Configurations"],
   ["networks", "Networks"],
   ["volumes", "Volumes"],
@@ -24,6 +26,8 @@ export function viewStacks() {
   const warn = ms.error ? `<div class="warnbox">${esc(ms.error)}</div>` : "";
   let body;
   if (ui.tab === "config") body = configView();
+  else if (ui.tab === "containers") body = containersView(ms);
+  else if (ui.tab === "images") body = imagesView(ms);
   else if (ui.tab === "networks") body = resourceView("network", ms);
   else if (ui.tab === "volumes") body = resourceView("volume", ms);
   else if (ui.tab === "settings") body = settingsView(ms);
@@ -40,12 +44,13 @@ function overviewView(ms) {
     ? deployments.map((dep) => deploymentRow(dep, ms)).join("")
     : `<p class="empty small">No stacks yet. Deploy one to get started.</p>`;
   const main = section("Deployments", `<p class="hint">Live projects on each target host. Change a deployment and choose Save &amp; redeploy to apply it; Stop keeps volumes.</p>
+    ${inlineOperationSlot()}
     ${runResult(ui)}
     <div class="deployment-list">${rows}</div>
     ${unmanagedSection(ms)}`, {
     action: `<button class="btn primary" type="button" data-action="container-deployment-new">Deploy new</button>`,
   });
-  return scanErrorNotice(ms) + driftNotice(ms) + main;
+  return scanErrorNotice(ms) + main;
 }
 
 function scanErrorNotice(ms) {
@@ -68,6 +73,7 @@ function deploymentRow(dep, ms) {
     : `<span class="muted small">no targets</span>`;
   const envs = asArray(dep.envFiles);
   const canRun = asArray(dep.hostIds).length > 0;
+  const drifted = status.overall === "Drifted";
   return `<div class="deployment-row">
     <div class="grow">
       <div class="deployment-title">
@@ -75,11 +81,12 @@ function deploymentRow(dep, ms) {
         <span class="tag mono">${esc(dep.templateName || dep.template || "template")}</span>
         <span class="pill ${status.tone}">${esc(status.overall)}</span>
       </div>
-      <div class="muted small">${esc(targetSummary(dep.targets))} &middot; ${envs.length ? envs.map(esc).join(", ") : "no env files"}</div>
+      <div class="muted small">${envs.length ? `env: ${envs.map(esc).join(", ")}` : "no env files"}</div>
       <div class="deployment-hosts">${chips}</div>
     </div>
     <div class="action-row">
       ${runForm("down", dep.id, "Stop", "xs ghost", ms.loading || !canRun)}
+      ${drifted ? `<button class="btn xs primary" type="button" data-action="container-deployment-redeploy" data-id="${esc(dep.id)}" ${ms.loading ? "disabled" : ""} title="Re-deploy to fix missing hosts">Fix</button>` : ""}
       <button class="btn xs" type="button" data-action="container-deployment-edit" data-id="${esc(dep.id)}">Edit</button>
       <button class="btn xs danger" type="button" data-action="container-deployment-delete" data-id="${esc(dep.id)}">Delete</button>
     </div>
@@ -122,7 +129,7 @@ function deploymentStatus(dep, ms) {
   });
   // A project missing on any reachable target is drift, even if the others run.
   // Skip it while a deploy or scan is in flight so the row does not flicker.
-  if (!ms.loading && states.some((s) => s.state === "missing")) return { overall: "drifted", tone: "down", hosts: states };
+  if (!ms.loading && states.some((s) => s.state === "missing")) return { overall: "Drifted", tone: "down", hosts: states };
   let overall = "not deployed";
   let tone = "unknown";
   if (states.some((s) => s.tone === "up")) {
@@ -137,43 +144,6 @@ function deploymentStatus(dep, ms) {
   return { overall, tone, hosts: states };
 }
 
-// Drift is a missing Compose project on a reachable target. A project that is
-// present but stopped or unhealthy is not drift.
-function driftNotice(ms) {
-  const deployments = asArray(state.containers.deployments);
-  if (!ms.data || !deployments.length) return "";
-  const discovery = new Map(asArray(ms.data.hosts).map((h) => [h.hostId, h]));
-  const hosts = hostMap();
-  const rows = [];
-  let missingTotal = 0;
-  let presentTotal = 0;
-  let uncheckedTotal = 0;
-  for (const dep of deployments) {
-    const missing = [];
-    const unchecked = [];
-    for (const hostId of asArray(dep.hostIds)) {
-      const found = projectState(discovery.get(hostId), dep.id);
-      if (found.state === "missing") missing.push(hostId);
-      else if (found.state === "present") presentTotal += 1;
-      else unchecked.push(hostId);
-    }
-    uncheckedTotal += unchecked.length;
-    if (!missing.length) continue;
-    missingTotal += missing.length;
-    const names = (ids) => ids.map((id) => hosts.get(id)?.name || id).join(", ");
-    const detail = `missing on ${names(missing)}${unchecked.length ? ` · not checked: ${names(unchecked)}` : ""}`;
-    const action = `<button class="btn xs primary" type="button" data-action="container-deployment-redeploy" data-id="${esc(dep.id)}" ${ms.loading ? "disabled" : ""}>Re-deploy broken</button>`;
-    rows.push(driftRow({ label: dep.name, tag: "not deployed", detail, actions: action }));
-  }
-  if (rows.length) {
-    const hint = `${missingTotal} host${missingTotal === 1 ? "" : "s"} missing the Compose project. Stopped or unhealthy containers are not drift.`;
-    return driftList(rows, { hint });
-  }
-  // Only claim everything is present when at least one target was checked.
-  if (presentTotal && !uncheckedTotal) return driftList(rows, { empty: "Deployments are present on their target hosts." });
-  if (presentTotal) return driftList(rows, { empty: `No drift found; ${uncheckedTotal} host${uncheckedTotal === 1 ? " was" : "s were"} not checked.` });
-  return "";
-}
 
 function resourceView(kind, ms) {
   const resources = asArray(ms.data && ms.data.resources);
@@ -209,6 +179,150 @@ function resourceCard(kind, resources, key, addLabel) {
   return section(title, blocks || `<p class="empty small">Scan a host to list ${title.toLowerCase()}.</p>`, {
     action: `<button class="btn xs" type="button" data-action="container-resource-add" data-kind="${esc(kind)}">${esc(addLabel)}</button>`,
   });
+}
+
+/* ---------------- Containers ---------------- */
+
+function containersView(ms) {
+  const resources = asArray(ms.data && ms.data.resources);
+  const blocks = resources
+    .map((h) => {
+      const containers = asArray(h.containers);
+      const rows = containers.map((c) => containerListItem(h, c)).join("");
+      if (!containers.length && !h.error) {
+        return `<div class="resource-host"><div class="strong small">${esc(h.hostName)}</div><p class="muted small">No containers.</p></div>`;
+      }
+      return `<div class="resource-host">
+        <div class="strong small">${esc(h.hostName)}</div>
+        ${rows ? `<div class="pick">${rows}</div>` : ""}
+        ${h.error ? `<div class="stack-inline-warn">${esc(h.error)}</div>` : ""}
+      </div>`;
+    })
+    .join("");
+  const left = section("Containers", blocks || `<p class="empty small">Scan a host to list containers.</p>`, {
+    note: "Select a container to start, stop, restart, or delete it.",
+  });
+  return splitList(left, containerDetail(ms, resources));
+}
+
+function containerListItem(host, c) {
+  const ui = modUi("stacks");
+  const selected = ui.containerHost === host.hostId && ui.containerId === c.id;
+  const st = String(c.state || "unknown");
+  const tone = st === "running" ? "up" : st === "paused" || st === "restarting" ? "unknown" : "down";
+  const project = c.project ? `project ${c.project}${c.service ? `/${c.service}` : ""}` : "standalone";
+  return `<button class="pick-item ${selected ? "active" : ""}" type="button" data-container-host="${esc(host.hostId)}" data-container-id="${esc(c.id)}">
+    <div class="disk-host-row-top"><span class="strong">${esc(c.name)}</span><span class="pill ${tone}">${esc(st)}</span></div>
+    <div class="muted small mono container-ref">${esc(c.image || "")}</div>
+    <div class="disk-host-row-meta small muted">${esc(c.status || st)} &middot; ${esc(project)}</div>
+  </button>`;
+}
+
+function containerDetail(ms, resources) {
+  const ui = modUi("stacks");
+  if (!ui.containerHost || !ui.containerId) {
+    return panelEmpty("Select a container to manage it.", "Containers in a Compose project cannot be deleted here; remove them from their deployment.");
+  }
+  const host = resources.find((h) => h.hostId === ui.containerHost);
+  const c = host && asArray(host.containers).find((item) => item.id === ui.containerId);
+  if (!host || !c) return panelEmpty("Container not found.", "Run a scan to refresh the list.");
+  const st = String(c.state || "unknown");
+  const tone = st === "running" ? "up" : st === "paused" || st === "restarting" ? "unknown" : "down";
+  const running = st === "running" || st === "restarting";
+  const stopped = st === "exited" || st === "created" || st === "dead";
+  const project = c.project || "";
+  const projectDetail = project
+    ? `<span class="tag">${esc(project)}${c.service ? ` / ${esc(c.service)}` : ""}</span>`
+    : `<span class="muted">standalone</span>`;
+  const created = c.created ? timeAgo(new Date(c.created * 1000).toISOString()) : "";
+  const attrs = `data-host="${esc(host.hostId)}" data-id="${esc(c.id)}" data-name="${esc(c.name)}"`;
+  const actions = `<div class="action-row">
+    <button class="btn xs" type="button" data-action="container-action" data-op="start" ${attrs} ${running ? "disabled" : ""}>Start</button>
+    <button class="btn xs" type="button" data-action="container-action" data-op="stop" ${attrs} ${stopped ? "disabled" : ""}>Stop</button>
+    <button class="btn xs" type="button" data-action="container-action" data-op="restart" ${attrs} ${stopped ? "disabled" : ""}>Restart</button>
+    <button class="btn xs danger" type="button" data-action="container-action" data-op="delete" ${attrs} ${project ? `disabled title="Part of Compose project ${esc(project)}"` : ""}>Delete</button>
+  </div>`;
+  const note = project
+    ? `<p class="hint">This container belongs to Compose project <span class="mono">${esc(project)}</span>. Delete it from its deployment instead; deletion here is limited to standalone containers.</p>`
+    : `<p class="hint">Delete removes this container only. Its image and volumes are kept.</p>`;
+  return panel(`<div class="panel-head">
+      <div class="grow">
+        <div class="panel-title">${esc(c.name)}</div>
+        <div class="muted small">${esc(host.hostName)}${c.status ? ` &middot; ${esc(c.status)}` : ""}</div>
+      </div>
+      <span class="pill ${tone}">${esc(st)}</span>
+    </div>
+    <div class="kv"><span>Container ID</span><span class="mono">${esc(c.id)}</span></div>
+    <div class="kv"><span>Image</span><span class="mono">${esc(c.image || "unknown")}</span></div>
+    <div class="kv"><span>Project</span><span>${projectDetail}</span></div>
+    ${created ? `<div class="kv"><span>Created</span><span>${esc(created)}</span></div>` : ""}
+    ${actions}${note}`);
+}
+
+/* ---------------- Images ---------------- */
+
+function imagesView(ms) {
+  const resources = asArray(ms.data && ms.data.resources);
+  const blocks = resources
+    .map((h) => {
+      const images = asArray(h.images);
+      const rows = images.map((img) => imageRow(h, img)).join("");
+      const actions = `<div class="action-row">
+        <button class="btn xs" type="button" data-action="container-image-pull" data-host="${esc(h.hostId)}">Pull image</button>
+        <button class="btn xs ghost" type="button" data-action="container-image-prune" data-host="${esc(h.hostId)}">Prune unused</button>
+      </div>`;
+      return `<div class="resource-host">
+        <div class="target-head"><div class="strong small">${esc(h.hostName)}</div>${actions}</div>
+        ${rows || (!h.error ? `<p class="muted small">No images.</p>` : "")}
+        ${h.error ? `<div class="stack-inline-warn">${esc(h.error)}</div>` : ""}
+      </div>`;
+    })
+    .join("");
+  return inlineOperationSlot() + `<p class="hint">Images reported by each host's daemon. Delete removes one image from that host; prune removes every image not used by a container.</p>` +
+    section("Images", blocks || `<p class="empty small">Scan a host to list images.</p>`);
+}
+
+function imageRow(host, img) {
+  const tags = asArray(img.repoTags);
+  const label = tags.length ? tags.join(", ") : "(untagged)";
+  const shortId = String(img.id || "").replace(/^sha256:/, "").slice(0, 12);
+  const size = Number(img.size) > 0 ? fmtBytes(img.size) : "";
+  const created = Number(img.created) > 0 ? timeAgo(new Date(Number(img.created) * 1000).toISOString()) : "";
+  const used = Number(img.containers) > 0 ? ` &middot; used by ${esc(img.containers)} container${Number(img.containers) === 1 ? "" : "s"}` : "";
+  const ref = tags.length ? tags[0] : img.id;
+  return `<div class="resource-row">
+    <div class="grow">
+      <div class="mono small image-ref">${esc(label)}</div>
+      <div class="muted small">${esc(shortId)}${size ? ` &middot; ${esc(size)}` : ""}${created ? ` &middot; ${esc(created)}` : ""}${used}</div>
+    </div>
+    <button class="btn xs ghost" type="button" title="Delete image" data-action="container-image-delete" data-host="${esc(host.hostId)}" data-image="${esc(ref)}" data-label="${esc(label)}">Delete</button>
+  </div>`;
+}
+
+export function openImagePull(hostId = "") {
+  const hosts = asArray(state.hosts);
+  if (!hosts.length) {
+    openModal({
+      owner: "containers",
+      title: "Pull image",
+      subtitle: "No hosts yet.",
+      body: `<p class="muted">Add a host first.</p><div class="modal-actions"><button class="btn ghost" type="button" data-modal-close>Close</button></div>`,
+    });
+    return;
+  }
+  const options = hosts
+    .map((h) => `<option value="${esc(h.id)}" ${h.id === hostId ? "selected" : ""}>${esc(h.name)}</option>`)
+    .join("");
+  const body = `<form class="container-image-pull-form">
+    <label>Host<select name="hostId" required>${options}</select></label>
+    <label>Image<input name="image" required placeholder="nginx:latest" spellcheck="false"></label>
+    <p class="hint">The host's daemon pulls the image. Progress appears in the header while it runs.</p>
+    <div class="modal-actions">
+      <button class="btn ghost" type="button" data-modal-close>Cancel</button>
+      <button class="btn primary" type="submit">Pull image</button>
+    </div>
+  </form>`;
+  openModal({ owner: "containers", title: "Pull image", subtitle: "Pull an image onto one host.", body });
 }
 
 /* ---------------- Configurations ---------------- */
@@ -457,6 +571,10 @@ function runResult(ui) {
   </div>`;
 }
 
+function inlineOperationSlot() {
+  return `<div class="inline-op" data-op-inline="stacks" hidden></div>`;
+}
+
 function placeholder(name) {
   return "${" + name + "}";
 }
@@ -465,9 +583,6 @@ function hostMap() {
   return new Map(asArray(state.hosts).map((h) => [h.id, h]));
 }
 
-function hostById(id) {
-  return asArray(state.hosts).find((h) => h.id === id) || null;
-}
 
 function groupNames() {
   return [...new Set(asArray(state.hosts).map((h) => h.groupName).filter(Boolean))].sort();
@@ -481,14 +596,4 @@ function hasTarget(targets, type, value) {
   return asArray(targets).some((t) => (type === "group" ? t.type === "group" && t.name === value : t.type === "host" && t.id === value));
 }
 
-function targetLabel(target) {
-  if (target.type === "group") return `group:${target.name}`;
-  const host = hostById(target.id);
-  return host ? host.name : target.id;
-}
 
-function targetSummary(targets) {
-  const labels = asArray(targets).map(targetLabel);
-  if (!labels.length) return "no targets";
-  return labels.slice(0, 3).join(", ") + (labels.length > 3 ? ` +${labels.length - 3}` : "");
-}

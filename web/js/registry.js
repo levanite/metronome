@@ -110,7 +110,8 @@ const MODULE_UI = {
         }
         return next;
       }
-      return result;
+      if (actionId === "discover") return result;
+      return prev;
     },
   },
   probe: { glyph: () => icon("activity"), view: () => probeTable(), refresh: "hosts" },

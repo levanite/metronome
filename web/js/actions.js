@@ -90,8 +90,9 @@ function upsertOperation(op) {
 }
 
 function applyOperationProgress(op) {
-  // Only the header status changes while work runs; the page body stays put.
+  // Keep the latest snapshot for inline progress without re-rendering the page.
   modState(op.moduleId).loading = true;
+  upsertOperation(op);
   renderOperations();
 }
 

@@ -1,15 +1,28 @@
-import { state, toggleModule, modUi } from "./state.js";
+import { state, toggleModule, modUi, modState } from "./state.js";
 import { el, toast } from "./dom.js";
-import { copyText, esc, short } from "./util.js";
+import { copyText, esc, short, fmtBytes } from "./util.js";
 import { api, apiBlob, apiForm } from "./api.js";
 import { loadAll, handleError, runModuleAction, applyConfigFiles } from "./actions.js";
 import { renderPage } from "./render.js";
 import { setBase, setMode } from "./theme.js";
 import { confirmModal, closeModal } from "./modal.js";
 import { kernelEntryValues } from "./modules/kernel.js";
-import { openTemplateEditor, openEnvEditor, openDeploymentEditor, openResourceCreate, envSecretRowHTML } from "./modules/stacks.js";
+import { openTemplateEditor, openEnvEditor, openDeploymentEditor, openResourceCreate, openImagePull, envSecretRowHTML } from "./modules/stacks.js";
 
 const splitLines = (value) => String(value || "").split("\n").map((s) => s.trim()).filter(Boolean);
+
+async function withSpinner(button, task) {
+  if (!button || !button.isConnected) return task();
+  const wasDisabled = button.disabled;
+  button.disabled = true;
+  button.classList.add("loading");
+  try {
+    return await task();
+  } finally {
+    button.classList.remove("loading");
+    if (button.isConnected) button.disabled = wasDisabled;
+  }
+}
 
 function parseStackTarget(value) {
   const text = String(value || "");
@@ -130,6 +143,14 @@ document.addEventListener("click", async (event) => {
       renderPage();
       return;
     }
+  const containerEl = event.target.closest("[data-container-host]");
+  if (containerEl) {
+    const ui = modUi("stacks");
+    ui.containerHost = containerEl.getAttribute("data-container-host");
+    ui.containerId = containerEl.getAttribute("data-container-id");
+    renderPage();
+    return;
+  }
   const button = event.target.closest("[data-action]");
   if (!button) return;
   const action = button.dataset.action;
@@ -155,9 +176,11 @@ document.addEventListener("click", async (event) => {
         requireText: name,
       });
       if (!ok) return;
-      await api(`/api/hosts/${id}`, { method: "DELETE" });
-      toast("Host deleted");
-      await loadAll();
+      await withSpinner(button, async () => {
+        await api(`/api/hosts/${id}`, { method: "DELETE" });
+        toast("Host deleted");
+        await loadAll();
+      });
     } else if (action === "test-login") {
       const r = await api(`/api/hosts/${id}/test-login`, { method: "POST" });
       toast(r.ok ? "Login OK" : `Login failed: ${r.output || r.code}`, r.ok ? "ok" : "error");
@@ -176,23 +199,25 @@ document.addEventListener("click", async (event) => {
         requireText: name,
       });
       if (!ok) return;
-      try {
-        await api(`/api/keys/${id}`, { method: "DELETE" });
-        toast("Key deleted");
-      } catch (err) {
-        if (err.status !== 502) throw err;
-        const force = await confirmModal({
-          title: "Could not revoke key",
-          message: esc(err.message),
-          detail: "The key is still stored. Delete it anyway? Hosts that could not be reached may keep authorizing it.",
-          confirmLabel: "Delete anyway",
-          requireText: name,
-        });
-        if (!force) return;
-        await api(`/api/keys/${id}?force=1`, { method: "DELETE" });
-        toast("Key deleted without revocation", "error");
-      }
-      await loadAll();
+      await withSpinner(button, async () => {
+        try {
+          await api(`/api/keys/${id}`, { method: "DELETE" });
+          toast("Key deleted");
+        } catch (err) {
+          if (err.status !== 502) throw err;
+          const force = await confirmModal({
+            title: "Could not revoke key",
+            message: esc(err.message),
+            detail: "The key is still stored. Delete it anyway? Hosts that could not be reached may keep authorizing it.",
+            confirmLabel: "Delete anyway",
+            requireText: name,
+          });
+          if (!force) return;
+          await api(`/api/keys/${id}?force=1`, { method: "DELETE" });
+          toast("Key deleted without revocation", "error");
+        }
+        await loadAll();
+      });
     } else if (action === "copy-value") {
       const ok = await copyText(button.dataset.value || "");
       toast(ok ? "Copied" : "Copy failed", ok ? "ok" : "error");
@@ -356,14 +381,16 @@ document.addEventListener("click", async (event) => {
           requireText: template.name,
         });
         if (!got) return;
-        try {
-          await api(`/api/stacks/templates/${encodeURIComponent(id)}`, { method: "DELETE" });
-          closeModal();
-          toast("Template deleted");
-          await loadAll();
-        } catch (err) {
-          await handleError(err);
-        }
+        await withSpinner(button, async () => {
+          try {
+            await api(`/api/stacks/templates/${encodeURIComponent(id)}`, { method: "DELETE" });
+            closeModal();
+            toast("Template deleted");
+            await loadAll();
+          } catch (err) {
+            await handleError(err);
+          }
+        });
       } else if (action === "container-env-new") {
         try {
           await openEnvEditor(null);
@@ -392,14 +419,16 @@ document.addEventListener("click", async (event) => {
           requireText: name,
         });
         if (!got) return;
-        try {
-          await api(`/api/stacks/envs/${encodeURIComponent(name)}`, { method: "DELETE" });
-          closeModal();
-          toast("Env file deleted");
-          await loadAll();
-        } catch (err) {
-          await handleError(err);
-        }
+        await withSpinner(button, async () => {
+          try {
+            await api(`/api/stacks/envs/${encodeURIComponent(name)}`, { method: "DELETE" });
+            closeModal();
+            toast("Env file deleted");
+            await loadAll();
+          } catch (err) {
+            await handleError(err);
+          }
+        });
       } else if (action === "container-deployment-new") {
         openDeploymentEditor(null);
       } else if (action === "container-deployment-edit") {
@@ -420,14 +449,94 @@ document.addEventListener("click", async (event) => {
           requireText: deployment.name,
         });
         if (!got) return;
-        try {
-          await api(`/api/stacks/deployments/${encodeURIComponent(id)}`, { method: "DELETE" });
-          toast("Deployment deleted");
-          await loadAll();
-          await runModuleAction("stacks", "discover");
-        } catch (err) {
-          await handleError(err);
+        await withSpinner(button, async () => {
+          try {
+            await api(`/api/stacks/deployments/${encodeURIComponent(id)}`, { method: "DELETE" });
+            toast("Deployment deleted");
+            await loadAll();
+            await runModuleAction("stacks", "discover");
+          } catch (err) {
+            await handleError(err);
+          }
+        });
+      } else if (action === "container-image-pull") {
+        openImagePull(button.dataset.host || "");
+      } else if (action === "container-image-prune") {
+        const hostId = button.dataset.host || "";
+        const host = state.hosts.find((h) => h.id === hostId);
+        if (!hostId) return;
+        const label = host ? host.name : hostId;
+        const got = await confirmModal({
+          title: "Prune unused images",
+          message: `Prune unused images on <strong>${esc(label)}</strong>?`,
+          detail: "Removes every image not used by a container on that host. Images of running containers are kept.",
+          confirmLabel: "Prune images",
+          requireText: label,
+        });
+        if (!got) return;
+        await withSpinner(button, async () => {
+          try {
+            const res = await api("/api/stacks/resources/images/prune", { method: "POST", body: { hostId } });
+            const count = Array.isArray(res && res.deleted) ? res.deleted.length : 0;
+            const freed = res && res.spaceReclaimed ? `, ${fmtBytes(res.spaceReclaimed)} reclaimed` : "";
+            toast(`Pruned ${count} image${count === 1 ? "" : "s"}${freed}`);
+            await runModuleAction("stacks", "discover");
+          } catch (err) {
+            await handleError(err);
+          }
+        });
+      } else if (action === "container-image-delete") {
+        const hostId = button.dataset.host || "";
+        const image = button.dataset.image || "";
+        const label = button.dataset.label || image;
+        const host = state.hosts.find((h) => h.id === hostId);
+        if (!hostId || !image) return;
+        const got = await confirmModal({
+          title: "Delete image",
+          message: `Delete <strong>${esc(label)}</strong>${host ? ` on ${esc(host.name)}` : ""}?`,
+          detail: "The daemon refuses if a container still uses the image.",
+          confirmLabel: "Delete image",
+          requireText: label,
+        });
+        if (!got) return;
+        await withSpinner(button, async () => {
+          try {
+            await api("/api/stacks/resources/images/delete", { method: "POST", body: { hostId, image } });
+            toast("Image deleted");
+            await runModuleAction("stacks", "discover");
+          } catch (err) {
+            await handleError(err);
+          }
+        });
+      } else if (action === "container-action") {
+        const op = button.dataset.op || "";
+        const hostId = button.dataset.host || "";
+        const containerId = button.dataset.id || "";
+        const name = button.dataset.name || containerId;
+        if (!hostId || !containerId || !["start", "stop", "restart", "delete"].includes(op)) return;
+        if (op === "delete") {
+          const host = state.hosts.find((h) => h.id === hostId);
+          const got = await confirmModal({
+            title: "Delete container",
+            message: `Delete <strong>${esc(name)}</strong>${host ? ` on ${esc(host.name)}` : ""}?`,
+            detail: "The container is removed. Its image and volumes are kept.",
+            confirmLabel: "Delete container",
+            requireText: name,
+          });
+          if (!got) return;
         }
+        await withSpinner(button, async () => {
+          try {
+            await api("/api/stacks/resources/containers/action", {
+              method: "POST",
+              body: { hostId, id: containerId, name, action: op },
+            });
+            toast({ start: "Container started", stop: "Container stopped", restart: "Container restarted", delete: "Container deleted" }[op] || "Container updated");
+            await runModuleAction("stacks", "discover");
+          } catch (err) {
+            await handleError(err);
+          }
+        });
       } else if (action === "container-resource-add") {
         openResourceCreate(button.dataset.kind || "network");
       } else if (action === "container-resource-delete") {
@@ -444,16 +553,18 @@ document.addEventListener("click", async (event) => {
           requireText: name,
         });
         if (!got) return;
-        try {
-          await api(`/api/stacks/resources/${kind}s/delete`, {
-            method: "POST",
-            body: { hostId, name, id: button.dataset.id || "" },
-          });
-          toast(`${kind === "network" ? "Network" : "Volume"} deleted`);
-          await runModuleAction("stacks", "discover");
-        } catch (err) {
-          await handleError(err);
-        }
+        await withSpinner(button, async () => {
+          try {
+            await api(`/api/stacks/resources/${kind}s/delete`, {
+              method: "POST",
+              body: { hostId, name, id: button.dataset.id || "" },
+            });
+            toast(`${kind === "network" ? "Network" : "Volume"} deleted`);
+            await runModuleAction("stacks", "discover");
+          } catch (err) {
+            await handleError(err);
+          }
+        });
   } else if (action === "settings-tab") {
       state.settingsTab = button.dataset.tab;
       renderPage();
@@ -681,6 +792,24 @@ document.addEventListener("submit", async (event) => {
         if (active) active.textContent = label;
         toast(err.message, "error");
       }
+    } else if (form.classList.contains("container-image-pull-form")) {
+      event.preventDefault();
+      const f = new FormData(form);
+      const hostId = String(f.get("hostId") || "");
+      const image = String(f.get("image") || "").trim();
+      if (!hostId || !image) {
+        toast("Select a host and enter an image", "error");
+        return;
+      }
+      closeModal();
+      const run = await runModuleAction("stacks", "pull-image", { hostId, image });
+      if (run) {
+        toast("Image pulled");
+      } else {
+        const ms = modState("stacks");
+        toast(ms.error || "Image pull failed", "error");
+      }
+      await runModuleAction("stacks", "discover");
     } else if (form.classList.contains("container-resource-form")) {
       event.preventDefault();
       const kind = form.dataset.kind || "network";

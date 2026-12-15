@@ -75,8 +75,16 @@ deployment.
 
 - **Overview** shows deployments with per-host status and any Compose projects on
   the hosts that no deployment manages. **Deploy new** saves the deployment and
-  deploys it in one step. A **Drift** card lists deployments whose Compose
-  project is missing from a reachable target and offers **Re-deploy broken**.
+  deploys it in one step. A deployment whose Compose project is missing from a
+  reachable target shows **Drifted** with a **Fix** button next to **Stop**.
+- **Containers** lists every container on each host. Selecting one opens a
+  management panel with its state, image, Compose project, and start, stop,
+  restart, and delete actions. Deleting a container that belongs to a Compose
+  project is refused; delete it from its deployment instead.
+- **Images** lists what each host's daemon reports. Pull image asks for a host and
+  image reference and streams pull progress in the header. Prune unused removes
+  every image not used by a container on that host, and Delete removes one image.
+  The daemon refuses to delete an image in use.
 - **Configurations** lists templates and shared env files. Both are edited in
   modals. A template that is used by a deployment cannot be deleted; deleting an
   env file removes it from every deployment that used it.
@@ -96,9 +104,11 @@ target resolves to a known host. If the check passes, the deployment is saved
 and deployed to every target; there is no separate first deploy. Editing a
 deployment offers **Save only** and **Save & redeploy**.
 
-**Force re-pull images** (`pullAlways`) adds Compose `--pull always` on every
-deploy, so a moved tag such as `latest` is fetched again. Without it Compose
-reuses the image already on the host.
+**Force re-pull images** (`pullAlways`) pulls every image on every deploy, so a
+moved tag such as `latest` is fetched again. Without it, only images missing on
+the host are pulled. Images are pulled through the host daemon's API before
+Compose runs, and pull progress is shown in the operation status while it runs.
+Image pulling does not count toward the deploy time limit.
 
 Removing a host or group from the targets stops and removes the Compose project
 on the hosts that are no longer covered, after the UI asks for confirmation.
@@ -200,11 +210,11 @@ Deleting a deployment leaves its template, env files, and secret values in place
 The env files can be used by another deployment; delete them explicitly to
 remove their secrets.
 
-Deploy and stop run as server-owned operations with a four-minute budget for
-the whole run. The page follows the operation, shows per-host progress, and
-keeps the last scan visible; closing or reloading the page does not stop the
-run. Large image pulls that exceed the budget should be pre-pulled on the host.
-Delete returns immediately; remote cleanup runs in the background.
+Deploy and stop run as server-owned operations. Each host's compose step has a
+four-minute budget; image pulling runs first and is not counted against it. The
+page follows the operation, shows per-host and pull progress, and keeps the last
+scan visible; closing or reloading the page does not stop the run. Delete
+returns immediately; remote cleanup runs in the background.
 
 ## Drift
 
@@ -214,10 +224,10 @@ that is reachable and has a usable daemon socket. A project that exists but is
 stopped, restarting, or unhealthy is not drift. Hosts that were not scanned or
 are unreachable are shown as not checked, not as drift.
 
-A drifted deployment appears in the **Drift** card with the missing hosts and a
-**Re-deploy broken** button. That runs the normal deploy, so Compose leaves
-unchanged containers in place. Drift follows the periodic discovery; after a
-deploy the page refreshes discovery instead of waiting for the next interval.
+A drifted deployment shows **Drifted** in its row with a **Fix** button next to
+**Stop**. That runs the normal deploy, so Compose leaves unchanged containers in
+place. Drift follows the periodic discovery; after a deploy the page refreshes
+discovery instead of waiting for the next interval.
 
 ## Secrets
 
@@ -269,10 +279,10 @@ Volumes are never removed by Stop or by deleting a deployment.
 ## Discovery
 
 The module scans each host over SSH for Docker/Podman versions and daemon
-sockets, lists Compose projects through a forwarded socket, and reads networks
-and volumes through the same daemon. It is read-only except for the explicit
-network/volume add and delete actions. A host with no accessible socket reports
-the reason and no projects.
+sockets, lists Compose projects through a forwarded socket, and reads networks,
+volumes, images, and containers through the same daemon. It is read-only except
+for the explicit resource, image, and container actions. A host with no
+accessible socket reports the reason and no projects.
 
 ## Requirements
 
