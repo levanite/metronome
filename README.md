@@ -12,6 +12,7 @@ hosts over SSH, with an embedded web UI.
 > Status: early. Hosts, secrets, health checks, and the modules for WireGuard,
 > storage, kernel parameters, containers, and Borg backups work. Planned work is
 > tracked in `AGENTS.md`.
+> Very AI-Slop vibe coded status. Works & stable but no extensive testing.
 
 ## Requirements
 
@@ -32,7 +33,7 @@ fine for local use; set a passphrase and token for anything real.
 
 ## Modules
 
-A module declares the tools it needs, so unavailable ones are hidden. Built in:
+A module declares the tools it needs, so unavailable ones are hidden. Built in modules include:
 
 - **probe** checks whether hosts are up over TCP. The timeout comes from
   `probe.timeoutMs` in the definitive config (default 3000).
