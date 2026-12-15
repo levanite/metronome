@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -442,6 +443,32 @@ func TestDeploymentDeleteRemovesDefinition(t *testing.T) {
 	_, list := call(t, ts, "GET", "/api/stacks", nil, "")
 	if deps, _ := list["deployments"].([]any); len(deps) != 0 {
 		t.Fatalf("deployment still present: %v", list["deployments"])
+	}
+}
+
+func TestContainerLogStreamEncodesEvents(t *testing.T) {
+	ts, _ := newTestServer(t, "")
+	res, err := http.Get(ts.URL + "/api/stacks/resources/containers/logs?follow=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("stream status = %d", res.StatusCode)
+	}
+	if ct := res.Header.Get("content-type"); !strings.HasPrefix(ct, "application/x-ndjson") {
+		t.Fatalf("content-type = %q", ct)
+	}
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"streaming":true`) {
+		t.Fatalf("stream lines = %q", lines)
+	}
+	if !strings.Contains(lines[1], `"error":"container id is required"`) {
+		t.Fatalf("stream error line = %q", lines[1])
 	}
 }
 

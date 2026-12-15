@@ -770,7 +770,30 @@ const (
 	defaultContainerLogTail = 200
 	maxContainerLogTail     = 2000
 	maxContainerLogBytes    = 512 << 10
+	maxDockerLogFrame       = 16 << 20
 )
+
+func normalizeContainerLogTail(tail int) int {
+	if tail <= 0 {
+		return defaultContainerLogTail
+	}
+	if tail > maxContainerLogTail {
+		return maxContainerLogTail
+	}
+	return tail
+}
+
+func containerLogQuery(tail int, follow bool) string {
+	q := url.Values{}
+	q.Set("stdout", "1")
+	q.Set("stderr", "1")
+	q.Set("timestamps", "1")
+	q.Set("tail", strconv.Itoa(tail))
+	if follow {
+		q.Set("follow", "1")
+	}
+	return q.Encode()
+}
 
 // StackContainerLogs returns the tail of one container's combined stdout and
 // stderr from a host's daemon.
@@ -779,20 +802,10 @@ func StackContainerLogs(ctx *Context, hostID, id string, tail int) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if tail <= 0 {
-		tail = defaultContainerLogTail
-	}
-	if tail > maxContainerLogTail {
-		tail = maxContainerLogTail
-	}
+	tail = normalizeContainerLogTail(tail)
 	var logs string
 	err = withDaemonSocket(ctx, hostID, func(client *http.Client) error {
-		q := url.Values{}
-		q.Set("stdout", "1")
-		q.Set("stderr", "1")
-		q.Set("timestamps", "1")
-		q.Set("tail", strconv.Itoa(tail))
-		data, err := daemonRequest(client, http.MethodGet, "/containers/"+url.PathEscape(id)+"/logs?"+q.Encode(), nil)
+		data, err := daemonRequest(client, http.MethodGet, "/containers/"+url.PathEscape(id)+"/logs?"+containerLogQuery(tail, false), nil)
 		if err != nil {
 			return apperr.New(400, "%v", err)
 		}
@@ -805,41 +818,149 @@ func StackContainerLogs(ctx *Context, hostID, id string, tail int) (string, erro
 	return logs, nil
 }
 
-// decodeContainerLogs turns a daemon logs response into text. Docker's API
-// frames non-TTY streams with 8-byte headers; raw output (TTY containers or
-// some engines) starts with a valid byte that is not a header and is kept as-is.
+// StackContainerLogStream follows one container's log stream, calling emit for
+// each decoded chunk until clientCtx is canceled or the daemon closes the
+// stream.
+func StackContainerLogStream(clientCtx context.Context, ctx *Context, hostID, id string, tail int, emit func(string) error) error {
+	id, err := cleanContainerID(id)
+	if err != nil {
+		return err
+	}
+	tail = normalizeContainerLogTail(tail)
+	_, target, socketPath, err := daemonForHost(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	tun, err := remote.ForwardUnix(target, socketPath, daemonTimeout)
+	if err != nil {
+		return apperr.New(400, "%v", err)
+	}
+	defer tun.Stop()
+	client := daemonHTTP(tun.Path)
+	client.Timeout = 0 // stream until the client cancels or the daemon closes it
+	req, err := http.NewRequestWithContext(clientCtx, http.MethodGet, "http://daemon/containers/"+url.PathEscape(id)+"/logs?"+containerLogQuery(tail, true), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if clientCtx.Err() != nil {
+			return clientCtx.Err()
+		}
+		return apperr.New(400, "%v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotModified {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return apperr.New(400, "%v", daemonErrorMessage(data, resp.Status))
+	}
+	decoder := dockerLogDecoder{}
+	buf := make([]byte, 32<<10)
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if err := decoder.push(buf[:n], emit); err != nil {
+				return err
+			}
+		}
+		if readErr != nil {
+			if clientCtx.Err() != nil {
+				return clientCtx.Err()
+			}
+			if errors.Is(readErr, io.EOF) {
+				return decoder.flush(emit)
+			}
+			return apperr.New(400, "%v", readErr)
+		}
+	}
+}
+
+// decodeContainerLogs turns a daemon logs response into text.
 func decodeContainerLogs(data []byte) string {
 	if len(data) == 0 {
 		return ""
 	}
-	if text, ok := demuxDockerLogs(data); ok {
-		return clampContainerLogs(text)
+	var b strings.Builder
+	decoder := dockerLogDecoder{}
+	emit := func(text string) error {
+		b.WriteString(text)
+		return nil
 	}
-	return clampContainerLogs(string(data))
+	_ = decoder.push(data, emit)
+	_ = decoder.flush(emit)
+	return clampContainerLogs(b.String())
 }
 
-func demuxDockerLogs(data []byte) (string, bool) {
-	if len(data) < 8 || data[0] > 2 || data[1] != 0 || data[2] != 0 || data[3] != 0 {
-		return "", false
+// dockerLogDecoder decodes Docker's multiplexed stream incrementally. Non-TTY
+// streams use 8-byte headers before each chunk; raw output (TTY containers or
+// some engines) is detected from the first bytes and passed through as-is.
+type dockerLogDecoder struct {
+	mode int // 0 undecided, 1 framed, 2 raw
+	buf  []byte
+}
+
+func (d *dockerLogDecoder) push(data []byte, emit func(string) error) error {
+	if len(data) == 0 {
+		return nil
 	}
-	var b strings.Builder
-	for off := 0; off < len(data); {
-		if len(data)-off < 8 {
-			break
+	d.buf = append(d.buf, data...)
+	for {
+		switch d.mode {
+		case 0:
+			if d.buf[0] > 2 {
+				d.mode = 2
+				continue
+			}
+			if len(d.buf) < 4 {
+				return nil
+			}
+			if d.buf[1] != 0 || d.buf[2] != 0 || d.buf[3] != 0 {
+				d.mode = 2
+				continue
+			}
+			if len(d.buf) < 8 {
+				return nil
+			}
+			d.mode = 1
+		case 2:
+			chunk := string(d.buf)
+			d.buf = d.buf[:0]
+			return emit(chunk)
+		case 1:
+			if len(d.buf) < 8 {
+				return nil
+			}
+			if d.buf[0] > 2 || d.buf[1] != 0 || d.buf[2] != 0 || d.buf[3] != 0 {
+				d.mode = 2
+				continue
+			}
+			size := int(binary.BigEndian.Uint32(d.buf[4:8]))
+			if size > maxDockerLogFrame {
+				d.mode = 2
+				continue
+			}
+			if len(d.buf) < 8+size {
+				return nil
+			}
+			chunk := string(d.buf[8 : 8+size])
+			d.buf = d.buf[8+size:]
+			if err := emit(chunk); err != nil {
+				return err
+			}
+			if len(d.buf) == 0 {
+				return nil
+			}
 		}
-		if data[off] > 2 || data[off+1] != 0 || data[off+2] != 0 || data[off+3] != 0 {
-			b.Write(data[off:])
-			break
-		}
-		size := int(binary.BigEndian.Uint32(data[off+4 : off+8]))
-		off += 8
-		if size > len(data)-off {
-			size = len(data) - off
-		}
-		b.Write(data[off : off+size])
-		off += size
 	}
-	return b.String(), true
+}
+
+func (d *dockerLogDecoder) flush(emit func(string) error) error {
+	if len(d.buf) == 0 || d.mode == 1 {
+		return nil
+	}
+	chunk := string(d.buf)
+	d.buf = nil
+	return emit(chunk)
 }
 
 func clampContainerLogs(text string) string {

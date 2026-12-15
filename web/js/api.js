@@ -59,4 +59,51 @@ async function apiForm(path, formData, { method = "POST" } = {}) {
   return text ? JSON.parse(text) : null;
 }
 
-export { getToken, api, apiBlob, apiForm };
+// apiStream reads newline-delimited JSON events from a streaming endpoint.
+// The caller owns cancellation through an AbortSignal.
+async function apiStream(path, { signal, onEvent } = {}) {
+  const token = getToken();
+  const res = await fetch(path, {
+    method: "GET",
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+    signal,
+  });
+  if (!res.ok) throw apiError(res.status, await res.text());
+  if (!res.body) throw new Error("streaming is not supported in this browser");
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const flushLine = (line) => {
+    const text = line.trim();
+    if (!text) return;
+    let event;
+    try {
+      event = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (onEvent) onEvent(event);
+  };
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        flushLine(buffer.slice(0, idx));
+        buffer = buffer.slice(idx + 1);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer) flushLine(buffer);
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // The stream is already closed or aborted.
+    }
+  }
+}
+
+export { getToken, api, apiBlob, apiForm, apiStream };

@@ -81,11 +81,3 @@ func (s *Server) containerAction(r *http.Request) (int, any, error) {
 	}
 	return http.StatusOK, map[string]any{"ok": true}, nil
 }
-
-func (s *Server) containerLogs(r *http.Request) (int, any, error) {
-	logs, err := s.stacks().ContainerLogs(parseContainerLogs(r))
-	if err != nil {
-		return 0, nil, err
-	}
-	return http.StatusOK, map[string]any{"logs": logs}, nil
-}

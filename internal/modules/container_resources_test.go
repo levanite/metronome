@@ -41,6 +41,27 @@ func TestDecodeContainerLogs(t *testing.T) {
 	}
 }
 
+func TestDockerLogDecoderIncremental(t *testing.T) {
+	framed := append(dockerLogFrame(1, "one\n"), dockerLogFrame(2, "two\n")...)
+	var out strings.Builder
+	dec := dockerLogDecoder{}
+	emit := func(text string) error {
+		out.WriteString(text)
+		return nil
+	}
+	for i := 0; i < len(framed); i++ {
+		if err := dec.push(framed[i:i+1], emit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := dec.flush(emit); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "one\ntwo\n" {
+		t.Fatalf("incremental framed logs = %q", got)
+	}
+}
+
 func TestStackContainerLogsRejectsInvalidID(t *testing.T) {
 	_, err := StackContainerLogs(&Context{}, "", "bad id", 100)
 	apiErr, ok := err.(*apperr.Error)

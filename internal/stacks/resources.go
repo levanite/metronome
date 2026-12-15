@@ -1,6 +1,7 @@
 package stacks
 
 import (
+	"context"
 	"strings"
 
 	"metronome/internal/modules"
@@ -23,6 +24,10 @@ type ContainerLogsInput struct {
 
 func (o *Ops) ContainerLogs(in ContainerLogsInput) (string, error) {
 	return modules.StackContainerLogs(o.ctx(), in.HostID, in.ID, in.Tail)
+}
+
+func (o *Ops) StreamContainerLogs(ctx context.Context, in ContainerLogsInput, emit func(string) error) error {
+	return modules.StackContainerLogStream(ctx, o.ctx(), in.HostID, in.ID, in.Tail, emit)
 }
 
 func (o *Ops) CreateNetwork(in ResourceInput) error {

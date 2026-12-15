@@ -2,7 +2,7 @@ import { state, modState, modUi } from "../state.js";
 import { asArray, esc, timeAgo, fmtBytes } from "../util.js";
 import { section, panel, panelEmpty, splitList } from "../layout.js";
 import { openModal, closeModal, modalOpen } from "../modal.js";
-import { api } from "../api.js";
+import { api, apiStream } from "../api.js";
 
 const SYSTEM_NETWORKS = new Set(["bridge", "host", "none", "podman"]);
 const DEPLOYMENT_TABS = [
@@ -16,6 +16,7 @@ const DEPLOYMENT_TABS = [
 ];
 
 export function viewStacks() {
+  syncContainerStreams();
   syncContainerModals();
   const ms = modState("stacks");
   const ui = modUi("stacks");
@@ -254,12 +255,10 @@ function containerDetailHTML(host, c, opts = {}) {
     : `<span class="muted">standalone</span>`;
   const created = c.created ? timeAgo(new Date(c.created * 1000).toISOString()) : "";
   const attrs = `data-host="${esc(host.hostId)}" data-id="${esc(c.id)}" data-name="${esc(c.name)}" data-scope="${esc(scope)}"`;
-  const logAttrs = `data-host="${esc(host.hostId)}" data-id="${esc(c.id)}" data-name="${esc(c.name)}" data-hostname="${esc(host.hostName || "")}"`;
   const actions = `<div class="action-row">
     <button class="btn xs" type="button" data-action="container-action" data-op="start" ${attrs} ${running ? "disabled" : ""}>Start</button>
     <button class="btn xs" type="button" data-action="container-action" data-op="stop" ${attrs} ${stopped ? "disabled" : ""}>Stop</button>
     <button class="btn xs" type="button" data-action="container-action" data-op="restart" ${attrs} ${stopped ? "disabled" : ""}>Restart</button>
-    <button class="btn xs ghost" type="button" data-action="container-logs" ${logAttrs}>View logs</button>
     <button class="btn xs danger" type="button" data-action="container-action" data-op="delete" ${attrs} ${project ? `disabled title="Part of Compose project ${esc(project)}"` : ""}>Delete</button>
   </div>`;
   const note = project
@@ -276,7 +275,7 @@ function containerDetailHTML(host, c, opts = {}) {
     <div class="kv"><span>Image</span><span class="mono">${esc(c.image || "unknown")}</span></div>
     <div class="kv"><span>Project</span><span>${projectDetail}</span></div>
     ${created ? `<div class="kv"><span>Created</span><span>${esc(created)}</span></div>` : ""}
-    ${actions}${note}`);
+    ${actions}${note}${containerLogsHTML(host, c)}`);
 }
 
 function containerDetail(ms, resources) {
@@ -341,66 +340,240 @@ function logTailOptions(selected) {
     .join("");
 }
 
-function logsModalBody(logs) {
-  let content;
-  if (logs.loading) content = `<p class="muted">Loading logs...</p>`;
-  else if (logs.error) content = `<div class="warnbox">${esc(logs.error)}</div>`;
-  else if (logs.text) content = `<pre class="log-view">${esc(logs.text)}</pre>`;
-  else content = `<p class="muted">No output.</p>`;
-  return `<div class="log-toolbar">
-      <label class="log-tail">Tail<select data-container-logs-tail>${logTailOptions(logs.tail)}</select></label>
-      <button class="btn xs" type="button" data-action="container-logs-refresh" ${logs.loading ? "disabled" : ""}>Refresh</button>
-    </div>
-    ${content}
-    <div class="modal-actions">
-      ${logs.fromManager ? `<button class="btn ghost" type="button" data-action="container-logs-back">Back to containers</button>` : ""}
-      <button class="btn ghost" type="button" data-modal-close>Close</button>
-    </div>`;
+const MAX_CONTAINER_LOG_CHARS = 300000;
+
+function streamContentHTML(stream) {
+  if (stream.error && !stream.text) return `<div class="warnbox">${esc(stream.error)}</div>`;
+  if (!stream.text && stream.done) return `<p class="muted small">No output.</p>`;
+  const pre = `<pre class="log-view" data-container-log-view>${esc(stream.text)}</pre>`;
+  return stream.error ? `${pre}<div class="warnbox">${esc(stream.error)}</div>` : pre;
 }
 
-// syncContainerModals keeps the modal shell matched to module UI state, so a
-// scan or container action that re-renders the module also updates the modal.
+function containerLogsHTML(host, c) {
+  const ui = modUi("stacks");
+  const stream = ui.containerStream;
+  if (!stream || stream.hostId !== host.hostId || stream.containerId !== c.id) {
+    return `<div class="container-logs">
+      <div class="log-toolbar"><div class="log-title"><span class="strong small">Logs</span></div></div>
+      <p class="muted small">Select the container to stream its logs.</p>
+    </div>`;
+  }
+  let status = "Connecting...";
+  if (!stream.loading) {
+    if (stream.streaming) status = "Live";
+    else if (stream.error) status = "Stream error";
+    else if (stream.done) status = "Stream ended";
+  }
+  return `<div class="container-logs">
+    <div class="log-toolbar">
+      <div class="log-title"><span class="strong small">Logs</span><span class="muted small" data-container-log-status>${esc(status)}</span></div>
+      <div class="log-controls">
+        <label class="log-tail">Tail<select data-container-log-tail>${logTailOptions(stream.tail)}</select></label>
+        <button class="btn xs ghost" type="button" data-action="container-logs-refresh">${stream.streaming || stream.loading ? "Restart" : "Reconnect"}</button>
+      </div>
+    </div>
+    <div data-container-log-output>${streamContentHTML(stream)}</div>
+  </div>`;
+}
+
+function findLogNode(selector) {
+  return document.querySelector(`#modal-root ${selector}`) || document.querySelector(selector);
+}
+
+function setLogStatus(text) {
+  const node = findLogNode("[data-container-log-status]");
+  if (node) node.textContent = text;
+}
+
+function renderStreamEnd(stream, status) {
+  setLogStatus(status);
+  const output = findLogNode("[data-container-log-output]");
+  if (output) output.innerHTML = streamContentHTML(stream);
+}
+
+function stopContainerStream(stream = modUi("stacks").containerStream) {
+  if (!stream) return;
+  const controller = stream.controller;
+  stream.controller = null;
+  if (!controller) return;
+  try {
+    controller.abort();
+  } catch {
+    // Already aborted or closed.
+  }
+}
+
+export function resetContainerStream(stream = modUi("stacks").containerStream) {
+  if (!stream) return;
+  stopContainerStream(stream);
+  stream.text = "";
+  stream.loading = true;
+  stream.streaming = false;
+  stream.done = false;
+  stream.error = null;
+  stream.truncated = false;
+  stream.controller = null;
+}
+
+export async function startContainerStream(stream) {
+  if (!stream) return;
+  const ui = modUi("stacks");
+  const controller = new AbortController();
+  stream.controller = controller;
+  const query = new URLSearchParams({
+    hostId: stream.hostId,
+    id: stream.containerId,
+    tail: String(stream.tail || 200),
+    follow: "1",
+  });
+  const current = () => ui.containerStream === stream;
+  const scrollBottom = () => {
+    const pre = findLogNode("[data-container-log-view]");
+    if (pre) pre.scrollTop = pre.scrollHeight;
+  };
+  try {
+    await apiStream(`/api/stacks/resources/containers/logs?${query.toString()}`, {
+      signal: controller.signal,
+      onEvent(event) {
+        if (!current() || stream.controller !== controller) return;
+        if (event.streaming) {
+          stream.loading = false;
+          stream.streaming = true;
+          setLogStatus("Live");
+          setTimeout(scrollBottom, 0);
+          return;
+        }
+        if (typeof event.text === "string" && event.text) {
+          const pre = findLogNode("[data-container-log-view]");
+          const nearBottom = pre ? pre.scrollHeight - pre.scrollTop - pre.clientHeight < 48 : true;
+          stream.loading = false;
+          stream.streaming = true;
+          stream.text += event.text;
+          if (stream.text.length > MAX_CONTAINER_LOG_CHARS) {
+            stream.text = "[earlier output hidden]\n" + stream.text.slice(-MAX_CONTAINER_LOG_CHARS);
+            stream.truncated = true;
+            if (pre) pre.textContent = stream.text;
+          } else if (pre) {
+            pre.appendChild(document.createTextNode(event.text));
+          }
+          if (pre && nearBottom) pre.scrollTop = pre.scrollHeight;
+          return;
+        }
+        if (event.error) {
+          stream.loading = false;
+          stream.streaming = false;
+          stream.done = false;
+          stream.error = String(event.error);
+          stream.controller = null;
+          renderStreamEnd(stream, "Stream error");
+          return;
+        }
+        if (event.done) {
+          stream.loading = false;
+          stream.streaming = false;
+          stream.done = true;
+          stream.controller = null;
+          renderStreamEnd(stream, "Stream ended");
+        }
+      },
+    });
+    if (!current() || stream.controller !== controller) return;
+    if (!stream.done && !stream.error) {
+      stream.loading = false;
+      stream.streaming = false;
+      stream.done = true;
+      stream.controller = null;
+      renderStreamEnd(stream, "Stream ended");
+    }
+  } catch (err) {
+    if (controller.signal.aborted || !current() || stream.controller !== controller) return;
+    stream.loading = false;
+    stream.streaming = false;
+    stream.done = false;
+    stream.error = err && err.message ? err.message : "log stream failed";
+    if (err && err.code === "unauthorized") stream.error = "Unauthorized. Check METRONOME_TOKEN.";
+    stream.controller = null;
+    renderStreamEnd(stream, "Stream error");
+  }
+}
+
+function activeContainerSelection() {
+  const ui = modUi("stacks");
+  const ms = modState("stacks");
+  if (ui.containerModal) {
+    const m = ui.containerModal;
+    if (!m.hostId || !m.containerId) return null;
+    const dep = asArray(state.containers.deployments).find((d) => d.id === m.deploymentId);
+    if (!dep) return null;
+    const entry = deploymentContainerEntries(dep, ms).find((e) => e.hostId === m.hostId && e.container.id === m.containerId);
+    if (!entry) return null;
+    return { hostId: entry.hostId, hostName: entry.hostName, containerId: entry.container.id, name: entry.container.name };
+  }
+  if (ui.tab !== "containers" || !ui.containerHost || !ui.containerId) return null;
+  const host = asArray(ms.data && ms.data.resources).find((h) => h && h.hostId === ui.containerHost);
+  const c = host && asArray(host.containers).find((item) => item && item.id === ui.containerId);
+  if (!host || !c) return null;
+  return { hostId: host.hostId, hostName: host.hostName, containerId: c.id, name: c.name };
+}
+
+function syncContainerStreams() {
+  const ui = modUi("stacks");
+  const active = activeContainerSelection();
+  const current = ui.containerStream;
+  if (!active) {
+    if (current) {
+      stopContainerStream(current);
+      ui.containerStream = null;
+    }
+    return;
+  }
+  if (current && current.hostId === active.hostId && current.containerId === active.containerId) return;
+  if (current) stopContainerStream(current);
+  const stream = {
+    hostId: active.hostId,
+    containerId: active.containerId,
+    name: active.name,
+    hostName: active.hostName,
+    tail: ui.containerLogTail || 200,
+    text: "",
+    loading: true,
+    streaming: false,
+    done: false,
+    error: null,
+    truncated: false,
+    controller: null,
+  };
+  ui.containerStream = stream;
+  startContainerStream(stream);
+}
+
+// syncContainerModals keeps the manage-containers shell matched to module UI
+// state, so a scan or container action updates it while open.
 function syncContainerModals() {
   const ui = modUi("stacks");
-  if (ui.containerLogs) {
-    const logs = ui.containerLogs;
-    const subtitle = [logs.hostName, logs.name].filter(Boolean).join(" \u00b7 ");
-    openModal({
-      owner: "container-logs",
-      title: "Container logs",
-      subtitle,
-      body: logsModalBody(logs),
-      size: "lg",
-      onClose: () => {
-        const stateUi = modUi("stacks");
-        const closed = stateUi.containerLogs;
-        stateUi.containerLogs = null;
-        if (closed && closed.fromManager) stateUi.containerModal = null;
-      },
-    });
+  if (!ui.containerModal) {
+    if (modalOpen("container-manage")) closeModal();
     return;
   }
-  if (ui.containerModal) {
-    const dep = asArray(state.containers.deployments).find((d) => d.id === ui.containerModal.deploymentId);
-    if (!dep) {
-      ui.containerModal = null;
-      if (modalOpen("container-manage")) closeModal();
-      return;
-    }
-    openModal({
-      owner: "container-manage",
-      title: "Manage containers",
-      subtitle: `${dep.name} \u00b7 Compose project ${dep.id}`,
-      body: manageModalBody(ui),
-      size: "lg",
-      onClose: () => {
-        const stateUi = modUi("stacks");
-        if (!stateUi.containerLogs) stateUi.containerModal = null;
-      },
-    });
+  const dep = asArray(state.containers.deployments).find((d) => d.id === ui.containerModal.deploymentId);
+  if (!dep) {
+    ui.containerModal = null;
+    if (modalOpen("container-manage")) closeModal();
     return;
   }
-  if (modalOpen("container-manage") || modalOpen("container-logs")) closeModal();
+  openModal({
+    owner: "container-manage",
+    title: "Manage containers",
+    subtitle: `${dep.name} \u00b7 Compose project ${dep.id}`,
+    body: manageModalBody(ui),
+    size: "lg",
+    onClose: () => {
+      const stateUi = modUi("stacks");
+      stateUi.containerModal = null;
+      stopContainerStream(stateUi.containerStream);
+      stateUi.containerStream = null;
+    },
+  });
 }
 
 /* ---------------- Images ---------------- */

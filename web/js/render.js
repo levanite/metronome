@@ -29,12 +29,12 @@ const IDLE_ACTIONS = new Set([
   "container-env-new", "container-env-edit",
   "container-deployment-new", "container-deployment-edit",
   "container-deployment-containers",
-  "container-logs", "container-logs-refresh", "container-logs-back",
+  "container-logs-refresh",
   "container-image-pull",
 ]);
 
 // Selection controls that only change which item a panel shows.
-const IDLE_SELECTORS = "[data-node], [data-disk-host], [data-kernel-host], [data-kernel-group], [data-container-host]";
+const IDLE_SELECTORS = "[data-node], [data-disk-host], [data-kernel-host], [data-kernel-group], [data-container-host], [data-container-log-tail]";
 
 function applyMaintenanceGate(root) {
   if (!state.maintenance) return;

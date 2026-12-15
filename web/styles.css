@@ -1112,7 +1112,17 @@ input[type="file"] { padding: 6px 8px; }
 .container-manager-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .container-manager-detail { min-width: 0; }
 .container-manager-detail > .card { margin: 0; }
+.container-logs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
 .log-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.log-title { display: inline-flex; align-items: baseline; gap: 8px; }
+.log-controls { display: inline-flex; align-items: center; gap: 8px; }
 .log-tail { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-2); }
 .log-tail select { width: auto; }
 .log-view {
@@ -1127,9 +1137,11 @@ input[type="file"] { padding: 6px 8px; }
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 52vh;
+  min-height: 72px;
+  max-height: 46vh;
   overflow: auto;
 }
+.container-manager-detail .log-view { max-height: 40vh; }
 .inline-op {
   display: flex;
   flex-direction: column;
