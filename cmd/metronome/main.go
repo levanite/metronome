@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"metronome/internal/actions"
 	"metronome/internal/capabilities"
 	"metronome/internal/collector"
 	"metronome/internal/config"
@@ -51,10 +52,12 @@ func main() {
 		Version:         config.Version,
 	})
 
+	runner := &actions.Runner{Store: st, Vault: v, Registry: registry}
+
 	monitorCtx, stopMonitor := context.WithCancel(context.Background())
 	defer stopMonitor()
 	probe := func(_ context.Context, hostID string) error {
-		_, err := registry.Run("probe", "check", &modules.Context{Store: st, Vault: v}, map[string]any{"hostId": hostID})
+		_, err := runner.Execute("probe", "check", map[string]any{"hostId": hostID})
 		return err
 	}
 	go monitor.Run(monitorCtx, st, probe, cfg.CheckInterval, registry.Maintenance)
@@ -68,7 +71,7 @@ func main() {
 	borgCtx, stopBorg := context.WithCancel(context.Background())
 	defer stopBorg()
 	go modules.RunBorgScheduler(borgCtx, st, func(id string) {
-		_, err := registry.Run("borg", "run-backup", &modules.Context{Store: st, Vault: v}, map[string]any{"backupId": id})
+		_, err := runner.Execute("borg", "run-backup", map[string]any{"backupId": id})
 		if err != nil {
 			log.Printf("borg: scheduled backup %q: %v", id, err)
 		}

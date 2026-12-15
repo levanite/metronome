@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"metronome/internal/actions"
 	"metronome/internal/apperr"
 	"metronome/internal/collector"
 	"metronome/internal/configdoc"
@@ -82,6 +83,17 @@ func New(opts Options) *Server {
 	}
 	s.routes()
 	return s
+}
+
+// actions returns the module action runner over the server's shared state.
+func (s *Server) actions() *actions.Runner {
+	return &actions.Runner{
+		Store:     s.opts.Store,
+		Vault:     s.opts.Vault,
+		Registry:  s.opts.Registry,
+		Collector: s.opts.Collector,
+		Ops:       s.ops,
+	}
 }
 
 // configDoc returns the config document service over the server's store and registry.

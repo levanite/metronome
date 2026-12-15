@@ -6,8 +6,6 @@ import (
 
 	"metronome/internal/apperr"
 	"metronome/internal/capabilities"
-	"metronome/internal/modules"
-	"metronome/internal/operations"
 )
 
 func (s *Server) health(*http.Request) (int, any, error) {
@@ -150,43 +148,16 @@ func (s *Server) runAction(r *http.Request) (int, any, error) {
 	// async=1 starts the action as a server-owned operation and returns at once.
 	// The run is not tied to the request, so closing the tab does not stop it.
 	if r.URL.Query().Get("async") == "1" {
-		if err := s.opts.Registry.Check(moduleID, actionID); err != nil {
+		handle, err := s.actions().Start(moduleID, actionID, input)
+		if err != nil {
 			return 0, nil, err
 		}
-		ctx := &modules.Context{Store: s.opts.Store, Vault: s.opts.Vault}
-		handle := s.ops.Start(moduleID, actionID, func(report func(operations.Progress)) (any, error) {
-			ctx.Report = func(p modules.Progress) {
-				report(operations.Progress{Message: p.Message, Done: p.Done, Total: p.Total})
-			}
-			result, err := s.opts.Registry.Run(moduleID, actionID, ctx, input)
-			if err != nil {
-				return nil, err
-			}
-			s.afterAction(moduleID, actionID, result)
-			return result, nil
-		})
 		return http.StatusAccepted, map[string]any{"operation": handle.Snapshot()}, nil
 	}
 
-	result, err := s.opts.Registry.Run(moduleID, actionID, &modules.Context{Store: s.opts.Store, Vault: s.opts.Vault}, input)
+	result, err := s.actions().Run(moduleID, actionID, input)
 	if err != nil {
 		return 0, nil, err
 	}
-	s.afterAction(moduleID, actionID, result)
 	return http.StatusOK, map[string]any{"result": result}, nil
-}
-
-// afterAction keeps the cache and audit log consistent with a finished run,
-// whether it was started synchronously or as a background operation.
-func (s *Server) afterAction(moduleID, actionID string, result any) {
-	if s.opts.Collector != nil {
-		if s.opts.Collector.IsBackgroundAction(moduleID, actionID) {
-			s.opts.Collector.Record(moduleID, result)
-		} else if s.opts.Collector.Has(moduleID) && !s.opts.Registry.IsReadOnlyAction(moduleID, actionID) {
-			// A mutating action (e.g. apply) invalidates cached discovery; refresh
-			// it in the background. Read-only checks do not.
-			s.opts.Collector.Refresh(moduleID)
-		}
-	}
-	_ = s.opts.Store.Audit("module.action", moduleID+"/"+actionID, "", "system")
 }
