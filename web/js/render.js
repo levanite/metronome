@@ -28,10 +28,11 @@ const IDLE_ACTIONS = new Set([
   "container-template-new", "container-template-edit",
   "container-env-new", "container-env-edit",
   "container-deployment-new", "container-deployment-edit",
+  "container-image-pull",
 ]);
 
 // Selection controls that only change which item a panel shows.
-const IDLE_SELECTORS = "[data-node], [data-disk-host], [data-kernel-host], [data-kernel-group]";
+const IDLE_SELECTORS = "[data-node], [data-disk-host], [data-kernel-host], [data-kernel-group], [data-container-host]";
 
 function applyMaintenanceGate(root) {
   if (!state.maintenance) return;
@@ -159,6 +160,47 @@ function operationName(op) {
 // Loading state lives next to the refresh control: the button spins and a short
 // status line shows the server-owned operation. Nothing is inserted into the
 // page, so running work does not shift the layout.
+function inlineOperationHTML(op) {
+  const progress = op.progress || {};
+  const message = progress.message && progress.message !== "Starting" ? progress.message : operationName(op);
+  const count = progress.total ? `<span class="op-count">${Math.min(progress.done || 0, progress.total)}/${progress.total}</span>` : "";
+  const elapsed = `<span class="op-elapsed" data-op-started="${esc(op.startedAt || "")}">${esc(durationSince(op.startedAt))}</span>`;
+  const seen = new Set();
+  const steps = [];
+  for (const step of asArray(op.steps)) {
+    const text = step && step.message ? step.message : "";
+    if (!text || text === message || seen.has(text)) continue;
+    seen.add(text);
+    steps.push(text);
+  }
+  const recent = steps.slice(-4).reverse();
+  const history = recent.length
+    ? `<ul class="inline-op-steps">${recent.map((text) => `<li>${esc(text)}</li>`).join("")}</ul>`
+    : "";
+  return `<div class="inline-op-row">
+    <span class="inline-op-spinner" aria-hidden="true"></span>
+    <div class="grow">
+      <div class="inline-op-head"><span class="strong small">${esc(operationName(op))}</span>${count}${elapsed}</div>
+      <div class="inline-op-msg">${esc(message)}</div>
+      ${history}
+    </div>
+  </div>`;
+}
+
+function renderInlineOperations(running) {
+  document.querySelectorAll("[data-op-inline]").forEach((node) => {
+    const moduleId = node.getAttribute("data-op-inline");
+    const ops = running.filter((op) => op.moduleId === moduleId);
+    if (!ops.length) {
+      node.hidden = true;
+      node.innerHTML = "";
+      return;
+    }
+    node.hidden = false;
+    node.innerHTML = ops.map(inlineOperationHTML).join("");
+  });
+}
+
 function renderOperations() {
   const status = el("op-status");
   const button = document.querySelector('#head-right [data-action="refresh"]');
@@ -166,6 +208,7 @@ function renderOperations() {
     .filter((op) => op.status === "running")
     .sort((a, b) => new Date(b.startedAt || 0) - new Date(a.startedAt || 0));
   if (button) button.classList.toggle("spinning", running.length > 0);
+  renderInlineOperations(running);
   if (!status) return;
   if (!running.length) {
     status.hidden = true;

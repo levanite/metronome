@@ -193,6 +193,16 @@ func Stacks() *Module {
 				},
 				Run: downStack,
 			},
+			{
+				ID:          "pull-image",
+				Name:        "Pull image",
+				Description: "Pull a container image onto one host's daemon and report progress.",
+				InputSchema: []Field{
+					{Name: "hostId", Type: "string", Label: "Host", Required: true},
+					{Name: "image", Type: "string", Label: "Image", Required: true},
+				},
+				Run: pullStackImageAction,
+			},
 		},
 	}
 }
@@ -713,10 +723,12 @@ func discoverStacks(ctx *Context, input map[string]any) (any, error) {
 
 func scanHostResources(host store.Host, st *store.Store, v *vault.Vault) StackResources {
 	res := StackResources{
-		HostID:   host.ID,
-		HostName: host.Name,
-		Networks: []DaemonNetwork{},
-		Volumes:  []DaemonVolume{},
+		HostID:     host.ID,
+		HostName:   host.Name,
+		Networks:   []DaemonNetwork{},
+		Volumes:    []DaemonVolume{},
+		Images:     []DaemonImage{},
+		Containers: []DaemonContainer{},
 	}
 	target, err := sshTarget(host, st, v)
 	if err != nil {
@@ -728,9 +740,11 @@ func scanHostResources(host store.Host, st *store.Store, v *vault.Vault) StackRe
 		res.Error = err.Error()
 		return res
 	}
-	networks, volumes, err := readHostResources(target, sock.Path, stackDiscoveryTimeout)
-	res.Networks = networks
-	res.Volumes = volumes
+	found, err := readHostResources(target, sock.Path, stackDiscoveryTimeout)
+	res.Networks = found.Networks
+	res.Volumes = found.Volumes
+	res.Images = found.Images
+	res.Containers = found.Containers
 	if err != nil {
 		res.Error = err.Error()
 	}
@@ -1130,15 +1144,110 @@ func inputID(input map[string]any, keys ...string) string {
 	return ""
 }
 
-// composeUpArgs is the Compose command for a deployment. --pull always makes
-// Compose fetch a moved tag (for example :latest) instead of reusing the local
-// image.
-func composeUpArgs(dep Deployment) []string {
+// composeUpArgs is the Compose command for a deployment. When images were
+// already pulled explicitly, Compose does not need --pull always; otherwise it
+// stays as a fallback for when the image list could not be read.
+func composeUpArgs(dep Deployment, prePulled bool) []string {
 	args := []string{"up", "-d", "--remove-orphans"}
-	if dep.PullAlways {
+	if dep.PullAlways && !prePulled {
 		args = append(args, "--pull", "always")
 	}
 	return args
+}
+
+func parseComposeImages(data []byte) ([]string, error) {
+	var doc struct {
+		Services map[string]struct {
+			Image string `json:"image"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	images := []string{}
+	for _, name := range slices.Sorted(maps.Keys(doc.Services)) {
+		image := strings.TrimSpace(doc.Services[name].Image)
+		if image == "" || seen[image] {
+			continue
+		}
+		seen[image] = true
+		images = append(images, image)
+	}
+	return images, nil
+}
+
+// deployImageRefs asks Compose for the resolved image list so interpolation and
+// project defaults match what Compose will actually run.
+func deployImageRefs(project, compose string, files map[string]string) []string {
+	dir, cleanup, err := writeStackProject(compose, files)
+	if err != nil {
+		log.Printf("stack %s: cannot stage compose for image list: %v", project, err)
+		return nil
+	}
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, composeBinary, "--project-name", project, "--file", stackComposeName, "config", "--format", "json")
+	cmd.Dir = dir
+	cmd.Env = remote.LocalEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok && len(exitErr.Stderr) > 0 {
+			log.Printf("stack %s: cannot list images: %s", project, strings.TrimSpace(string(exitErr.Stderr)))
+		} else {
+			log.Printf("stack %s: cannot list images: %v", project, err)
+		}
+		return nil
+	}
+	images, err := parseComposeImages(out)
+	if err != nil {
+		log.Printf("stack %s: cannot parse compose config: %v", project, err)
+		return nil
+	}
+	return images
+}
+
+// prepareHostImages pulls missing images, or every image for pullAlways, before
+// Compose runs. Pull time is deliberately outside the deploy deadline.
+func prepareHostImages(ctx *Context, completed *atomic.Int64, total int, h store.Host, target remote.Target, socketPath string, images []string, pullAlways bool) error {
+	tun, err := remote.ForwardUnix(target, socketPath, daemonTimeout)
+	if err != nil {
+		return fmt.Errorf("image pull: %w", err)
+	}
+	defer tun.Stop()
+	client := daemonHTTP(tun.Path)
+	client.Timeout = 0
+	report := func(msg string) {
+		ctx.report(msg, int(completed.Load()), total)
+	}
+	for i, image := range images {
+		if !pullAlways {
+			present, err := imageExists(client, image)
+			if err != nil {
+				log.Printf("stack deploy: cannot inspect image %s on %s: %v", image, h.Name, err)
+				continue
+			}
+			if present {
+				continue
+			}
+		}
+		report(fmt.Sprintf("%s: pulling %s (%d/%d)", h.Name, image, i+1, len(images)))
+		progress := newPullProgress()
+		throttle := reportThrottle{interval: 350 * time.Millisecond}
+		err := pullImageStream(client, image, func(ev imagePullEvent) {
+			progress.update(ev)
+			if summary := progress.summary(); summary != "" {
+				msg := fmt.Sprintf("%s: pulling %s (%d/%d) · %s", h.Name, image, i+1, len(images), summary)
+				throttle.emit(msg, report)
+			}
+		})
+		if err != nil {
+			return fmt.Errorf("pull %s: %w", image, err)
+		}
+		report(fmt.Sprintf("%s: pulled %s (%d/%d)", h.Name, image, i+1, len(images)))
+	}
+	return nil
 }
 
 func deployStack(ctx *Context, input map[string]any) (any, error) {
@@ -1170,7 +1279,8 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 
 	// The Compose project is the immutable deployment slug.
 	project := deploymentID
-	deadline := time.Now().Add(stackDeployTimeout)
+	compose, files, warnings := composeForHost(rawCompose, envs, vars)
+	images := deployImageRefs(project, compose, files)
 	ctx.report(fmt.Sprintf("Deploying %s to %d host(s)", dep.Name, len(hosts)), 0, len(hosts))
 	var completed atomic.Int64
 	results := scanHosts(hosts, 4, func(h store.Host) (res StackHostResult) {
@@ -1188,10 +1298,6 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 				ctx.report(h.Name+": "+res.Error, n, len(hosts))
 			}
 		}()
-		if time.Until(deadline) <= 0 {
-			res.Error = "deployment budget exhausted before this host started"
-			return res
-		}
 		target, err := sshTarget(h, ctx.Store, ctx.Vault)
 		if err != nil {
 			res.Error = err.Error()
@@ -1202,7 +1308,17 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 			res.Error = err.Error()
 			return res
 		}
-		compose, files, warnings := composeForHost(rawCompose, envs, vars)
+		if len(images) > 0 {
+			if err := prepareHostImages(ctx, &completed, len(hosts), h, target, sock.Path, images, dep.PullAlways); err != nil {
+				forgetStackProbe(h)
+				log.Printf("stack deploy %s on %s failed: %v", project, h.Name, err)
+				res.Error = err.Error()
+				return res
+			}
+		}
+		// Image pulls do not consume the deploy budget; the compose step gets
+		// its own four-minute window after pulling finishes.
+		deadline := time.Now().Add(stackDeployTimeout)
 		res.EnvWarnings = warnings
 		dir, cleanup, err := writeStackProject(compose, files)
 		if err != nil {
@@ -1210,7 +1326,7 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 			return res
 		}
 		defer cleanup()
-		out, err := runCompose(target, sock.Path, project, dir, deadline, composeUpArgs(dep)...)
+		out, err := runCompose(target, sock.Path, project, dir, deadline, composeUpArgs(dep, len(images) > 0)...)
 		if err != nil {
 			// Podman Compose can exit non-zero after the containers were created
 			// and started. Verify the project before declaring the host failed.
@@ -1240,6 +1356,24 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 		"project":    project,
 		"hosts":      results,
 	}, nil
+}
+
+func pullStackImageAction(ctx *Context, input map[string]any) (any, error) {
+	hostID, _ := input["hostId"].(string)
+	hostID = strings.TrimSpace(hostID)
+	image, _ := input["image"].(string)
+	if hostID == "" {
+		return nil, apperr.New(400, "host is required")
+	}
+	ref, err := normalizeImageRef(image)
+	if err != nil {
+		return nil, err
+	}
+	if err := PullStackImage(ctx, hostID, ref); err != nil {
+		return nil, err
+	}
+	_ = ctx.Store.Audit("container.image.pull", ref, hostID, "system")
+	return map[string]any{"hostId": hostID, "image": ref}, nil
 }
 
 func downStack(ctx *Context, input map[string]any) (any, error) {
