@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"metronome/internal/apperr"
+	"metronome/internal/configdoc"
 	"metronome/internal/fleet"
 	"metronome/internal/modules"
 	"metronome/internal/store"
@@ -193,9 +194,9 @@ func TestConfigFilesRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp := body.(map[string]any)
-	revision := resp["revision"].(int)
-	files := resp["files"].([]configFileInput)
+	resp := body.(configdoc.FilesView)
+	revision := resp.Revision
+	files := resp.Files
 	var hosts []map[string]any
 	for _, f := range files {
 		if f.Path == "hosts.json" {
@@ -400,22 +401,22 @@ func TestDeleteHostPrunesModuleConfig(t *testing.T) {
 
 func TestValidSSHInput(t *testing.T) {
 	for _, name := range []string{"root", "pi", "user-name", "user.name", "_svc"} {
-		if !validSSHUser(name) {
+		if !configdoc.ValidSSHUser(name) {
 			t.Fatalf("username %q should be valid", name)
 		}
 	}
 	for _, name := range []string{"", "-oProxyCommand=id", "user@host", "user name", "user\nname"} {
-		if validSSHUser(name) {
+		if configdoc.ValidSSHUser(name) {
 			t.Fatalf("username %q should be rejected", name)
 		}
 	}
 	for _, addr := range []string{"192.168.1.10", "host.example", "::1", "fe80::1%eth0", "[::1]"} {
-		if !validHostAddress(addr) {
+		if !configdoc.ValidHostAddress(addr) {
 			t.Fatalf("address %q should be valid", addr)
 		}
 	}
 	for _, addr := range []string{"", "-oProxyCommand=id", "user@host", "host name", "host\nname", "host:22", "[::1]:22"} {
-		if validHostAddress(addr) {
+		if configdoc.ValidHostAddress(addr) {
 			t.Fatalf("address %q should be rejected", addr)
 		}
 	}
@@ -423,12 +424,12 @@ func TestValidSSHInput(t *testing.T) {
 
 func TestValidKeyName(t *testing.T) {
 	for _, name := range []string{"laptop", "my key", "prod-1"} {
-		if !validKeyName(name) {
+		if !configdoc.ValidKeyName(name) {
 			t.Fatalf("%q should be valid", name)
 		}
 	}
 	for _, name := range []string{"", "a\nb", "a\rb", "a\tb", strings.Repeat("a", 101)} {
-		if validKeyName(name) {
+		if configdoc.ValidKeyName(name) {
 			t.Fatalf("%q should be rejected", name)
 		}
 	}

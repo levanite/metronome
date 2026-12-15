@@ -1,67 +1,13 @@
 package server
 
 import (
-	"net"
 	"net/http"
-	"regexp"
 	"strings"
 
 	"metronome/internal/apperr"
+	"metronome/internal/configdoc"
 	"metronome/internal/fleet"
 )
-
-var (
-	hostNameRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
-	sshUserRe    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
-	sshAddressRe = regexp.MustCompile(`^[A-Za-z0-9._:%\[\]][A-Za-z0-9._:%\[\]%-]{0,254}$`)
-	hostIDRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	keyTypeRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
-)
-
-// validSSHUser and validHostAddress keep user-supplied fields from being parsed
-// as ssh options (for example a username like "-oProxyCommand=...").
-func validSSHUser(s string) bool { return sshUserRe.MatchString(s) }
-func validHostAddress(s string) bool {
-	if !sshAddressRe.MatchString(s) {
-		return false
-	}
-	if !strings.Contains(s, ":") {
-		return true
-	}
-	host := strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
-	host = strings.SplitN(host, "%", 2)[0]
-	return net.ParseIP(host) != nil
-}
-func validKeyType(s string) bool { return keyTypeRe.MatchString(strings.TrimSpace(s)) }
-
-func validGroupName(s string) bool { return len(s) <= 64 }
-
-func validTags(tags []string) bool {
-	if len(tags) > 1000 {
-		return false
-	}
-	for _, tag := range tags {
-		if len(tag) > 256 {
-			return false
-		}
-	}
-	return true
-}
-
-// validKeyName rejects control characters and overlong names. A key name becomes
-// an ssh-keygen comment, so an embedded newline could inject an extra
-// authorized_keys line when the key is installed.
-func validKeyName(name string) bool {
-	if name == "" || len(name) > 100 {
-		return false
-	}
-	for _, r := range name {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	return true
-}
 
 type hostInput struct {
 	Name        string    `json:"name"`
@@ -82,21 +28,21 @@ func parseHostCreate(r *http.Request) (fleet.HostInput, error) {
 	}
 
 	name := strings.TrimSpace(in.Name)
-	if !hostNameRe.MatchString(name) {
+	if !configdoc.ValidHostName(name) {
 		return fleet.HostInput{}, apperr.New(400, "name may contain letters, digits, '.', '-', '_'")
 	}
 	address := strings.TrimSpace(in.Address)
 	if address == "" {
 		return fleet.HostInput{}, apperr.New(400, "address is required")
 	}
-	if !validHostAddress(address) {
+	if !configdoc.ValidHostAddress(address) {
 		return fleet.HostInput{}, apperr.New(400, "address is invalid")
 	}
 	username := strings.TrimSpace(in.Username)
 	if username == "" {
 		return fleet.HostInput{}, apperr.New(400, "username is required")
 	}
-	if !validSSHUser(username) {
+	if !configdoc.ValidSSHUser(username) {
 		return fleet.HostInput{}, apperr.New(400, "username is invalid")
 	}
 
@@ -128,14 +74,14 @@ func parseHostCreate(r *http.Request) (fleet.HostInput, error) {
 	if in.GroupName != nil {
 		group = *in.GroupName
 	}
-	if !validGroupName(group) {
+	if !configdoc.ValidGroupName(group) {
 		return fleet.HostInput{}, apperr.New(400, "groupName must be at most 64 characters")
 	}
 	tags := []string{}
 	if in.Tags != nil {
 		tags = *in.Tags
 	}
-	if !validTags(tags) {
+	if !configdoc.ValidTags(tags) {
 		return fleet.HostInput{}, apperr.New(400, "tags are too many or too long")
 	}
 
@@ -172,7 +118,7 @@ func parseHostPatch(r *http.Request) (fleet.HostPatchInput, error) {
 	p := fleet.HostPatchInput{}
 	if in.Name != nil {
 		name := strings.TrimSpace(*in.Name)
-		if !hostNameRe.MatchString(name) {
+		if !configdoc.ValidHostName(name) {
 			return fleet.HostPatchInput{}, apperr.New(400, "name may contain letters, digits, '.', '-', '_'")
 		}
 		p.Name = &name
@@ -182,7 +128,7 @@ func parseHostPatch(r *http.Request) (fleet.HostPatchInput, error) {
 		if address == "" {
 			return fleet.HostPatchInput{}, apperr.New(400, "address is required")
 		}
-		if !validHostAddress(address) {
+		if !configdoc.ValidHostAddress(address) {
 			return fleet.HostPatchInput{}, apperr.New(400, "address is invalid")
 		}
 		p.Address = &address
@@ -198,7 +144,7 @@ func parseHostPatch(r *http.Request) (fleet.HostPatchInput, error) {
 		if username == "" {
 			return fleet.HostPatchInput{}, apperr.New(400, "username is required")
 		}
-		if !validSSHUser(username) {
+		if !configdoc.ValidSSHUser(username) {
 			return fleet.HostPatchInput{}, apperr.New(400, "username is invalid")
 		}
 		p.Username = &username
@@ -211,13 +157,13 @@ func parseHostPatch(r *http.Request) (fleet.HostPatchInput, error) {
 	}
 	p.KeyID = in.KeyID
 	if in.GroupName != nil {
-		if !validGroupName(*in.GroupName) {
+		if !configdoc.ValidGroupName(*in.GroupName) {
 			return fleet.HostPatchInput{}, apperr.New(400, "groupName must be at most 64 characters")
 		}
 		p.GroupName = in.GroupName
 	}
 	if in.Tags != nil {
-		if !validTags(*in.Tags) {
+		if !configdoc.ValidTags(*in.Tags) {
 			return fleet.HostPatchInput{}, apperr.New(400, "tags are too many or too long")
 		}
 		p.Tags = in.Tags
@@ -248,7 +194,7 @@ func parseKeyCreate(r *http.Request) (fleet.KeyInput, error) {
 		return fleet.KeyInput{}, err
 	}
 	name := strings.TrimSpace(in.Name)
-	if !validKeyName(name) {
+	if !configdoc.ValidKeyName(name) {
 		return fleet.KeyInput{}, apperr.New(400, "name must be 1-100 printable characters")
 	}
 	keyType := in.Type
@@ -272,7 +218,7 @@ func parseKeyRename(r *http.Request) (string, error) {
 		return "", apperr.New(400, "name is required")
 	}
 	name := strings.TrimSpace(*in.Name)
-	if !validKeyName(name) {
+	if !configdoc.ValidKeyName(name) {
 		return "", apperr.New(400, "name must be 1-100 printable characters")
 	}
 	return name, nil

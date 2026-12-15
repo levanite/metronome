@@ -16,6 +16,7 @@ import (
 
 	"metronome/internal/apperr"
 	"metronome/internal/collector"
+	"metronome/internal/configdoc"
 	"metronome/internal/fleet"
 	"metronome/internal/modules"
 	"metronome/internal/operations"
@@ -81,6 +82,11 @@ func New(opts Options) *Server {
 	}
 	s.routes()
 	return s
+}
+
+// configDoc returns the config document service over the server's store and registry.
+func (s *Server) configDoc() *configdoc.Ops {
+	return &configdoc.Ops{Store: s.opts.Store, Registry: s.opts.Registry}
 }
 
 // fleet returns the host/key service over the server's store, vault, and modules.

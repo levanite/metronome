@@ -12,6 +12,7 @@ import (
 
 	"metronome/internal/apperr"
 	"metronome/internal/archive"
+	"metronome/internal/configdoc"
 	"metronome/internal/modules"
 	"metronome/internal/store"
 )
@@ -280,7 +281,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 	keysCreated, keysSkipped := 0, 0
 	for _, k := range bundle.Keys {
 		name := strings.TrimSpace(k.Name)
-		if !validKeyName(name) || !validKeyType(k.Type) || strings.TrimSpace(k.PublicKey) == "" || k.PrivateKey == "" || len(k.Comment) > 1024 {
+		if !configdoc.ValidKeyName(name) || !configdoc.ValidKeyType(k.Type) || strings.TrimSpace(k.PublicKey) == "" || k.PrivateKey == "" || len(k.Comment) > 1024 {
 			rollback()
 			return 0, nil, apperr.New(400, "archive key %q is invalid", name)
 		}
@@ -321,7 +322,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 		name := strings.TrimSpace(h.Name)
 		address := strings.TrimSpace(h.Address)
 		username := strings.TrimSpace(h.Username)
-		if !hostNameRe.MatchString(name) || !validHostAddress(address) || !validSSHUser(username) {
+		if !configdoc.ValidHostName(name) || !configdoc.ValidHostAddress(address) || !configdoc.ValidSSHUser(username) {
 			rollback()
 			return 0, nil, apperr.New(400, "archive host %q is invalid", name)
 		}
@@ -353,7 +354,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 			rollback()
 			return 0, nil, apperr.New(400, "archive host %q has an invalid port", name)
 		}
-		if !validGroupName(h.GroupName) || !validTags(h.Tags) {
+		if !configdoc.ValidGroupName(h.GroupName) || !configdoc.ValidTags(h.Tags) {
 			rollback()
 			return 0, nil, apperr.New(400, "archive host %q has oversized metadata", name)
 		}
@@ -391,7 +392,7 @@ func (s *Server) importArchive(r *http.Request) (status int, body any, err error
 				rollback()
 				return 0, nil, apperr.New(400, "config %q is not valid JSON", name)
 			}
-			if jsonDepth(raw) > maxConfigDepth {
+			if configdoc.JSONDepth(raw) > configdoc.MaxConfigDepth {
 				rollback()
 				return 0, nil, apperr.New(400, "config %q is nested too deeply", name)
 			}
