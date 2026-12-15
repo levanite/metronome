@@ -185,13 +185,32 @@ function resourceCard(kind, resources, key, addLabel) {
 
 /* ---------------- Containers ---------------- */
 
-function containersView(ms) {
+function activeStackFilterName(ui = modUi("stacks")) {
+  const id = ui.containerStackFilter || "";
+  if (!id) return "";
+  const dep = asArray(state.containers.deployments).find((d) => d.id === id);
+  return dep ? dep.name : id;
+}
+
+function containerListHTML(ms) {
+  const ui = modUi("stacks");
+  const filter = String(ui.containerFilter || "").trim().toLowerCase();
+  const stackFilter = ui.containerStackFilter || "";
   const resources = asArray(ms.data && ms.data.resources);
+  let total = 0;
   const blocks = resources
     .map((h) => {
-      const containers = asArray(h.containers);
+      if (!h) return "";
+      const containers = asArray(h.containers).filter((c) => {
+        if (!c) return false;
+        if (stackFilter && (c.project || "") !== stackFilter) return false;
+        if (filter && !String(c.name || "").toLowerCase().includes(filter)) return false;
+        return true;
+      });
+      total += containers.length;
       const rows = containers.map((c) => containerListItem(h, c)).join("");
       if (!containers.length && !h.error) {
+        if (filter || stackFilter) return "";
         return `<div class="resource-host"><div class="strong small">${esc(h.hostName)}</div><p class="muted small">No containers.</p></div>`;
       }
       return `<div class="resource-host">
@@ -201,7 +220,31 @@ function containersView(ms) {
       </div>`;
     })
     .join("");
-  const left = section("Containers", blocks || `<p class="empty small">Scan a host to list containers.</p>`, {
+  if (total > 0) return blocks;
+  const stackName = activeStackFilterName(ui);
+  if (filter && stackName) return `<p class="empty small">No containers match "${esc(ui.containerFilter)}" in ${esc(stackName)}.</p>`;
+  if (filter) return `<p class="empty small">No containers match "${esc(ui.containerFilter)}".</p>`;
+  if (stackName) return `<p class="empty small">No containers in ${esc(stackName)} yet.</p>`;
+  return `<p class="empty small">Scan a host to list containers.</p>`;
+}
+
+export function updateContainerList() {
+  const node = document.querySelector("[data-container-list]");
+  if (node) node.innerHTML = containerListHTML(modState("stacks"));
+}
+
+function containersView(ms) {
+  const ui = modUi("stacks");
+  const resources = asArray(ms.data && ms.data.resources);
+  const stackName = activeStackFilterName(ui);
+  const stackChip = stackName
+    ? `<button class="tag container-filter-chip" type="button" data-action="container-clear-stack" title="Clear stack filter">Stack: ${esc(stackName)} &times;</button>`
+    : "";
+  const bar = `<div class="container-filter-bar">
+      <input type="search" data-container-filter placeholder="Filter containers by name..." value="${esc(ui.containerFilter || "")}" autocomplete="off" spellcheck="false" aria-label="Filter containers by name">
+      ${stackChip}
+    </div>`;
+  const left = section("Containers", `${bar}<div data-container-list>${containerListHTML(ms)}</div>`, {
     note: "Select a container to start, stop, restart, or delete it.",
   });
   return splitList(left, containerDetail(ms, resources));

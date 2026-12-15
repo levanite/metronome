@@ -7,7 +7,7 @@ import { renderPage } from "./render.js";
 import { setBase, setMode } from "./theme.js";
 import { confirmModal, closeModal } from "./modal.js";
 import { kernelEntryValues } from "./modules/kernel.js";
-import { openTemplateEditor, openEnvEditor, openDeploymentEditor, openResourceCreate, openImagePull, envSecretRowHTML, resetContainerStream, startContainerStream } from "./modules/stacks.js";
+import { openTemplateEditor, openEnvEditor, openDeploymentEditor, openResourceCreate, openImagePull, envSecretRowHTML, resetContainerStream, startContainerStream, updateContainerList } from "./modules/stacks.js";
 import { openBorgEntryEditor, toggleBorgFields } from "./modules/borg.js";
 
 const splitLines = (value) => String(value || "").split("\n").map((s) => s.trim()).filter(Boolean);
@@ -497,8 +497,13 @@ document.addEventListener("click", async (event) => {
         if (!deployment) return;
         const ui = modUi("stacks");
         ui.tab = "containers";
+        ui.containerFilter = "";
+        ui.containerStackFilter = deployment.id;
         ui.containerHost = "";
         ui.containerId = "";
+        renderPage();
+      } else if (action === "container-clear-stack") {
+        modUi("stacks").containerStackFilter = "";
         renderPage();
       } else if (action === "container-logs-refresh") {
         restartContainerStream();
@@ -1328,6 +1333,11 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("input", (event) => {
+  if (event.target.matches("[data-container-filter]")) {
+    modUi("stacks").containerFilter = event.target.value;
+    updateContainerList();
+    return;
+  }
   if (event.target.id === "config-editor") {
     const file = state.configFiles.find((f) => f.path === event.target.dataset.path);
     if (file) file.content = event.target.value;

@@ -1102,6 +1102,9 @@ input[type="file"] { padding: 6px 8px; }
 .resource-row { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; }
 .resource-row > .btn { flex: 0 0 auto; }
 .image-ref, .container-ref { overflow-wrap: anywhere; word-break: break-word; }
+.container-filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.container-filter-bar input[data-container-filter] { flex: 1 1 180px; min-width: 140px; }
+.container-filter-chip { cursor: pointer; font: inherit; }
 .container-logs {
   display: flex;
   flex-direction: column;
