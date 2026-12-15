@@ -20,3 +20,13 @@ setInterval(async () => {
   if (active && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) return;
   await loadAll();
 }, 15000);
+
+// Borg runs scheduled backups on the server, so keep its snapshot fresh while
+// the page is open instead of waiting for a manual refresh.
+setInterval(async () => {
+  const route = currentRoute();
+  if (route.name !== "module" || route.id !== "borg") return;
+  const active = document.activeElement;
+  if (active && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) return;
+  await loadModuleSnapshot("borg");
+}, 15000);

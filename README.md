@@ -10,8 +10,8 @@ it, but does not use Ansible. The controller is a single Go binary that talks to
 hosts over SSH, with an embedded web UI.
 
 > Status: early. Hosts, secrets, health checks, and the modules for WireGuard,
-> storage, kernel parameters, and containers work. Planned work is tracked in
-> `AGENTS.md`.
+> storage, kernel parameters, containers, and Borg backups work. Planned work is
+> tracked in `AGENTS.md`.
 
 ## Requirements
 
@@ -45,13 +45,15 @@ A module declares the tools it needs, so unavailable ones are hidden. Built in:
   `docs/kernel.md`).
 - **containers** manages Compose templates, shared env files, and deployments to
   hosts or groups, and deploys them over SSH (see `docs/containers.md`).
+- **borg** monitors borg repositories and runs scheduled source-to-destination
+  backups, reporting missing packages as drift (see `docs/borg.md`).
 
 ## Security
 
 - Private keys and host passwords are encrypted at rest (PBKDF2-SHA256 +
-  AES-256-GCM) and never returned by the API. Env secret values are also
-  encrypted at rest and never returned; env file content and Compose files are
-  plaintext config.
+  AES-256-GCM) and never returned by the API. Env secret values and borg
+  repository passphrases are also encrypted at rest and never returned; env
+  file content and Compose files are plaintext config.
 - Key rotation installs only the public key and verifies login before replacing
   the old key.
 - Deleting a host or key requires a typed confirmation. A key is revoked from
@@ -79,6 +81,7 @@ whole config.
 - `storage.md`: state, vault, and runtime files.
 - `wireguard.md`, `disks.md`, `kernel.md`: modules.
 - `containers.md`: container deployments, Compose files, and env files.
+- `borg.md`: borg repository monitoring.
 - `backup.md`: import and export.
 - `AGENTS.md`: repo conventions and planned work.
 

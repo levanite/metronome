@@ -35,20 +35,26 @@ func hostsInGroup(st *store.Store, group string) []store.Host {
 // scanHosts runs fn for each host with bounded concurrency and keeps results in
 // input order.
 func scanHosts[T any](hosts []store.Host, limit int, fn func(store.Host) T) []T {
+	return mapConcurrent(hosts, limit, fn)
+}
+
+// mapConcurrent runs fn for each item with bounded concurrency and keeps
+// results in input order.
+func mapConcurrent[T any, R any](items []T, limit int, fn func(T) R) []R {
 	if limit < 1 {
 		limit = 1
 	}
-	results := make([]T, len(hosts))
+	results := make([]R, len(items))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, limit)
-	for i, h := range hosts {
+	for i, item := range items {
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(i int, h store.Host) {
+		go func(i int, item T) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i] = fn(h)
-		}(i, h)
+			results[i] = fn(item)
+		}(i, item)
 	}
 	wg.Wait()
 	return results

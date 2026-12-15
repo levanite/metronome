@@ -8,6 +8,17 @@ type outputSection struct {
 	body   string
 }
 
+// hasSection reports whether a marker section was emitted, even when its body
+// is empty.
+func hasSection(sections []outputSection, header string) bool {
+	for _, s := range sections {
+		if s.header == header {
+			return true
+		}
+	}
+	return false
+}
+
 // splitOutput splits remote output on lines accepted by isMarker. Text before
 // the first marker is ignored and bodies keep their trailing newlines.
 func splitOutput(raw string, isMarker func(string) bool) []outputSection {
