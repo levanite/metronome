@@ -1,6 +1,6 @@
 import { modState, modUi, state } from "../state.js";
 import { asArray, esc, fmtBytes, options, timeAgo } from "../util.js";
-import { panel, panelEmpty, section, splitList } from "../layout.js";
+import { panel, panelEmpty, section, splitList, errorSection } from "../layout.js";
 import { openModal } from "../modal.js";
 
 const ENCRYPTION_MODES = ["repokey-blake2", "repokey", "none"];
@@ -272,7 +272,7 @@ export function viewBorg() {
     { action: `<button class="btn primary" type="button" data-action="borg-entry-new">Add entry</button>` }
   );
 
-  const error = ms.error ? `<div class="warnbox">${esc(ms.error)}</div>` : "";
+  const error = ms.error ? errorSection(ms.error) : "";
   return error + splitList(list, entryPanel(selected, statuses.get(selectedId), ms.loading));
 }
 

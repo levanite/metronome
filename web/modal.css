@@ -1,6 +1,8 @@
 /* Shared modal shell. Colour tokens come from styles.css. */
 .modal-overlay { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 24px; margin: 0; }
+.modal-overlay.modal-confirm { z-index: 95; }
 .modal-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.62); }
+.modal-confirm .modal-backdrop { background: rgba(0, 0, 0, 0.55); }
 body.modal-open { overflow: hidden; }
 .modal-card {
   position: relative;
@@ -16,7 +18,9 @@ body.modal-open { overflow: hidden; }
 .modal-card.lg { width: min(780px, 100%); }
 .modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .modal-body { display: flex; flex-direction: column; gap: 12px; }
-.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+.modal-body > form { display: flex; flex-direction: column; gap: 12px; }
+.modal-body > label { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; color: var(--ink-2); }
+.modal-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 16px; }
 
 /* Entrance and exit. js/modal.js adds the classes only on real open/close, not
    when an open modal's body is rebuilt (e.g. a form field change). */

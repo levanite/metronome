@@ -18,15 +18,41 @@ row uses a faint accent wash, and section titles carry a short accent tick.
 
 Pages use a few primitives from `js/layout.js`: `section()` for cards,
 `splitList()` / `splitSide()` for a list plus detail, `panel()` for the detail
-card, and `.fleet` / `.tiles` for summaries. Reuse these instead of adding new
-grids.
+card, `row()` / `tabBar()` for shared list and tab markup, and `.fleet` /
+`.tiles` for summaries. Reuse these instead of adding new grids.
+
+## Interaction conventions
+
+- **Action rows** use `row()`: the main area is a full click box and the
+actions sit outside it as flush, full-height segments (`[ contents ][ Stop ]
+[ Delete ]`). Clicking a deployment or config row opens its edit modal; the
+rail holds the surviving actions. Networks, volumes, and images use the same
+shell with a static main area.
+- **Selection rows** use `.pick-item` and remain full click boxes for
+master-detail pages (Disks, Kernel, Borg, Secrets, WireGuard nodes, and
+container selection).
+- **Buttons**: `btn` for page, section, modal, and form actions; `btn xs` for
+compact controls inside detail panels and dense toolbars; `row-action` for
+row rails. `primary` marks the main action, `ghost` secondary, `danger`
+destructive.
+- **Create and edit flows** use modals; inspection and configuration use the
+master-detail split layout. Confirmations always use the shared modal (a
+confirm opened from inside another modal stacks above it).
+- **Tabs** use `tabBar()`. A module's last-scan time and page actions live in
+the page header, not inside the view.
+- **Module errors** render through `errorSection()` as a "Last action" card at
+the top of the view. 
+- **Settings switches**: the whole module row is the click target, not only
+the toggle.
 
 ## Theme
 
 Every colour is derived from a base preset (neutral, sand, coffee, green, ocean,
 plum) and light or dark mode, in OKLCH (`js/theme.js`). Components read semantic
 tokens, so modules follow the theme without knowing colour values. Adding a
-preset is one `PRESETS` entry.
+preset is one `PRESETS` entry. Clickable list rows and cards use the neutral
+`--clickable` surface (one step brighter than cards, same low-chroma surface
+tint) with `--clickable-hover` for hover; selected rows still use the accent.
 
 Contrast targets on the card surface: body 9:1, secondary 6:1, tertiary 4.5:1.
 
@@ -43,10 +69,11 @@ Marks are monochrome in the sidebar; colour is only for the host identity chip.
 
 ## Hosts
 
-The Hosts table shows a distro chip next to each host name. The probe reads
-`/etc/os-release` over SSH after a successful TCP check, stores `ID` and `NAME`
-in `runtime.json`, and the UI maps `ID` to a vendored mark. Unknown distros show
-a text-only chip, and a host without SSH credentials simply has no chip.
+The Hosts table shows a distro chip next to each host name. **Add host** is a
+page-header action that opens a modal. The probe reads `/etc/os-release` over
+SSH after a successful TCP check, stores `ID` and `NAME` in `runtime.json`, and
+the UI maps `ID` to a vendored mark. Unknown distros show a text-only chip, and
+a host without SSH credentials simply has no chip.
 
 ## Fonts
 

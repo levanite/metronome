@@ -1,6 +1,6 @@
 import { state, isEnabled } from "../state.js";
 import { asArray, esc, emptyRow } from "../util.js";
-import { section } from "../layout.js";
+import { section, tabBar } from "../layout.js";
 import { getTheme, presetOptions } from "../theme.js";
 import { categoryLabel } from "../registry.js";
 
@@ -12,7 +12,7 @@ function viewSettings() {
     ["audit", "Audit log"],
     ["session", "Session"],
     ["about", "About"],
-  ].map(([id, label]) => `<button class="subtab ${state.settingsTab === id ? "active" : ""}" data-action="settings-tab" data-tab="${id}">${label}</button>`).join("");
+  ];
 
   let body = "";
   if (state.settingsTab === "audit") body = settingsAudit();
@@ -22,7 +22,7 @@ function viewSettings() {
   else if (state.settingsTab === "appearance") body = settingsAppearance();
   else body = settingsModules();
 
-  return `<div class="subtabs">${tabs}</div>${body}`;
+  return tabBar(tabs, state.settingsTab, "settings-tab") + body;
 }
 
 function settingsAppearance() {
@@ -51,15 +51,16 @@ function settingsModules() {
   if (!state.modules.length) return `<p class="empty">No modules registered.</p>`;
   const rows = state.modules.map((m) => {
     const req = asArray(m.requires);
+    const on = isEnabled(m.id);
     return `
-    <div class="toggle-row">
-      <div class="grow">
-        <div class="strong">${esc(m.name)} <span class="tag">${esc(categoryLabel(m.category))}</span></div>
-        <div class="muted small">${esc(m.description)}</div>
-        <div class="muted small">${req.length ? `needs: ${req.map(esc).join(", ")}` : "no external tools"}${m.available ? "" : " - unavailable"}</div>
-      </div>
-      <button class="switch ${isEnabled(m.id) ? "on" : ""}" data-action="toggle-module" data-id="${esc(m.id)}" aria-pressed="${isEnabled(m.id)}" title="Show in sidebar"></button>
-    </div>`;
+    <button class="toggle-row" type="button" data-action="toggle-module" data-id="${esc(m.id)}" aria-pressed="${on}" title="Show in sidebar">
+      <span class="toggle-text">
+        <span class="strong">${esc(m.name)} <span class="tag">${esc(categoryLabel(m.category))}</span></span>
+        <span class="muted small">${esc(m.description)}</span>
+        <span class="muted small">${req.length ? `needs: ${req.map(esc).join(", ")}` : "no external tools"}${m.available ? "" : " - unavailable"}</span>
+      </span>
+      <span class="switch ${on ? "on" : ""}" aria-hidden="true"></span>
+    </button>`;
   }).join("");
   return section("Modules", `<p class="hint">Choose which modules appear in the sidebar. Availability depends on the tools installed on the controller.</p><div class="toggles">${rows}</div>`);
 }

@@ -9,6 +9,7 @@ import { confirmModal, closeModal } from "./modal.js";
 import { kernelEntryValues } from "./modules/kernel.js";
 import { openTemplateEditor, openEnvEditor, openDeploymentEditor, openResourceCreate, openImagePull, envSecretRowHTML, resetContainerStream, startContainerStream, updateContainerList } from "./modules/stacks.js";
 import { openBorgEntryEditor, toggleBorgFields } from "./modules/borg.js";
+import { openHostEditor } from "./views/hosts.js";
 
 const splitLines = (value) => String(value || "").split("\n").map((s) => s.trim()).filter(Boolean);
 
@@ -256,11 +257,18 @@ document.addEventListener("click", async (event) => {
     } else if (action === "cancel-rename-key") {
       state.renameKeyId = null;
       renderPage();
+    } else if (action === "host-new") {
+      openHostEditor();
     } else if (action === "rotate-key") {
       const host = state.hosts.find((h) => h.id === id);
       const rotating = !!(host && host.keyId);
-      const verb = rotating ? "Rotate" : "Generate and install";
-      if (!confirm(`${verb} this host's SSH key? A new key is installed and verified before any old key is removed.`)) return;
+      const ok = await confirmModal({
+        title: rotating ? "Rotate SSH key" : "Install SSH key",
+        message: `${rotating ? "Rotate" : "Generate and install"} the SSH key for <strong>${esc(host ? host.name : "this host")}</strong>?`,
+        detail: "A new key is installed and verified before any old key is removed.",
+        confirmLabel: rotating ? "Rotate key" : "Install key",
+      });
+      if (!ok) return;
       toast(rotating ? "Rotating SSH key..." : "Installing SSH key...");
       try {
         const res = await api(`/api/hosts/${id}/rotate-key`, { method: "POST", body: {} });
@@ -657,7 +665,13 @@ document.addEventListener("click", async (event) => {
       location.hash = "#/settings";
       renderPage();
     } else if (action === "maintenance-enter") {
-      if (!confirm("Enter maintenance mode? Probes, discovery, and module actions will pause.")) return;
+      const ok = await confirmModal({
+        title: "Enter maintenance mode",
+        message: "Enter maintenance mode?",
+        detail: "Probes, discovery, and module actions will pause.",
+        confirmLabel: "Enter maintenance",
+      });
+      if (!ok) return;
       try {
         await api("/api/maintenance", { method: "PUT", body: { active: true } });
         toast("Maintenance mode on");
@@ -666,7 +680,13 @@ document.addEventListener("click", async (event) => {
         await handleError(err);
       }
     } else if (action === "maintenance-leave") {
-      if (!confirm("Leave maintenance mode? Module actions will resume.")) return;
+      const ok = await confirmModal({
+        title: "Leave maintenance mode",
+        message: "Leave maintenance mode?",
+        detail: "Module actions will resume.",
+        confirmLabel: "Leave maintenance",
+      });
+      if (!ok) return;
       try {
         await api("/api/maintenance", { method: "PUT", body: { active: false } });
         toast("Maintenance mode off");
@@ -716,6 +736,7 @@ document.addEventListener("submit", async (event) => {
     }
     try {
       await api("/api/hosts", { method: "POST", body });
+      closeModal();
       toast("Host added");
       await loadAll();
     } catch (err) {
@@ -814,7 +835,7 @@ document.addEventListener("submit", async (event) => {
       const templateId = String(f.get("template") || "").trim();
       const template = state.containers.templates.find((t) => t.id === templateId);
       if (!template || !String(template.compose || "").trim()) {
-        toast("That template has no Compose file. Edit it under Configurations first.", "error");
+        toast("That template is empty. Edit it in the Templates tab first.", "error");
         return;
       }
       const targets = stackTargets(form);
@@ -829,7 +850,13 @@ document.addEventListener("submit", async (event) => {
         : [];
       if (removedHosts.length) {
         const names = removedHosts.map(hostLabel).join(", ");
-        if (!confirm(`Stop and remove this stack from ${names}? Its containers and network are removed there; volumes are kept.`)) return;
+        const ok = await confirmModal({
+          title: "Remove targets",
+          message: `Stop and remove this stack from <strong>${esc(names)}</strong>?`,
+          detail: "Its containers and network are removed there; volumes are kept.",
+          confirmLabel: "Stop and remove",
+        });
+        if (!ok) return;
       }
       const intent = event.submitter && event.submitter.value === "save" ? "save" : "deploy";
       const envFiles = Array.from(form.querySelectorAll('input[name="envFiles"]:checked')).map((node) => node.value);
@@ -918,7 +945,7 @@ document.addEventListener("submit", async (event) => {
         }
         toast(err.message, "error");
       }
-  } else if (form.classList.contains("stack-run-form")) {
+  } else if (form.classList.contains("row-action-form")) {
     event.preventDefault();
     const action = form.dataset.run || "deploy";
     await runModuleAction("stacks", action, {
@@ -1127,9 +1154,14 @@ document.addEventListener("submit", async (event) => {
         return;
       }
       if (mode !== "adopt" || !a.preview) return;
-      if ((a.preview.inlineKeys || 0) > 0 && a.externalize !== false
-        && !confirm("Move inline private keys to /etc/wireguard/<iface>.key on each host? The key stays on the host.")) {
-        return;
+      if ((a.preview.inlineKeys || 0) > 0 && a.externalize !== false) {
+        const ok = await confirmModal({
+          title: "Move inline keys",
+          message: "Move inline private keys to <span class=\"mono\">/etc/wireguard/&lt;iface&gt;.key</span> on each host?",
+          detail: "The key stays on the host and is never sent to the controller.",
+          confirmLabel: "Move keys",
+        });
+        if (!ok) return;
       }
       a.loading = true;
       renderPage();

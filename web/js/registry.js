@@ -114,6 +114,7 @@ const MODULE_UI = {
   stacks: {
     autoAction: "discover",
     view: viewStacks,
+    pageActions: () => pageInfo("stacks"),
     onStart: (actionId) => {
       if (actionId === "deploy" || actionId === "down") {
         modUi("stacks").runResult = null;

@@ -66,12 +66,14 @@ const PRESETS = {
 const LADDER = {
   light: {
     rail: 0.934, bg: 0.956, card: 0.982, card2: 0.932,
+    clickable: 0.995, clickableHover: 1.0,
     line: 0.888, line2: 0.79,
     ink1: 0.24, ink2: 0.43, ink3: 0.545,
     unknown: 0.725,
   },
   dark: {
     rail: 0.160, bg: 0.180, card: 0.215, card2: 0.245,
+    clickable: 0.262, clickableHover: 0.300,
     line: 0.290, line2: 0.370,
     ink1: 0.945, ink2: 0.755, ink3: 0.63,
     unknown: 0.345,
@@ -197,6 +199,8 @@ function derive(baseKey, mode) {
     "--bg": surface(ladder.bg),
     "--card": card,
     "--card-2": surface(ladder.card2),
+    "--clickable": surface(ladder.clickable),
+    "--clickable-hover": surface(ladder.clickableHover),
     "--card-hi": mix(card, "#ffffff", mode === "light" ? 0.6 : 0.07),
     "--line": surface(ladder.line),
     "--line-2": surface(ladder.line2),

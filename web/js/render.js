@@ -31,6 +31,7 @@ const IDLE_ACTIONS = new Set([
   "container-deployment-containers", "container-clear-stack",
   "container-logs-refresh",
   "container-image-pull",
+  "host-new",
 ]);
 
 // Selection controls that only change which item a panel shows.
@@ -323,10 +324,14 @@ function renderPage() {
     ? ` data-module="${esc(route.id)}" data-module-action="${esc(moduleUi.autoAction)}"`
     : "";
   const refresh = `<button class="btn ghost icon-btn" data-action="refresh"${autoAction} title="Refresh" aria-label="Refresh">${icon("refresh", 16)}</button>`;
-  const addHost = route.name === "overview" ? `<a class="btn primary" href="#/hosts">Add host</a>` : "";
+  const pageActions = route.name === "hosts"
+    ? `<button class="btn primary" type="button" data-action="host-new">Add host</button>`
+    : route.name === "overview"
+      ? `<a class="btn primary" href="#/hosts">Add host</a>`
+      : "";
   const moduleActions = route.name === "module" ? modulePageActions(route.id) : "";
   const headRight = el("head-right");
-  headRight.innerHTML = `<span id="op-status" class="op-status" role="status" aria-live="polite" hidden></span>` + refresh + moduleActions + addHost;
+  headRight.innerHTML = `<span id="op-status" class="op-status" role="status" aria-live="polite" hidden></span>` + refresh + moduleActions + pageActions;
   applyMaintenanceGate(headRight);
 
   // Module side panels scroll internally; keep that position across re-renders

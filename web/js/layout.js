@@ -1,5 +1,29 @@
 import { esc } from "./util.js";
 
+function row(main, actions = "", opts = {}) {
+  const { clickable = false, attrs = "", cls = "" } = opts;
+  const content = clickable
+    ? `<button type="button" class="row-main" ${attrs}>${main}</button>`
+    : `<div class="row-main">${main}</div>`;
+  const rail = actions ? `<div class="row-actions">${actions}</div>` : "";
+  return `<div class="row${cls ? ` ${cls}` : ""}">${content}${rail}</div>`;
+}
+
+// Flush, full-height segment for a row's action rail.
+function rowAction(label, attrs = "", cls = "") {
+  return `<button class="row-action${cls ? ` ${cls}` : ""}" type="button" ${attrs}>${esc(label)}</button>`;
+}
+
+function tabBar(items, active, action) {
+  return `<div class="subtabs">${items
+    .map(([id, label]) => `<button class="subtab ${id === active ? "active" : ""}" type="button" data-action="${esc(action)}" data-tab="${esc(id)}">${esc(label)}</button>`)
+    .join("")}</div>`;
+}
+
+function errorSection(message) {
+  return section("Last action", `<div class="warnbox">${esc(message)}</div>`);
+}
+
 function section(title, body, opts = {}) {
   const { note = "", action = "", cls = "" } = opts;
   const head = (title || note || action)
@@ -23,10 +47,8 @@ function panelEmpty(title, note = "") {
 }
 
 function driftRow({ label, tag = "", detail = "", actions = "" }) {
-  return `<div class="drift-row">
-    <div class="grow"><div class="strong">${esc(label)}${tag ? ` <span class="tag">${esc(tag)}</span>` : ""}</div><div class="muted small">${esc(detail)}</div></div>
-    ${actions ? `<div class="action-row">${actions}</div>` : ""}
-  </div>`;
+  const main = `<div class="strong">${esc(label)}${tag ? ` <span class="tag">${esc(tag)}</span>` : ""}</div><div class="muted small">${esc(detail)}</div>`;
+  return row(main, actions);
 }
 
 function driftList(rows, opts = {}) {
@@ -43,4 +65,4 @@ function splitSide(main, side) {
   return `<div class="split split-side"><div class="split-col">${main}</div><div class="split-aside">${side}</div></div>`;
 }
 
-export { section, panel, panelEmpty, splitList, splitSide, driftRow, driftList };
+export { section, panel, panelEmpty, splitList, splitSide, driftRow, driftList, row, rowAction, tabBar, errorSection };

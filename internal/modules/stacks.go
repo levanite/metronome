@@ -1591,7 +1591,7 @@ func PreflightDeployment(st *store.Store, cfg StacksConfig, dep Deployment) erro
 		return apperr.New(400, "deployment references unknown template %q", dep.Template)
 	}
 	if strings.TrimSpace(StackCompose(st, dep.Template)) == "" {
-		return apperr.New(400, "template has no Compose file; add one under Configurations")
+		return apperr.New(400, "template is empty; edit it in the Templates tab")
 	}
 	if len(dep.Targets) == 0 {
 		return apperr.New(400, "deployment has no targets; select at least one host or group")

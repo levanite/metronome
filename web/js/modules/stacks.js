@@ -1,7 +1,7 @@
 import { state, modState, modUi } from "../state.js";
 import { asArray, esc, timeAgo, fmtBytes } from "../util.js";
-import { section, panel, panelEmpty, splitList } from "../layout.js";
-import { openModal, closeModal } from "../modal.js";
+import { section, panel, panelEmpty, splitList, row, rowAction, tabBar, errorSection } from "../layout.js";
+import { openModal } from "../modal.js";
 import { api, apiStream } from "../api.js";
 
 const SYSTEM_NETWORKS = new Set(["bridge", "host", "none", "podman"]);
@@ -9,7 +9,7 @@ const DEPLOYMENT_TABS = [
   ["overview", "Overview"],
   ["containers", "Containers"],
   ["images", "Images"],
-  ["config", "Configurations"],
+  ["config", "Templates"],
   ["networks", "Networks"],
   ["volumes", "Volumes"],
   ["settings", "Settings"],
@@ -20,11 +20,6 @@ export function viewStacks() {
   const ms = modState("stacks");
   const ui = modUi("stacks");
   if (!ui.tab) ui.tab = "overview";
-  const tabs = DEPLOYMENT_TABS
-    .map(([id, label]) => `<button class="subtab ${ui.tab === id ? "active" : ""}" type="button" data-action="container-tab" data-tab="${id}">${label}</button>`)
-    .join("");
-  const updated = ms.updatedAt ? `<p class="muted small">Updated ${esc(timeAgo(ms.updatedAt))}</p>` : "";
-  const warn = ms.error ? `<div class="warnbox">${esc(ms.error)}</div>` : "";
   let body;
   if (ui.tab === "config") body = configView();
   else if (ui.tab === "containers") body = containersView(ms);
@@ -33,7 +28,7 @@ export function viewStacks() {
   else if (ui.tab === "volumes") body = resourceView("volume", ms);
   else if (ui.tab === "settings") body = settingsView(ms);
   else body = overviewView(ms);
-  return `<div class="subtabs">${tabs}</div>${updated}${warn}${body}`;
+  return `${tabBar(DEPLOYMENT_TABS, ui.tab, "container-tab")}${ms.error ? errorSection(ms.error) : ""}${inlineOperationSlot()}${body}`;
 }
 
 /* ---------------- Overview ---------------- */
@@ -45,7 +40,6 @@ function overviewView(ms) {
     ? deployments.map((dep) => deploymentRow(dep, ms)).join("")
     : `<p class="empty small">No stacks yet. Deploy one to get started.</p>`;
   const main = section("Deployments", `<p class="hint">Live projects on each target host. Change a deployment and choose Save &amp; redeploy to apply it; Stop keeps volumes.</p>
-    ${inlineOperationSlot()}
     ${runResult(ui)}
     <div class="deployment-list">${rows}</div>
     ${unmanagedSection(ms)}`, {
@@ -75,24 +69,20 @@ function deploymentRow(dep, ms) {
   const envs = asArray(dep.envFiles);
   const canRun = asArray(dep.hostIds).length > 0;
   const drifted = status.overall === "Drifted";
-  return `<div class="deployment-row">
-    <div class="grow">
-      <div class="deployment-title">
-        <span class="strong">${esc(dep.name)}</span>
-        <span class="tag mono">${esc(dep.templateName || dep.template || "template")}</span>
-        <span class="pill ${status.tone}">${esc(status.overall)}</span>
-      </div>
-      <div class="muted small">${envs.length ? `env: ${envs.map(esc).join(", ")}` : "no env files"}</div>
-      <div class="deployment-hosts">${chips}</div>
+  const main = `<div class="deployment-title">
+      <span class="strong">${esc(dep.name)}</span>
+      <span class="tag mono">${esc(dep.templateName || dep.template || "template")}</span>
+      <span class="pill ${status.tone}">${esc(status.overall)}</span>
     </div>
-    <div class="action-row">
-      ${runForm("down", dep.id, "Stop", "xs ghost", ms.loading || !canRun)}
-      ${drifted ? `<button class="btn xs primary" type="button" data-action="container-deployment-redeploy" data-id="${esc(dep.id)}" ${ms.loading ? "disabled" : ""} title="Re-deploy to fix missing hosts">Fix</button>` : ""}
-      <button class="btn xs" type="button" data-action="container-deployment-containers" data-id="${esc(dep.id)}">Manage containers</button>
-      <button class="btn xs" type="button" data-action="container-deployment-edit" data-id="${esc(dep.id)}">Edit</button>
-      <button class="btn xs danger" type="button" data-action="container-deployment-delete" data-id="${esc(dep.id)}">Delete</button>
-    </div>
-  </div>`;
+    <div class="muted small">${envs.length ? `env: ${envs.map(esc).join(", ")}` : "no env files"}</div>
+    <div class="deployment-hosts">${chips}</div>`;
+  const actions = [
+    runForm("down", dep.id, "Stop", "", ms.loading || !canRun),
+    drifted ? rowAction("Fix", `data-action="container-deployment-redeploy" data-id="${esc(dep.id)}" ${ms.loading ? "disabled" : ""} title="Re-deploy to fix missing hosts"`, "primary") : "",
+    rowAction("Manage containers", `data-action="container-deployment-containers" data-id="${esc(dep.id)}"`),
+    rowAction("Delete", `data-action="container-deployment-delete" data-id="${esc(dep.id)}"`, "danger"),
+  ].join("");
+  return row(main, actions, { clickable: true, attrs: `data-action="container-deployment-edit" data-id="${esc(dep.id)}"` });
 }
 
 function unmanagedSection(ms) {
@@ -165,10 +155,10 @@ function resourceCard(kind, resources, key, addLabel) {
       if (!items.length && !h.error) return "";
       const rows = items
         .map(
-          (item) => `<div class="resource-row">
-            <div class="grow"><div class="mono small">${esc(item.name)}</div>${item.driver ? `<div class="muted small">${esc(item.driver)}</div>` : ""}</div>
-            <button class="btn xs ghost" type="button" title="Delete ${esc(kind)}" data-action="container-resource-delete" data-kind="${esc(kind)}" data-host="${esc(h.hostId)}" data-name="${esc(item.name)}" data-id="${esc(item.id || "")}">Delete</button>
-          </div>`
+          (item) => row(
+            `<div class="mono small">${esc(item.name)}</div>${item.driver ? `<div class="muted small">${esc(item.driver)}</div>` : ""}`,
+            rowAction("Delete", `title="Delete ${esc(kind)}" data-action="container-resource-delete" data-kind="${esc(kind)}" data-host="${esc(h.hostId)}" data-name="${esc(item.name)}" data-id="${esc(item.id || "")}"`, "danger")
+          )
         )
         .join("");
       return `<div class="resource-host">
@@ -179,7 +169,7 @@ function resourceCard(kind, resources, key, addLabel) {
     })
     .join("");
   return section(title, blocks || `<p class="empty small">Scan a host to list ${title.toLowerCase()}.</p>`, {
-    action: `<button class="btn xs" type="button" data-action="container-resource-add" data-kind="${esc(kind)}">${esc(addLabel)}</button>`,
+    action: `<button class="btn primary" type="button" data-action="container-resource-add" data-kind="${esc(kind)}">${esc(addLabel)}</button>`,
   });
 }
 
@@ -299,7 +289,7 @@ function containerDetailHTML(host, c) {
     <div class="kv"><span>Image</span><span class="mono">${esc(c.image || "unknown")}</span></div>
     <div class="kv"><span>Project</span><span>${projectDetail}</span></div>
     ${created ? `<div class="kv"><span>Created</span><span>${esc(created)}</span></div>` : ""}
-    ${actions}${note}${containerLogsHTML(host, c)}`);
+    ${actions}${note}${containerLogsHTML(host, c)}`, "container-detail");
 }
 
 function containerDetail(ms, resources) {
@@ -539,7 +529,7 @@ function imagesView(ms) {
       </div>`;
     })
     .join("");
-  return inlineOperationSlot() + `<p class="hint">Images reported by each host's daemon. Delete removes one image from that host; prune removes every image not used by a container.</p>` +
+  return `<p class="hint">Images reported by each host's daemon. Delete removes one image from that host; prune removes every image not used by a container.</p>` +
     section("Images", blocks || `<p class="empty small">Scan a host to list images.</p>`);
 }
 
@@ -551,13 +541,11 @@ function imageRow(host, img) {
   const created = Number(img.created) > 0 ? timeAgo(new Date(Number(img.created) * 1000).toISOString()) : "";
   const used = Number(img.containers) > 0 ? ` &middot; used by ${esc(img.containers)} container${Number(img.containers) === 1 ? "" : "s"}` : "";
   const ref = tags.length ? tags[0] : img.id;
-  return `<div class="resource-row">
-    <div class="grow">
-      <div class="mono small image-ref">${esc(label)}</div>
-      <div class="muted small">${esc(shortId)}${size ? ` &middot; ${esc(size)}` : ""}${created ? ` &middot; ${esc(created)}` : ""}${used}</div>
-    </div>
-    <button class="btn xs ghost" type="button" title="Delete image" data-action="container-image-delete" data-host="${esc(host.hostId)}" data-image="${esc(ref)}" data-label="${esc(label)}">Delete</button>
-  </div>`;
+  return row(
+    `<div class="mono small image-ref">${esc(label)}</div>
+    <div class="muted small">${esc(shortId)}${size ? ` &middot; ${esc(size)}` : ""}${created ? ` &middot; ${esc(created)}` : ""}${used}</div>`,
+    rowAction("Delete", `title="Delete image" data-action="container-image-delete" data-host="${esc(host.hostId)}" data-image="${esc(ref)}" data-label="${esc(label)}"`, "danger")
+  );
 }
 
 export function openImagePull(hostId = "") {
@@ -586,7 +574,7 @@ export function openImagePull(hostId = "") {
   openModal({ owner: "containers", title: "Pull image", subtitle: "Pull an image onto one host.", body });
 }
 
-/* ---------------- Configurations ---------------- */
+/* ---------------- Templates ---------------- */
 
 function configView() {
   const templates = asArray(state.containers.templates);
@@ -595,17 +583,13 @@ function configView() {
     ? templates
         .map((t) => {
           const used = asArray(t.deployments);
-          const size = t.compose ? `${t.compose.split("\n").length} lines` : "no Compose file";
-          return `<div class="config-row">
-            <div class="grow">
-              <div class="strong">${esc(t.name)}</div>
-              <div class="muted small">${used.length ? `used by ${used.length} deployment${used.length === 1 ? "" : "s"}` : "unused"} &middot; ${size}</div>
-            </div>
-            <div class="action-row">
-              <button class="btn xs" type="button" data-action="container-template-edit" data-id="${esc(t.id)}">Edit</button>
-              <button class="btn xs danger" type="button" data-action="container-template-delete" data-id="${esc(t.id)}">Delete</button>
-            </div>
-          </div>`;
+          const size = t.compose ? `${t.compose.split("\n").length} lines` : "empty";
+          return row(
+            `<div class="strong">${esc(t.name)}</div>
+            <div class="muted small">${used.length ? `used by ${used.length} deployment${used.length === 1 ? "" : "s"}` : "unused"} &middot; ${size}</div>`,
+            rowAction("Delete", `data-action="container-template-delete" data-id="${esc(t.id)}"`, "danger"),
+            { clickable: true, attrs: `data-action="container-template-edit" data-id="${esc(t.id)}"` }
+          );
         })
         .join("")
     : `<p class="empty small">No templates yet.</p>`;
@@ -614,22 +598,18 @@ function configView() {
         .map((e) => {
           const used = asArray(e.deployments);
           const secrets = asArray(e.secrets).length;
-          return `<div class="config-row">
-            <div class="grow">
-              <div class="strong mono">${esc(e.name)}</div>
-              <div class="muted small">${esc(e.description || "no description")} &middot; ${used.length ? `used by ${used.length}` : "unused"} &middot; ${secrets} secret${secrets === 1 ? "" : "s"}${e.hasContent ? "" : " · empty"}</div>
-            </div>
-            <div class="action-row">
-              <button class="btn xs" type="button" data-action="container-env-edit" data-name="${esc(e.name)}">Edit</button>
-              <button class="btn xs danger" type="button" data-action="container-env-delete" data-name="${esc(e.name)}">Delete</button>
-            </div>
-          </div>`;
+          return row(
+            `<div class="strong mono">${esc(e.name)}</div>
+            <div class="muted small">${esc(e.description || "no description")} &middot; ${used.length ? `used by ${used.length}` : "unused"} &middot; ${secrets} secret${secrets === 1 ? "" : "s"}${e.hasContent ? "" : " · empty"}</div>`,
+            rowAction("Delete", `data-action="container-env-delete" data-name="${esc(e.name)}"`, "danger"),
+            { clickable: true, attrs: `data-action="container-env-edit" data-name="${esc(e.name)}"` }
+          );
         })
         .join("")
     : `<p class="empty small">No env files yet.</p>`;
   return `<div class="config-grid">
     ${section("Templates", `<div class="config-list">${tRows}</div>`, {
-      note: "Compose files. A deployment picks one template and adds env files.",
+      note: "Reusable Compose templates. A deployment picks one and adds env files.",
       action: `<button class="btn primary" type="button" data-action="container-template-new">New template</button>`,
     })}
     ${section("Env files", `<div class="config-list">${eRows}</div>`, {
@@ -659,7 +639,7 @@ export function openTemplateEditor(id) {
   const body = `<form class="container-template-form" data-id="${template ? esc(template.id) : ""}">
     <label>Name<input name="name" required value="${template ? esc(template.name) : ""}" placeholder="immich"></label>
     <p class="hint">The slug of the name becomes the template id. Renaming does not change deployments that use it.</p>
-    <label>Compose file<textarea class="stack-compose" name="compose" spellcheck="false" placeholder="services:&#10;  web:&#10;    image: nginx">${esc(template ? template.compose : "")}</textarea></label>
+    <label>Compose template<textarea class="stack-compose" name="compose" spellcheck="false" placeholder="services:&#10;  web:&#10;    image: nginx">${esc(template ? template.compose : "")}</textarea></label>
     <p class="hint">Deployment env files are written beside this file under their own names and merged into <span class="mono">stack.env</span> and <span class="mono">.env</span> for <span class="mono">${esc(placeholder("VAR"))}</span> interpolation. Use <span class="mono">env_file: stack.env</span> to pass the merged set into a container.</p>
     <div class="modal-actions">
       ${template ? `<button class="btn danger stack-delete-away" type="button" data-action="container-template-delete" data-id="${esc(template.id)}">Delete</button>` : ""}
@@ -667,7 +647,7 @@ export function openTemplateEditor(id) {
       <button class="btn primary" type="submit">${template ? "Save template" : "Create template"}</button>
     </div>
   </form>`;
-  openModal({ owner: "containers", title: template ? "Edit template" : "New template", subtitle: "A Compose file stored as a reusable template.", body, size: "lg" });
+  openModal({ owner: "containers", title: template ? "Edit template" : "New template", subtitle: "A reusable Compose template.", body, size: "lg" });
 }
 
 export async function openEnvEditor(name) {
@@ -709,12 +689,12 @@ export function openDeploymentEditor(id) {
       owner: "containers",
       title: "Deploy new",
       subtitle: "A template is required first.",
-      body: `<p class="muted">Create a template under Configurations, then deploy it here.</p><div class="modal-actions"><button class="btn ghost" type="button" data-modal-close>Close</button></div>`,
+      body: `<p class="muted">Create a template in the Templates tab, then deploy it here.</p><div class="modal-actions"><button class="btn ghost" type="button" data-modal-close>Close</button></div>`,
     });
     return;
   }
   const templateOptions = templates
-    .map((t) => `<option value="${esc(t.id)}" ${deployment && deployment.template === t.id ? "selected" : ""}>${esc(t.name)}${String(t.compose || "").trim() ? "" : " (no Compose file)"}</option>`)
+    .map((t) => `<option value="${esc(t.id)}" ${deployment && deployment.template === t.id ? "selected" : ""}>${esc(t.name)}${String(t.compose || "").trim() ? "" : " (empty)"}</option>`)
     .join("");
   const selectedEnvs = new Set(asArray(deployment && deployment.envFiles));
   const envChecks = asArray(state.containers.envFiles)
@@ -740,8 +720,8 @@ export function openDeploymentEditor(id) {
     <div class="stack-block">
       <div class="target-head"><span class="strong small">Env files</span><span class="muted small">Applied in list order; later files win</span></div>
       <p class="hint">Selected files fill <span class="mono">${esc(placeholder("VAR"))}</span> interpolation automatically. Use <span class="mono">env_file: stack.env</span> in the template to pass the merged set into the container.</p>
-      <div class="check-list">${envChecks || `<p class="muted small">No env files yet. Create one under Configurations.</p>`}</div>
-      <p class="hint">Secrets are attached to env files. Edit an env file under Configurations to add them.</p>
+      <div class="check-list">${envChecks || `<p class="muted small">No env files yet. Create one in the Templates tab.</p>`}</div>
+      <p class="hint">Secrets are attached to env files. Edit an env file in the Templates tab to add them.</p>
     </div>
     <div class="stack-block">
       <div class="target-head"><span class="strong small">Deploy options</span><span class="muted small">Applies to every deploy</span></div>
@@ -798,8 +778,8 @@ export function openResourceCreate(kind) {
 }
 
 export function runForm(action, deploymentId, label, cls, loading) {
-  return `<form class="stack-run-form" data-run="${esc(action)}" data-deployment-id="${esc(deploymentId)}">
-    <button class="btn ${esc(cls)}" type="submit" ${loading ? "disabled" : ""}>${esc(label)}</button>
+  return `<form class="row-action-form" data-run="${esc(action)}" data-deployment-id="${esc(deploymentId)}">
+    <button class="row-action${cls ? ` ${esc(cls)}` : ""}" type="submit" ${loading ? "disabled" : ""}>${esc(label)}</button>
   </form>`;
 }
 

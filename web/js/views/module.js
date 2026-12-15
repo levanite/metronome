@@ -1,6 +1,6 @@
 import { state, modState } from "../state.js";
 import { asArray, esc, options, emptyRow } from "../util.js";
-import { section } from "../layout.js";
+import { section, errorSection } from "../layout.js";
 
 function moduleField(field) {
   const label = esc(field.label || field.name);
@@ -31,7 +31,7 @@ function viewModuleGeneric(mod) {
 
   let result = "";
   if (ms.error) {
-    result = section("Result", `<div class="warnbox">${esc(ms.error)}</div>`);
+    result = errorSection(ms.error);
   } else if (ms.data !== null && ms.data !== undefined) {
     result = section("Result", `<pre class="module-result">${esc(JSON.stringify(ms.data, null, 2))}</pre>`);
   }

@@ -7,18 +7,11 @@ let current = null;
 let closeTimer = null;
 let confirmState = null;
 
-function render(animate = false) {
-  const root = el("modal-root");
-  if (!root) return;
-  if (!current) {
-    root.innerHTML = "";
-    document.body.classList.remove("modal-open");
-    return;
-  }
-  document.body.classList.add("modal-open");
+function mainOverlay(animate) {
+  if (!current) return "";
   const size = current.size === "lg" ? " lg" : "";
   const enter = animate ? " modal-enter" : "";
-  root.innerHTML = `<div class="modal-overlay${enter}">
+  return `<div class="modal-overlay${enter}">
     <div class="modal-backdrop" data-modal-close></div>
     <div class="modal-card${size}" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div class="modal-head">
@@ -33,12 +26,73 @@ function render(animate = false) {
   </div>`;
 }
 
-function openModal(next) {
-  if (confirmState && next.owner !== "confirm") {
-    const pending = confirmState;
-    confirmState = null;
-    pending.resolve(false);
+function confirmOverlay() {
+  if (!confirmState) return "";
+  const c = confirmState;
+  const expected = c.expected;
+  const body = `<div class="warnbox">${c.message}</div>
+    ${c.detail ? `<p class="muted small">${c.detail}</p>` : ""}
+    ${expected ? `<label>Type <span class="mono strong">${esc(expected)}</span> to confirm<input data-confirm-text autocomplete="off" spellcheck="false"></label>` : ""}
+    <div class="modal-actions">
+      <button class="btn ghost" type="button" data-confirm-cancel>Cancel</button>
+      <button class="btn danger" type="button" data-confirm-ok ${expected ? "disabled" : ""}>${esc(c.confirmLabel)}</button>
+    </div>`;
+  return `<div class="modal-overlay modal-confirm modal-enter">
+    <div class="modal-backdrop" data-confirm-cancel></div>
+    <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+      <div class="modal-head">
+        <div>
+          <div class="panel-title" id="confirm-title">${esc(c.title)}</div>
+          ${c.subtitle ? `<div class="muted small">${esc(c.subtitle)}</div>` : ""}
+        </div>
+        <button class="btn xs ghost" type="button" data-confirm-cancel>Close</button>
+      </div>
+      <div class="modal-body">${body}</div>
+    </div>
+  </div>`;
+}
+
+function slot(name) {
+  const root = el("modal-root");
+  if (!root) return null;
+  let node = root.querySelector(`.modal-slot-${name}`);
+  if (!node) {
+    node = document.createElement("div");
+    node.className = `modal-slot modal-slot-${name}`;
+    root.appendChild(node);
   }
+  return node;
+}
+
+function syncBodyLock() {
+  const root = el("modal-root");
+  const hasOverlay = Boolean(root && root.querySelector(".modal-overlay"));
+  document.body.classList.toggle("modal-open", hasOverlay);
+  if (!hasOverlay && root) root.innerHTML = "";
+}
+
+function renderMain(animate = false) {
+  const node = slot("main");
+  if (!node) return;
+  node.innerHTML = current ? mainOverlay(animate) : "";
+  syncBodyLock();
+}
+
+function renderConfirm() {
+  const node = slot("confirm");
+  if (!node) return;
+  node.innerHTML = confirmState ? confirmOverlay() : "";
+  syncBodyLock();
+}
+
+function dropConfirm(value) {
+  const pending = confirmState;
+  if (!pending) return;
+  confirmState = null;
+  pending.resolve(value);
+}
+
+function openModal(next) {
   if (
     current &&
     current.owner === next.owner &&
@@ -50,32 +104,38 @@ function openModal(next) {
     current.onClose = next.onClose;
     return;
   }
+  if (confirmState) {
+    dropConfirm(false);
+    renderConfirm();
+  }
   clearTimeout(closeTimer);
   closeTimer = null;
   const wasOpen = Boolean(current);
   current = next;
-  render(!wasOpen);
+  renderMain(!wasOpen);
 }
 
 function closeModal() {
   const closed = current;
-  if (!closed) return;
+  if (!closed && !confirmState) return;
   current = null;
-  if (closed.onClose) closed.onClose();
+  dropConfirm(false);
+  if (closed && closed.onClose) closed.onClose();
+  renderConfirm();
 
-  const root = el("modal-root");
-  const overlay = root && root.querySelector(".modal-overlay");
+  const node = slot("main");
+  const overlays = node ? node.querySelectorAll(".modal-overlay") : [];
   const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (!overlay || reduceMotion) {
-    render();
+  if (!overlays.length || reduceMotion) {
+    renderMain();
     return;
   }
   // Keep the shell mounted briefly so the exit animation can play, then clear.
-  overlay.classList.add("modal-leave");
+  overlays.forEach((overlay) => overlay.classList.add("modal-leave"));
   clearTimeout(closeTimer);
   closeTimer = setTimeout(() => {
     closeTimer = null;
-    if (!current) render();
+    if (!current) renderMain();
   }, 160);
 }
 
@@ -101,70 +161,58 @@ function confirmModal(opts = {}) {
       previous.resolve(false);
     }
     const expected = String(requireText || "");
-    const body = `
-      <div class="warnbox">${message}</div>
-      ${detail ? `<p class="muted small">${detail}</p>` : ""}
-      ${expected ? `<label>Type <span class="mono strong">${esc(expected)}</span> to confirm<input data-confirm-text autocomplete="off" spellcheck="false"></label>` : ""}
-      <div class="modal-actions">
-        <button class="btn ghost" type="button" data-confirm-cancel>Cancel</button>
-        <button class="btn danger" type="button" data-confirm-ok ${expected ? "disabled" : ""}>${esc(confirmLabel)}</button>
-      </div>`;
-    confirmState = { resolve, expected };
-    openModal({
-      owner: "confirm",
-      title,
-      subtitle,
-      body,
-      size: "",
-      onClose: () => {
-        if (confirmState && confirmState.resolve === resolve) {
-          confirmState = null;
-          resolve(false);
-        }
-      },
-    });
+    confirmState = { resolve, expected, title, subtitle, message, detail, confirmLabel };
+    clearTimeout(closeTimer);
+    closeTimer = null;
+    renderConfirm();
     setTimeout(() => {
       const root = el("modal-root");
-      const input = root && root.querySelector("[data-confirm-text]");
+      const card = root && root.querySelector(".modal-confirm");
+      const input = card && card.querySelector("[data-confirm-text]");
       if (input) {
         input.focus();
         return;
       }
-      const ok = root && root.querySelector("[data-confirm-ok]");
+      const ok = card && card.querySelector("[data-confirm-ok]");
       if (ok && !ok.disabled) ok.focus();
     }, 0);
   });
 }
 
 function finishConfirm(value) {
-  if (!confirmState) return;
   const pending = confirmState;
+  if (!pending) return;
   confirmState = null;
-  closeModal();
+  renderConfirm();
   pending.resolve(value);
 }
 
 document.addEventListener("click", (event) => {
-  if (event.target.closest("[data-modal-close]")) {
-    closeModal();
+  if (confirmState) {
+    if (event.target.closest("[data-confirm-cancel]")) {
+      finishConfirm(false);
+      return;
+    }
+    const ok = event.target.closest("[data-confirm-ok]");
+    if (ok && !ok.disabled) {
+      finishConfirm(true);
+      return;
+    }
     return;
   }
-  if (!confirmState) return;
-  if (event.target.closest("[data-confirm-cancel]")) {
-    finishConfirm(false);
-    return;
-  }
-  const ok = event.target.closest("[data-confirm-ok]");
-  if (ok && !ok.disabled) finishConfirm(true);
+  if (event.target.closest("[data-modal-close]")) closeModal();
 });
 document.addEventListener("input", (event) => {
   if (!confirmState || !event.target.matches("[data-confirm-text]")) return;
   const root = el("modal-root");
-  const ok = root && root.querySelector("[data-confirm-ok]");
+  const card = root && root.querySelector(".modal-confirm");
+  const ok = card && card.querySelector("[data-confirm-ok]");
   if (ok) ok.disabled = event.target.value !== confirmState.expected;
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && current) closeModal();
+  if (event.key !== "Escape") return;
+  if (confirmState) finishConfirm(false);
+  else if (current) closeModal();
 });
 window.addEventListener("hashchange", () => closeModal());
 

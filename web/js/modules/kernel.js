@@ -1,6 +1,6 @@
 import { state, modState, modUi } from "../state.js";
 import { asArray, esc } from "../util.js";
-import { section, panel, panelEmpty, splitList, driftRow, driftList } from "../layout.js";
+import { section, panel, panelEmpty, splitList, driftRow, driftList, errorSection, rowAction } from "../layout.js";
 
 export function viewKernel() {
   const ms = modState("kernel");
@@ -9,7 +9,7 @@ export function viewKernel() {
   if (ms.error && !ms.data) return `<div class="card"><div class="warnbox">${esc(ms.error)}</div></div>`;
   if (!ms.data) return `<div class="card"><p class="empty">No data yet.</p></div>`;
 
-  const errBox = ms.error ? section("Last action", `<div class="warnbox">${esc(ms.error)}</div>`) : "";
+  const errBox = ms.error ? errorSection(ms.error) : "";
   return errBox + kernelDrift(ms.data) + splitList(kernelListView(ms.data), kernelMain(ms.data));
 }
 
@@ -100,7 +100,8 @@ function kernelDriftRow(scope, id, label, diff) {
       ].filter(Boolean).join(" · ")
     : "could not compare";
   const actions = diff
-    ? `<button class="btn xs" data-action="kernel-drift-apply" data-scope="${scope}" data-id="${esc(id)}">Apply saved</button><button class="btn xs ghost" data-action="kernel-drift-adopt" data-scope="${scope}" data-id="${esc(id)}">Save actual</button>`
+    ? rowAction("Apply saved", `data-action="kernel-drift-apply" data-scope="${esc(scope)}" data-id="${esc(id)}"`) +
+      rowAction("Save actual", `data-action="kernel-drift-adopt" data-scope="${esc(scope)}" data-id="${esc(id)}"`)
     : "";
   return driftRow({ label, tag: scope, detail, actions });
 }

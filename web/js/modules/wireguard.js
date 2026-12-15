@@ -1,6 +1,6 @@
 import { state, modState, modUi } from "../state.js";
 import { asArray, esc, short, copyButton, options } from "../util.js";
-import { section, panel, panelEmpty, splitSide, driftRow, driftList } from "../layout.js";
+import { section, panel, panelEmpty, splitSide, driftRow, driftList, errorSection, rowAction } from "../layout.js";
 import { openModal, closeModal, modalOpen } from "../modal.js";
 
 function viewWireGuard() {
@@ -14,7 +14,7 @@ function viewWireGuard() {
   } else if (ms.error && !ms.data) {
     body += `<div class="card"><div class="warnbox">${esc(ms.error)}</div></div>`;
   } else if (ms.data) {
-    if (ms.error) body += section("Last action", `<div class="warnbox">${esc(ms.error)}</div>`);
+    if (ms.error) body += errorSection(ms.error);
     body += wireGuardBody(ms.data);
   } else {
     body += `<div class="card"><p class="empty">No discovery data yet.</p></div>`;
@@ -206,10 +206,10 @@ function wgDrift(data) {
 function wgDriftRow(label, detail, canAdd, hostId, iface, needsConfig = false) {
   const actions = [];
   if (canAdd) {
-    actions.push(`<button class="btn xs" data-action="wireguard-drift-adopt" data-host="${esc(hostId || "")}" data-interface="${esc(iface || "")}">Add missing</button>`);
+    actions.push(rowAction("Add missing", `data-action="wireguard-drift-adopt" data-host="${esc(hostId || "")}" data-interface="${esc(iface || "")}"`));
   }
   if (needsConfig) {
-    actions.push(`<button class="btn xs ghost" data-action="open-config">Open config</button>`);
+    actions.push(rowAction("Open config", `data-action="open-config"`));
   }
   return driftRow({ label, detail, actions: actions.join("") });
 }
@@ -538,8 +538,8 @@ function wgProvisionForm(p, target) {
       <label>PostDown<textarea name="postDown" rows="3" spellcheck="false" placeholder="nft delete table inet metronome">${esc(p.postDown || "")}</textarea></label>
     </details>
     <div class="modal-actions">
-      <button class="btn primary" type="submit" ${canProvision && !p.submitting ? "" : "disabled"}>${p.submitting ? "Provisioning..." : "Provision host"}</button>
       <button class="btn ghost" type="button" data-modal-close>Cancel</button>
+      <button class="btn primary" type="submit" ${canProvision && !p.submitting ? "" : "disabled"}>${p.submitting ? "Provisioning..." : "Provision host"}</button>
     </div>
   </form>`;
 }
@@ -572,9 +572,9 @@ function syncAdoptModal(p, data) {
     ${target}
     ${p.loading ? `<p class="muted">Scanning the network...</p>` : preview}
     <div class="modal-actions">
+      <button class="btn ghost" type="button" data-modal-close>Cancel</button>
       <button class="btn" type="submit" value="preview" ${p.loading || !p.hostId || !p.interface ? "disabled" : ""}>${p.preview ? "Refresh preview" : "Preview"}</button>
       <button class="btn primary" type="submit" value="adopt" ${p.loading || !p.preview ? "disabled" : ""}>Add to config</button>
-      <button class="btn ghost" type="button" data-modal-close>Cancel</button>
     </div>`;
   openModal({
     owner: "wireguard-adopt",

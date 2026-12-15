@@ -74,9 +74,11 @@ deployment.
 ## Pages
 
 - **Overview** shows deployments with per-host status and any Compose projects on
-  the hosts that no deployment manages. **Deploy new** saves the deployment and
-  deploys it in one step. A deployment whose Compose project is missing from a
-  reachable target shows **Drifted** with a **Fix** button next to **Stop**.
+  the hosts that no deployment manages. Clicking a deployment opens its edit
+  modal; **Stop**, **Fix**, **Manage containers**, and **Delete** sit in the
+  action rail outside it. **Deploy new** saves the deployment and deploys it in
+  one step. A deployment whose Compose project is missing from a reachable
+  target shows **Drifted** with a **Fix** button next to **Stop**.
 - **Containers** lists every container on each host. Selecting one opens a
   management panel with its state, image, Compose project, and start, stop,
   restart, and delete actions. Deleting a container that belongs to a Compose
@@ -85,9 +87,10 @@ deployment.
   image reference and streams pull progress in the header. Prune unused removes
   every image not used by a container on that host, and Delete removes one image.
   The daemon refuses to delete an image in use.
-- **Configurations** lists templates and shared env files. Both are edited in
-  modals. A template that is used by a deployment cannot be deleted; deleting an
-  env file removes it from every deployment that used it.
+- **Templates** lists Compose templates and shared env files. Clicking a row opens
+  its editor modal; **Delete** sits in the action rail outside it. A template
+  that is used by a deployment cannot be deleted; deleting an env file removes it
+  from every deployment that used it.
 - **Networks** and **Volumes** list what each host's daemon reports, with add and
   delete actions. The daemon refuses to delete one that is still in use; the
   engine's built-in networks are hidden.
@@ -232,7 +235,7 @@ discovery instead of waiting for the next interval.
 ## Secrets
 
 Secrets belong to an env file, not to the whole module. Add them in the env file
-editor under **Configurations**; each has a name (the env key), an optional
+editor in the **Templates** tab; each has a name (the env key), an optional
 description, and a value.
 
 - The value is encrypted in `vault.json` and never returned by the API.
@@ -253,7 +256,7 @@ non-secret config; only the value is in the vault.
 
 ## Env files
 
-Env files are edited under **Configurations**. A name must end in `.env` and is
+Env files are edited in the **Templates** tab. A name must end in `.env` and is
 unique across the module. `stack.env` and `.env` are reserved for the generated
 merged file. Renaming updates every deployment that references the file.
 
