@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"metronome/internal/apperr"
@@ -200,6 +201,27 @@ func parseDeploymentInput(r *http.Request) (stacks.DeploymentInput, error) {
 		PullAlways:  in.PullAlways,
 		StopRemoved: in.StopRemoved,
 	}, nil
+}
+
+func parseContainerLogs(r *http.Request) stacks.ContainerLogsInput {
+	q := r.URL.Query()
+	tail := 200
+	if v := strings.TrimSpace(q.Get("tail")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			tail = n
+		}
+	}
+	if tail < 1 {
+		tail = 200
+	}
+	if tail > 2000 {
+		tail = 2000
+	}
+	return stacks.ContainerLogsInput{
+		HostID: strings.TrimSpace(q.Get("hostId")),
+		ID:     strings.TrimSpace(q.Get("id")),
+		Tail:   tail,
+	}
 }
 
 func parseResource(r *http.Request) (stacks.ResourceInput, error) {

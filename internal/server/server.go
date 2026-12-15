@@ -166,6 +166,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/stacks/resources/images/delete", s.handle(s.deleteImage))
 	s.mux.HandleFunc("POST /api/stacks/resources/images/prune", s.handle(s.pruneImages))
 	s.mux.HandleFunc("POST /api/stacks/resources/containers/action", s.handle(s.containerAction))
+	s.mux.HandleFunc("GET /api/stacks/resources/containers/logs", s.handle(s.containerLogs))
 	s.mux.HandleFunc("GET /api/config", s.handle(s.getConfig))
 	s.mux.HandleFunc("PUT /api/config", s.handle(s.putConfig))
 	s.mux.HandleFunc("GET /api/config/files", s.handle(s.getConfigFiles))

@@ -1,7 +1,7 @@
 import { state, modState, modUi } from "../state.js";
 import { asArray, esc, timeAgo, fmtBytes } from "../util.js";
 import { section, panel, panelEmpty, splitList } from "../layout.js";
-import { openModal, closeModal } from "../modal.js";
+import { openModal, closeModal, modalOpen } from "../modal.js";
 import { api } from "../api.js";
 
 const SYSTEM_NETWORKS = new Set(["bridge", "host", "none", "podman"]);
@@ -16,6 +16,7 @@ const DEPLOYMENT_TABS = [
 ];
 
 export function viewStacks() {
+  syncContainerModals();
   const ms = modState("stacks");
   const ui = modUi("stacks");
   if (!ui.tab) ui.tab = "overview";
@@ -87,6 +88,7 @@ function deploymentRow(dep, ms) {
     <div class="action-row">
       ${runForm("down", dep.id, "Stop", "xs ghost", ms.loading || !canRun)}
       ${drifted ? `<button class="btn xs primary" type="button" data-action="container-deployment-redeploy" data-id="${esc(dep.id)}" ${ms.loading ? "disabled" : ""} title="Re-deploy to fix missing hosts">Fix</button>` : ""}
+      <button class="btn xs" type="button" data-action="container-deployment-containers" data-id="${esc(dep.id)}">Manage containers</button>
       <button class="btn xs" type="button" data-action="container-deployment-edit" data-id="${esc(dep.id)}">Edit</button>
       <button class="btn xs danger" type="button" data-action="container-deployment-delete" data-id="${esc(dep.id)}">Delete</button>
     </div>
@@ -205,28 +207,44 @@ function containersView(ms) {
   return splitList(left, containerDetail(ms, resources));
 }
 
-function containerListItem(host, c) {
-  const ui = modUi("stacks");
-  const selected = ui.containerHost === host.hostId && ui.containerId === c.id;
-  const st = String(c.state || "unknown");
+function containerItemHTML(host, c, opts = {}) {
+  const { scope = "page", selected = false } = opts;
+  const st = String(c.state || "unknown").toLowerCase();
   const tone = st === "running" ? "up" : st === "paused" || st === "restarting" ? "unknown" : "down";
   const project = c.project ? `project ${c.project}${c.service ? `/${c.service}` : ""}` : "standalone";
-  return `<button class="pick-item ${selected ? "active" : ""}" type="button" data-container-host="${esc(host.hostId)}" data-container-id="${esc(c.id)}">
+  return `<button class="pick-item ${selected ? "active" : ""}" type="button" data-container-scope="${esc(scope)}" data-container-host="${esc(host.hostId)}" data-container-id="${esc(c.id)}">
     <div class="disk-host-row-top"><span class="strong">${esc(c.name)}</span><span class="pill ${tone}">${esc(st)}</span></div>
     <div class="muted small mono container-ref">${esc(c.image || "")}</div>
     <div class="disk-host-row-meta small muted">${esc(c.status || st)} &middot; ${esc(project)}</div>
   </button>`;
 }
 
-function containerDetail(ms, resources) {
+function containerListItem(host, c) {
   const ui = modUi("stacks");
-  if (!ui.containerHost || !ui.containerId) {
-    return panelEmpty("Select a container to manage it.", "Containers in a Compose project cannot be deleted here; remove them from their deployment.");
+  const selected = ui.containerHost === host.hostId && ui.containerId === c.id;
+  return containerItemHTML(host, c, { scope: "page", selected });
+}
+
+// containerListHTML is the shared container picker used inside modals: entries
+// are grouped by host and select through the same data attributes as the page.
+function containerListHTML(entries, opts = {}) {
+  const { scope = "modal", selectedHost = "", selectedId = "", empty = `<p class="empty small">No containers.</p>` } = opts;
+  const groups = new Map();
+  for (const entry of entries) {
+    if (!entry || !entry.container) continue;
+    if (!groups.has(entry.hostId)) groups.set(entry.hostId, { hostId: entry.hostId, hostName: entry.hostName, containers: [] });
+    groups.get(entry.hostId).containers.push(entry.container);
   }
-  const host = resources.find((h) => h.hostId === ui.containerHost);
-  const c = host && asArray(host.containers).find((item) => item.id === ui.containerId);
-  if (!host || !c) return panelEmpty("Container not found.", "Run a scan to refresh the list.");
-  const st = String(c.state || "unknown");
+  if (!groups.size) return empty;
+  return [...groups.values()].map((group) => `<div class="resource-host">
+      <div class="strong small">${esc(group.hostName || group.hostId)}</div>
+      <div class="pick">${group.containers.map((c) => containerItemHTML(group, c, { scope, selected: selectedHost === group.hostId && selectedId === c.id })).join("")}</div>
+    </div>`).join("");
+}
+
+function containerDetailHTML(host, c, opts = {}) {
+  const { scope = "page" } = opts;
+  const st = String(c.state || "unknown").toLowerCase();
   const tone = st === "running" ? "up" : st === "paused" || st === "restarting" ? "unknown" : "down";
   const running = st === "running" || st === "restarting";
   const stopped = st === "exited" || st === "created" || st === "dead";
@@ -235,11 +253,13 @@ function containerDetail(ms, resources) {
     ? `<span class="tag">${esc(project)}${c.service ? ` / ${esc(c.service)}` : ""}</span>`
     : `<span class="muted">standalone</span>`;
   const created = c.created ? timeAgo(new Date(c.created * 1000).toISOString()) : "";
-  const attrs = `data-host="${esc(host.hostId)}" data-id="${esc(c.id)}" data-name="${esc(c.name)}"`;
+  const attrs = `data-host="${esc(host.hostId)}" data-id="${esc(c.id)}" data-name="${esc(c.name)}" data-scope="${esc(scope)}"`;
+  const logAttrs = `data-host="${esc(host.hostId)}" data-id="${esc(c.id)}" data-name="${esc(c.name)}" data-hostname="${esc(host.hostName || "")}"`;
   const actions = `<div class="action-row">
     <button class="btn xs" type="button" data-action="container-action" data-op="start" ${attrs} ${running ? "disabled" : ""}>Start</button>
     <button class="btn xs" type="button" data-action="container-action" data-op="stop" ${attrs} ${stopped ? "disabled" : ""}>Stop</button>
     <button class="btn xs" type="button" data-action="container-action" data-op="restart" ${attrs} ${stopped ? "disabled" : ""}>Restart</button>
+    <button class="btn xs ghost" type="button" data-action="container-logs" ${logAttrs}>View logs</button>
     <button class="btn xs danger" type="button" data-action="container-action" data-op="delete" ${attrs} ${project ? `disabled title="Part of Compose project ${esc(project)}"` : ""}>Delete</button>
   </div>`;
   const note = project
@@ -257,6 +277,130 @@ function containerDetail(ms, resources) {
     <div class="kv"><span>Project</span><span>${projectDetail}</span></div>
     ${created ? `<div class="kv"><span>Created</span><span>${esc(created)}</span></div>` : ""}
     ${actions}${note}`);
+}
+
+function containerDetail(ms, resources) {
+  const ui = modUi("stacks");
+  if (!ui.containerHost || !ui.containerId) {
+    return panelEmpty("Select a container to manage it.", "Containers in a Compose project cannot be deleted here; remove them from their deployment.");
+  }
+  const host = resources.find((h) => h.hostId === ui.containerHost);
+  const c = host && asArray(host.containers).find((item) => item.id === ui.containerId);
+  if (!host || !c) return panelEmpty("Container not found.", "Run a scan to refresh the list.");
+  return containerDetailHTML(host, c, { scope: "page" });
+}
+
+/* ---------------- Manage containers & logs ---------------- */
+
+function deploymentContainerEntries(dep, ms) {
+  const hostIds = new Set(asArray(dep.hostIds));
+  const out = [];
+  for (const host of asArray(ms.data && ms.data.resources)) {
+    if (!host || !hostIds.has(host.hostId)) continue;
+    for (const c of asArray(host.containers)) {
+      if (c && c.project === dep.id) out.push({ hostId: host.hostId, hostName: host.hostName, container: c });
+    }
+  }
+  return out;
+}
+
+function manageModalBody(ui) {
+  const m = ui.containerModal;
+  if (!m) return "";
+  const dep = asArray(state.containers.deployments).find((d) => d.id === m.deploymentId);
+  if (!dep) {
+    return `<p class="muted">Deployment not found.</p><div class="modal-actions"><button class="btn ghost" type="button" data-modal-close>Close</button></div>`;
+  }
+  const ms = modState("stacks");
+  const entries = deploymentContainerEntries(dep, ms);
+  const selected = entries.find((e) => e.hostId === m.hostId && e.container.id === m.containerId);
+  const list = containerListHTML(entries, {
+    scope: "modal",
+    selectedHost: m.hostId,
+    selectedId: m.containerId,
+    empty: `<p class="empty small">No containers reported for this stack yet.${ms.loading ? " Scanning..." : " Try Rescan."}</p>`,
+  });
+  const detail = selected
+    ? containerDetailHTML({ hostId: selected.hostId, hostName: selected.hostName }, selected.container, { scope: "modal" })
+    : panelEmpty("Select a container to manage it.", "Containers are matched to this stack by Compose project name on its target hosts.");
+  const hosts = asArray(dep.hostIds).length;
+  return `<div class="container-modal-head">
+      <div class="grow"><div class="strong">${esc(dep.name)}</div><div class="muted small">${entries.length} container${entries.length === 1 ? "" : "s"} on ${hosts} host${hosts === 1 ? "" : "s"}</div></div>
+      <button class="btn xs ghost" type="button" data-action="container-manager-refresh" ${ms.loading ? "disabled" : ""}>Rescan</button>
+    </div>
+    <div class="container-manager">
+      <div class="container-manager-list">${list}</div>
+      <div class="container-manager-detail">${detail}</div>
+    </div>
+    <div class="modal-actions"><button class="btn ghost" type="button" data-modal-close>Close</button></div>`;
+}
+
+function logTailOptions(selected) {
+  return [100, 200, 500, 1000]
+    .map((n) => `<option value="${n}"${n === selected ? " selected" : ""}>${n} lines</option>`)
+    .join("");
+}
+
+function logsModalBody(logs) {
+  let content;
+  if (logs.loading) content = `<p class="muted">Loading logs...</p>`;
+  else if (logs.error) content = `<div class="warnbox">${esc(logs.error)}</div>`;
+  else if (logs.text) content = `<pre class="log-view">${esc(logs.text)}</pre>`;
+  else content = `<p class="muted">No output.</p>`;
+  return `<div class="log-toolbar">
+      <label class="log-tail">Tail<select data-container-logs-tail>${logTailOptions(logs.tail)}</select></label>
+      <button class="btn xs" type="button" data-action="container-logs-refresh" ${logs.loading ? "disabled" : ""}>Refresh</button>
+    </div>
+    ${content}
+    <div class="modal-actions">
+      ${logs.fromManager ? `<button class="btn ghost" type="button" data-action="container-logs-back">Back to containers</button>` : ""}
+      <button class="btn ghost" type="button" data-modal-close>Close</button>
+    </div>`;
+}
+
+// syncContainerModals keeps the modal shell matched to module UI state, so a
+// scan or container action that re-renders the module also updates the modal.
+function syncContainerModals() {
+  const ui = modUi("stacks");
+  if (ui.containerLogs) {
+    const logs = ui.containerLogs;
+    const subtitle = [logs.hostName, logs.name].filter(Boolean).join(" \u00b7 ");
+    openModal({
+      owner: "container-logs",
+      title: "Container logs",
+      subtitle,
+      body: logsModalBody(logs),
+      size: "lg",
+      onClose: () => {
+        const stateUi = modUi("stacks");
+        const closed = stateUi.containerLogs;
+        stateUi.containerLogs = null;
+        if (closed && closed.fromManager) stateUi.containerModal = null;
+      },
+    });
+    return;
+  }
+  if (ui.containerModal) {
+    const dep = asArray(state.containers.deployments).find((d) => d.id === ui.containerModal.deploymentId);
+    if (!dep) {
+      ui.containerModal = null;
+      if (modalOpen("container-manage")) closeModal();
+      return;
+    }
+    openModal({
+      owner: "container-manage",
+      title: "Manage containers",
+      subtitle: `${dep.name} \u00b7 Compose project ${dep.id}`,
+      body: manageModalBody(ui),
+      size: "lg",
+      onClose: () => {
+        const stateUi = modUi("stacks");
+        if (!stateUi.containerLogs) stateUi.containerModal = null;
+      },
+    });
+    return;
+  }
+  if (modalOpen("container-manage") || modalOpen("container-logs")) closeModal();
 }
 
 /* ---------------- Images ---------------- */

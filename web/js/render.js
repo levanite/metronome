@@ -28,6 +28,8 @@ const IDLE_ACTIONS = new Set([
   "container-template-new", "container-template-edit",
   "container-env-new", "container-env-edit",
   "container-deployment-new", "container-deployment-edit",
+  "container-deployment-containers",
+  "container-logs", "container-logs-refresh", "container-logs-back",
   "container-image-pull",
 ]);
 

@@ -444,3 +444,18 @@ func TestDeploymentDeleteRemovesDefinition(t *testing.T) {
 		t.Fatalf("deployment still present: %v", list["deployments"])
 	}
 }
+
+func TestContainerLogsValidatesInputBeforeHostLookup(t *testing.T) {
+	ts, _ := newTestServer(t, "")
+	status, body := call(t, ts, http.MethodGet, "/api/stacks/resources/containers/logs", nil, "")
+	if status != http.StatusBadRequest {
+		t.Fatalf("logs status = %d, body = %v", status, body)
+	}
+	if body["error"] != "container id is required" {
+		t.Fatalf("logs error = %v", body["error"])
+	}
+	status, body = call(t, ts, http.MethodGet, "/api/stacks/resources/containers/logs?hostId=h1&id=bad%20id", nil, "")
+	if status != http.StatusBadRequest || body["error"] != "invalid container id" {
+		t.Fatalf("invalid id status = %d, body = %v", status, body)
+	}
+}

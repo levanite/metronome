@@ -3,6 +3,7 @@ package modules
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -751,17 +753,114 @@ func containerComposeProject(client *http.Client, id string) (string, bool, erro
 	return "", true, nil
 }
 
+// cleanContainerID trims and validates a container id or name taken from a
+// request before it is placed in a daemon URL path.
+func cleanContainerID(id string) (string, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "", apperr.New(400, "container id is required")
+	}
+	if len(id) > 256 || strings.ContainsAny(id, " \t\r\n?#\\") {
+		return "", apperr.New(400, "invalid container id")
+	}
+	return id, nil
+}
+
+const (
+	defaultContainerLogTail = 200
+	maxContainerLogTail     = 2000
+	maxContainerLogBytes    = 512 << 10
+)
+
+// StackContainerLogs returns the tail of one container's combined stdout and
+// stderr from a host's daemon.
+func StackContainerLogs(ctx *Context, hostID, id string, tail int) (string, error) {
+	id, err := cleanContainerID(id)
+	if err != nil {
+		return "", err
+	}
+	if tail <= 0 {
+		tail = defaultContainerLogTail
+	}
+	if tail > maxContainerLogTail {
+		tail = maxContainerLogTail
+	}
+	var logs string
+	err = withDaemonSocket(ctx, hostID, func(client *http.Client) error {
+		q := url.Values{}
+		q.Set("stdout", "1")
+		q.Set("stderr", "1")
+		q.Set("timestamps", "1")
+		q.Set("tail", strconv.Itoa(tail))
+		data, err := daemonRequest(client, http.MethodGet, "/containers/"+url.PathEscape(id)+"/logs?"+q.Encode(), nil)
+		if err != nil {
+			return apperr.New(400, "%v", err)
+		}
+		logs = decodeContainerLogs(data)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return logs, nil
+}
+
+// decodeContainerLogs turns a daemon logs response into text. Docker's API
+// frames non-TTY streams with 8-byte headers; raw output (TTY containers or
+// some engines) starts with a valid byte that is not a header and is kept as-is.
+func decodeContainerLogs(data []byte) string {
+	if len(data) == 0 {
+		return ""
+	}
+	if text, ok := demuxDockerLogs(data); ok {
+		return clampContainerLogs(text)
+	}
+	return clampContainerLogs(string(data))
+}
+
+func demuxDockerLogs(data []byte) (string, bool) {
+	if len(data) < 8 || data[0] > 2 || data[1] != 0 || data[2] != 0 || data[3] != 0 {
+		return "", false
+	}
+	var b strings.Builder
+	for off := 0; off < len(data); {
+		if len(data)-off < 8 {
+			break
+		}
+		if data[off] > 2 || data[off+1] != 0 || data[off+2] != 0 || data[off+3] != 0 {
+			b.Write(data[off:])
+			break
+		}
+		size := int(binary.BigEndian.Uint32(data[off+4 : off+8]))
+		off += 8
+		if size > len(data)-off {
+			size = len(data) - off
+		}
+		b.Write(data[off : off+size])
+		off += size
+	}
+	return b.String(), true
+}
+
+func clampContainerLogs(text string) string {
+	if len(text) <= maxContainerLogBytes {
+		return text
+	}
+	tail := text[len(text)-maxContainerLogBytes:]
+	for len(tail) > 0 && tail[0]&0xC0 == 0x80 {
+		tail = tail[1:]
+	}
+	return "[earlier output truncated]\n" + tail
+}
+
 // ApplyStackContainer runs start, stop, restart, or delete on one container.
 // Deleting a container that belongs to a Compose project is refused.
 func ApplyStackContainer(ctx *Context, hostID, id, action string) error {
-	id = strings.TrimSpace(id)
+	id, err := cleanContainerID(id)
+	if err != nil {
+		return err
+	}
 	action = strings.ToLower(strings.TrimSpace(action))
-	if id == "" {
-		return apperr.New(400, "container id is required")
-	}
-	if len(id) > 256 || strings.ContainsAny(id, " \t\r\n?#\\") {
-		return apperr.New(400, "invalid container id")
-	}
 	switch action {
 	case "start", "stop", "restart", "delete":
 	default:

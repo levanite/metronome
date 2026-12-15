@@ -59,6 +59,39 @@ function hostLabel(hostId) {
   return host ? host.name : hostId;
 }
 
+async function loadContainerLogs() {
+  const ui = modUi("stacks");
+  const logs = ui.containerLogs;
+  if (!logs) return;
+  logs.loading = true;
+  logs.error = null;
+  renderPage();
+  try {
+    const query = new URLSearchParams({
+      hostId: logs.hostId,
+      id: logs.containerId,
+      tail: String(logs.tail || 200),
+    });
+    const res = await api(`/api/stacks/resources/containers/logs?${query.toString()}`);
+    if (ui.containerLogs !== logs) return;
+    logs.text = res && typeof res.logs === "string" ? res.logs : "";
+    logs.loading = false;
+  } catch (err) {
+    if (ui.containerLogs !== logs) return;
+    logs.loading = false;
+    if (err.code === "unauthorized") {
+      await handleError(err);
+      return;
+    }
+    logs.error = err.message;
+  }
+  renderPage();
+  setTimeout(() => {
+    const pre = document.querySelector("#modal-root .log-view");
+    if (pre) pre.scrollTop = pre.scrollHeight;
+  }, 0);
+}
+
 function borgEntryById(id) {
   const cfg = state.configDoc && state.configDoc.config && state.configDoc.config.borg;
   return asArray(cfg && cfg.repositories).find((entry) => entry.id === id) || null;
@@ -159,8 +192,16 @@ document.addEventListener("click", async (event) => {
   const containerEl = event.target.closest("[data-container-host]");
   if (containerEl) {
     const ui = modUi("stacks");
-    ui.containerHost = containerEl.getAttribute("data-container-host");
-    ui.containerId = containerEl.getAttribute("data-container-id");
+    const hostId = containerEl.getAttribute("data-container-host") || "";
+    const containerId = containerEl.getAttribute("data-container-id") || "";
+    if (containerEl.getAttribute("data-container-scope") === "modal") {
+      if (!ui.containerModal) return;
+      ui.containerModal.hostId = hostId;
+      ui.containerModal.containerId = containerId;
+    } else {
+      ui.containerHost = hostId;
+      ui.containerId = containerId;
+    }
     renderPage();
     return;
   }
@@ -484,6 +525,39 @@ document.addEventListener("click", async (event) => {
         });
       } else if (action === "container-deployment-new") {
         openDeploymentEditor(null);
+      } else if (action === "container-deployment-containers") {
+        const deployment = state.containers.deployments.find((d) => d.id === id);
+        if (!deployment) return;
+        modUi("stacks").containerModal = { deploymentId: deployment.id, hostId: "", containerId: "" };
+        renderPage();
+      } else if (action === "container-manager-refresh") {
+        await withSpinner(button, async () => {
+          const run = await runModuleAction("stacks", "discover");
+          if (!run) toast(modState("stacks").error || "Rescan failed", "error");
+        });
+      } else if (action === "container-logs") {
+        const hostId = button.dataset.host || "";
+        const containerId = button.dataset.id || "";
+        if (!hostId || !containerId) return;
+        const ui = modUi("stacks");
+        ui.containerLogs = {
+          hostId,
+          containerId,
+          name: button.dataset.name || containerId,
+          hostName: button.dataset.hostname || "",
+          tail: 200,
+          text: "",
+          loading: true,
+          error: null,
+          fromManager: Boolean(ui.containerModal),
+        };
+        renderPage();
+        await loadContainerLogs();
+      } else if (action === "container-logs-refresh") {
+        await loadContainerLogs();
+      } else if (action === "container-logs-back") {
+        modUi("stacks").containerLogs = null;
+        renderPage();
       } else if (action === "container-deployment-edit") {
         openDeploymentEditor(id);
       } else if (action === "container-deployment-redeploy") {
@@ -567,6 +641,7 @@ document.addEventListener("click", async (event) => {
         const containerId = button.dataset.id || "";
         const name = button.dataset.name || containerId;
         if (!hostId || !containerId || !["start", "stop", "restart", "delete"].includes(op)) return;
+        const inManager = Boolean(modUi("stacks").containerModal) && Boolean(button.closest("#modal-root"));
         if (op === "delete") {
           const host = state.hosts.find((h) => h.id === hostId);
           const got = await confirmModal({
@@ -576,7 +651,10 @@ document.addEventListener("click", async (event) => {
             confirmLabel: "Delete container",
             requireText: name,
           });
-          if (!got) return;
+          if (!got) {
+            if (inManager) renderPage();
+            return;
+          }
         }
         await withSpinner(button, async () => {
           try {
@@ -584,6 +662,10 @@ document.addEventListener("click", async (event) => {
               method: "POST",
               body: { hostId, id: containerId, name, action: op },
             });
+            if (op === "delete" && inManager) {
+              modUi("stacks").containerModal.hostId = "";
+              modUi("stacks").containerModal.containerId = "";
+            }
             toast({ start: "Container started", stop: "Container stopped", restart: "Container restarted", delete: "Container deleted" }[op] || "Container updated");
             await runModuleAction("stacks", "discover");
           } catch (err) {
@@ -1221,6 +1303,14 @@ document.addEventListener("submit", async (event) => {
 });
 
 document.addEventListener("change", (event) => {
+  if (event.target.matches("[data-container-logs-tail]")) {
+    const ui = modUi("stacks");
+    if (ui.containerLogs) {
+      ui.containerLogs.tail = Number(event.target.value) || 200;
+      loadContainerLogs();
+    }
+    return;
+  }
   if (event.target.matches("[data-borg-type]")) {
     toggleBorgFields(event.target.closest(".borg-entry-form"));
     return;

@@ -15,6 +15,16 @@ type ResourceInput struct {
 	Action string
 }
 
+type ContainerLogsInput struct {
+	HostID string
+	ID     string
+	Tail   int
+}
+
+func (o *Ops) ContainerLogs(in ContainerLogsInput) (string, error) {
+	return modules.StackContainerLogs(o.ctx(), in.HostID, in.ID, in.Tail)
+}
+
 func (o *Ops) CreateNetwork(in ResourceInput) error {
 	if err := modules.CreateStackNetwork(o.ctx(), in.HostID, in.Name, in.Driver); err != nil {
 		return err
