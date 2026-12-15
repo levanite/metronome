@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"metronome/internal/apperr"
+	"metronome/internal/hostauth"
 	"metronome/internal/remote"
 	"metronome/internal/store"
 )
@@ -93,11 +94,12 @@ func (o *Ops) DeleteKey(id string, force bool) (DeleteKeyResult, error) {
 			if host.KeyID != key.ID {
 				continue
 			}
-			privateKey, err := o.decryptPrivate(key, "key %q for revocation", key.Name)
+			privateKey, err := hostauth.DecryptKey(key, o.Vault)
 			if err != nil {
-				return DeleteKeyResult{}, err
+				return DeleteKeyResult{}, apperr.New(500, "cannot decrypt key %q for revocation", key.Name)
 			}
-			target := remote.Target{Address: host.Address, Port: host.Port, Username: host.Username, PrivateKey: privateKey}
+			target := hostauth.Target(host)
+			target.PrivateKey = privateKey
 			if err := remote.AuthKeyRemove(target, key.PublicKey); err != nil {
 				return DeleteKeyResult{}, apperr.New(502, "could not revoke key from %s: %v (retry with force=1 to delete anyway)", host.Name, err)
 			}

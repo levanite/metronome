@@ -2,10 +2,12 @@ package fleet
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"metronome/internal/apperr"
+	"metronome/internal/hostauth"
 	"metronome/internal/modules"
 	"metronome/internal/remote"
 	"metronome/internal/store"
@@ -184,24 +186,22 @@ func (o *Ops) TestLogin(hostID string) (remote.LoginResult, error) {
 		return remote.LoginResult{}, apperr.New(404, "host not found")
 	}
 	if host.KeyID == "" {
-		creds, _ := o.Store.GetCredentials(host.ID)
-		if creds.SSHPasswordEnc == "" {
-			return remote.LoginResult{}, apperr.New(400, "host has no SSH key or password assigned")
-		}
-		password, err := o.Vault.Decrypt(creds.SSHPasswordEnc)
+		password, ok, err := hostauth.Password(o.Store, o.Vault, host.ID)
 		if err != nil {
 			return remote.LoginResult{}, apperr.New(500, "cannot decrypt SSH password")
+		}
+		if !ok {
+			return remote.LoginResult{}, apperr.New(400, "host has no SSH key or password assigned")
 		}
 		_ = o.Store.Audit("host.password_accessed", host.Name, "test-login", "system")
 		return remote.TestLoginPassword(host.Address, host.Port, host.Username, password), nil
 	}
-	key, err := o.assignedKey(host)
+	key, privateKey, err := hostauth.AssignedKey(host, o.Store, o.Vault)
 	if err != nil {
-		return remote.LoginResult{}, err
-	}
-	privateKey, err := o.decryptPrivate(key, "key")
-	if err != nil {
-		return remote.LoginResult{}, err
+		if errors.Is(err, hostauth.ErrMissingKey) {
+			return remote.LoginResult{}, apperr.New(400, "assigned key no longer exists")
+		}
+		return remote.LoginResult{}, apperr.New(500, "cannot decrypt key")
 	}
 	_ = o.Store.Audit("key.private_accessed", key.Name, "test-login "+host.Name, "system")
 	return remote.TestLogin(host.Address, host.Port, host.Username, privateKey), nil
@@ -257,30 +257,28 @@ func (o *Ops) RotateKey(hostID string) (RotateKeyResult, error) {
 		return RotateKeyResult{}, apperr.New(404, "host not found")
 	}
 
-	authTarget := remote.Target{Address: host.Address, Port: host.Port, Username: host.Username}
+	authTarget := hostauth.Target(host)
 	baseName := host.Name
 	var oldKey *store.KeyRecord
 
 	if host.KeyID != "" {
-		key, err := o.assignedKey(host)
+		key, privateKey, err := hostauth.AssignedKey(host, o.Store, o.Vault)
 		if err != nil {
-			return RotateKeyResult{}, err
-		}
-		privateKey, err := o.decryptPrivate(key, "current key")
-		if err != nil {
-			return RotateKeyResult{}, err
+			if errors.Is(err, hostauth.ErrMissingKey) {
+				return RotateKeyResult{}, apperr.New(400, "assigned key no longer exists")
+			}
+			return RotateKeyResult{}, apperr.New(500, "cannot decrypt current key")
 		}
 		authTarget.PrivateKey = privateKey
 		baseName = key.Name
 		oldKey = &key
 	} else {
-		creds, _ := o.Store.GetCredentials(host.ID)
-		if creds.SSHPasswordEnc == "" {
-			return RotateKeyResult{}, apperr.New(400, "host has no SSH key or password to authenticate with")
-		}
-		password, err := o.Vault.Decrypt(creds.SSHPasswordEnc)
+		password, ok, err := hostauth.Password(o.Store, o.Vault, host.ID)
 		if err != nil {
 			return RotateKeyResult{}, apperr.New(500, "cannot decrypt SSH password")
+		}
+		if !ok {
+			return RotateKeyResult{}, apperr.New(400, "host has no SSH key or password to authenticate with")
 		}
 		authTarget.Password = password
 	}
@@ -306,12 +304,8 @@ func (o *Ops) RotateKey(hostID string) (RotateKeyResult, error) {
 		return RotateKeyResult{}, apperr.New(502, "key install rolled back: %s", msg)
 	}
 
-	newKeyTarget := remote.Target{
-		Address:    host.Address,
-		Port:       host.Port,
-		Username:   host.Username,
-		PrivateKey: newPrivate,
-	}
+	newKeyTarget := hostauth.Target(host)
+	newKeyTarget.PrivateKey = newPrivate
 
 	warning := ""
 	if oldKey != nil {
@@ -412,24 +406,4 @@ func UniqueKeyName(st *store.Store, base, excludeID string) string {
 			return candidate
 		}
 	}
-}
-
-// assignedKey returns the host's key record. A stale reference is a client
-// error, so every caller reports it the same way.
-func (o *Ops) assignedKey(host store.Host) (store.KeyRecord, error) {
-	key, ok := o.Store.GetKey(host.KeyID)
-	if !ok {
-		return store.KeyRecord{}, apperr.New(400, "assigned key no longer exists")
-	}
-	return key, nil
-}
-
-// decryptPrivate returns the key's private material, decrypted in memory only.
-// The format completes "cannot decrypt ..." so each caller keeps its wording.
-func (o *Ops) decryptPrivate(key store.KeyRecord, format string, args ...any) (string, error) {
-	priv, err := o.Vault.Decrypt(key.PrivateKeyEnc)
-	if err != nil {
-		return "", apperr.New(500, "cannot decrypt "+format, args...)
-	}
-	return priv, nil
 }
