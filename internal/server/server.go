@@ -16,6 +16,7 @@ import (
 
 	"metronome/internal/apperr"
 	"metronome/internal/collector"
+	"metronome/internal/fleet"
 	"metronome/internal/modules"
 	"metronome/internal/operations"
 	"metronome/internal/store"
@@ -78,6 +79,11 @@ func New(opts Options) *Server {
 	}
 	s.routes()
 	return s
+}
+
+// fleet returns the host/key service over the server's store, vault, and modules.
+func (s *Server) fleet() *fleet.Ops {
+	return &fleet.Ops{Store: s.opts.Store, Vault: s.opts.Vault, Registry: s.opts.Registry}
 }
 
 func (s *Server) routes() {

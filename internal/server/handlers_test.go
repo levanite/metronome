@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"metronome/internal/apperr"
+	"metronome/internal/fleet"
 	"metronome/internal/modules"
 	"metronome/internal/store"
 	"metronome/internal/vault"
@@ -445,13 +446,13 @@ func TestUniqueKeyName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := uniqueKeyName(st, "laptop", ""); got != "laptop-2" {
+	if got := fleet.UniqueKeyName(st, "laptop", ""); got != "laptop-2" {
 		t.Fatalf("got %q, want laptop-2", got)
 	}
-	if got := uniqueKeyName(st, "laptop", key.ID); got != "laptop" {
+	if got := fleet.UniqueKeyName(st, "laptop", key.ID); got != "laptop" {
 		t.Fatalf("got %q, want laptop (old key excluded)", got)
 	}
-	if got := uniqueKeyName(st, "desktop", ""); got != "desktop" {
+	if got := fleet.UniqueKeyName(st, "desktop", ""); got != "desktop" {
 		t.Fatalf("got %q, want desktop", got)
 	}
 }
