@@ -5,9 +5,12 @@ Plain ES modules, no bundler, embedded in the Go binary.
 ## Layout
 
 A fixed sidebar and a content area. The sidebar has Overview, enabled modules
-(sorted by name), Hosts, Secrets, and Settings at the bottom. Page headers show a
-group label, the title, a live summary, and the page actions. Labels collapse to
-icons below 760px.
+grouped into collapsible category sections (Storage, Network, Containers,
+System, Monitoring) with modules sorted by name inside each; a category with one
+module shows that module directly, Hosts, Secrets, and Settings at the bottom. A
+category's collapsed state is saved in the browser.
+Page headers show a group label, the title, a live summary, and the page actions.
+Labels collapse to icons below 760px.
 
 Interactive lists use individual bordered rows with a small gap, and the
 selected row is filled with the accent so the choice is obvious. The active nav

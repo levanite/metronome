@@ -170,7 +170,7 @@ func Borg() *Module {
 		ID:          borgConfigKey,
 		Name:        "Borg backups",
 		Description: "Monitor borg repositories and run scheduled source-to-destination backups.",
-		Category:    "backup",
+		Category:    "storage",
 		Requires:    []string{"ssh"},
 		ConfigSchema: []Field{
 			{Name: "staleHours", Type: "number", Label: "Warn when the newest archive is older than (hours)", Default: 0},

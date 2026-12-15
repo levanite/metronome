@@ -123,6 +123,48 @@ code { font-family: var(--mono); }
 .nav-section { display: flex; flex-direction: column; gap: 1px; }
 .nav-empty { font-size: 11.5px; color: var(--ink-3); padding: 4px 10px; }
 
+.nav-group { display: flex; flex-direction: column; gap: 1px; }
+.nav-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 2px 0 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.nav-group-items .nav-item.active::before { left: -3px; }
+.nav-group-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px 3px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.nav-group-head::-webkit-details-marker { display: none; }
+.nav-group-head::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 140ms ease-out;
+  flex: 0 0 auto;
+}
+.nav-group[open] > .nav-group-head::before { transform: rotate(45deg); }
+.nav-group-head:hover { color: var(--ink-1); }
+.nav-group-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-group-count { margin-left: auto; font-size: 9px; opacity: 0.65; }
+
 .nav-item {
   display: flex;
   align-items: center;
@@ -1179,6 +1221,8 @@ input[type="file"] { padding: 6px 8px; }
   .sidebar { width: 60px; flex-basis: 60px; padding: 14px 8px; }
   .brand { justify-content: center; padding: 4px 0 14px; }
   .brand-name, .brand-ver, .nav-label, .nav-item .label, .nav-item .dot { display: none; }
+  .nav-group-head { justify-content: center; padding: 4px 0; }
+  .nav-group-head .nav-group-label, .nav-group-count { display: none; }
   .nav-item { justify-content: center; padding: 9px; }
   .nav-item.active::before { left: -8px; }
   .page-head { padding: 18px 16px 14px; }

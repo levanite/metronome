@@ -1,4 +1,4 @@
-import { state, isEnabled, modState } from "./state.js";
+import { state, isEnabled, modState, isGroupCollapsed, setGroupCollapsed } from "./state.js";
 import { esc, icon, asArray, durationSince } from "./util.js";
 import { el } from "./dom.js";
 import { section } from "./layout.js";
@@ -6,7 +6,7 @@ import { viewOverview } from "./views/overview.js";
 import { viewHosts } from "./views/hosts.js";
 import { viewSecrets } from "./views/secrets.js";
 import { viewSettings } from "./views/settings.js";
-import { MODULE_UI, moduleView, moduleGlyph, modulePageActions } from "./registry.js";
+import { MODULE_UI, moduleView, moduleGlyph, modulePageActions, moduleCategory, categoryLabel, categoryRank } from "./registry.js";
 import { closeModal } from "./modal.js";
 
 let moduleLoader = null;
@@ -88,6 +88,31 @@ function navItem({ route, glyph, label, active, dot }) {
   </a>`;
 }
 
+function moduleGroups(modules) {
+  const groups = new Map();
+  for (const m of modules) {
+    const key = moduleCategory(m);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(m);
+  }
+  return [...groups.entries()]
+    .map(([key, mods]) => ({ key, label: categoryLabel(key), modules: mods }))
+    .sort((a, b) => categoryRank(a.key) - categoryRank(b.key) || a.label.localeCompare(b.label));
+}
+
+let navGroupsBound = false;
+function bindNavGroups() {
+  if (navGroupsBound) return;
+  const node = el("nav-modules");
+  if (!node) return;
+  navGroupsBound = true;
+  node.addEventListener("toggle", (event) => {
+    const group = event.target;
+    if (!group || !group.classList || !group.classList.contains("nav-group")) return;
+    setGroupCollapsed(group.dataset.group, !group.open);
+  }, true);
+}
+
 function renderNav() {
   const route = currentRoute();
   el("nav-main").innerHTML = navItem({
@@ -97,14 +122,21 @@ function renderNav() {
   const enabled = state.modules
     .filter((m) => isEnabled(m.id))
     .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+  bindNavGroups();
+  const item = (m) => navItem({
+    route: `module/${encodeURIComponent(m.id)}`,
+    glyph: moduleGlyph(m.id),
+    label: m.name,
+    active: route.name === "module" && route.id === m.id,
+    dot: m.available ? "up" : "unknown",
+  });
   el("nav-modules").innerHTML = enabled.length
-    ? enabled.map((m) => navItem({
-        route: `module/${encodeURIComponent(m.id)}`,
-        glyph: moduleGlyph(m.id),
-        label: m.name,
-        active: route.name === "module" && route.id === m.id,
-        dot: m.available ? "up" : "unknown",
-      })).join("")
+    ? moduleGroups(enabled).map((group) => group.modules.length === 1
+        ? item(group.modules[0])
+        : `<details class="nav-group" data-group="${esc(group.key)}"${isGroupCollapsed(group.key) ? "" : " open"}>
+            <summary class="nav-group-head"><span class="nav-group-label">${esc(group.label)}</span><span class="nav-group-count">${group.modules.length}</span></summary>
+            <div class="nav-group-items">${group.modules.map(item).join("")}</div>
+          </details>`).join("")
     : `<div class="nav-empty">No modules enabled</div>`;
 
   el("nav-config").innerHTML =

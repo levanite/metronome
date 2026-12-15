@@ -1,6 +1,7 @@
 import { state, isEnabled, modState } from "../state.js";
 import { asArray, esc, timeAgo, emptyRow } from "../util.js";
 import { section } from "../layout.js";
+import { categoryLabel } from "../registry.js";
 
 function hostRows(hosts) {
   if (!hosts.length) return emptyRow(6, "No hosts yet. Add one under Hosts.");
@@ -66,7 +67,7 @@ function moduleTiles(mods) {
     return `<article class="tile">
       <div class="tile-label">${esc(m.name)}</div>
       <div class="tile-value">${m.available ? "Available" : "Unavailable"}</div>
-      <div class="tile-sub">${esc(m.category)} · ${needs}</div>
+      <div class="tile-sub">${esc(categoryLabel(m.category))} · ${needs}</div>
       <div class="tile-foot"><span class="dot ${m.available ? "up" : "unknown"}"></span>${esc(foot)}</div>
     </article>`;
   }).join("")}</div>`;

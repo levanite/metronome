@@ -2,6 +2,7 @@ import { state, isEnabled } from "../state.js";
 import { asArray, esc, emptyRow } from "../util.js";
 import { section } from "../layout.js";
 import { getTheme, presetOptions } from "../theme.js";
+import { categoryLabel } from "../registry.js";
 
 function viewSettings() {
   const tabs = [
@@ -53,7 +54,7 @@ function settingsModules() {
     return `
     <div class="toggle-row">
       <div class="grow">
-        <div class="strong">${esc(m.name)} <span class="tag">${esc(m.category)}</span></div>
+        <div class="strong">${esc(m.name)} <span class="tag">${esc(categoryLabel(m.category))}</span></div>
         <div class="muted small">${esc(m.description)}</div>
         <div class="muted small">${req.length ? `needs: ${req.map(esc).join(", ")}` : "no external tools"}${m.available ? "" : " - unavailable"}</div>
       </div>

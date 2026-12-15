@@ -19,6 +19,7 @@ const state = {
   secHostId: null,
   renameKeyId: null,
   moduleData: Object.create(null),
+  collapsedGroups: loadCollapsedGroups(),
   moduleUi: Object.assign(Object.create(null), {
     wireguard: { selected: null, topology: localStorage.getItem("metronome.wgTopology") || "auto" },
     disks: { selected: null },
@@ -35,6 +36,25 @@ function loadDisabled() {
   } catch {
     return new Set();
   }
+}
+
+function loadCollapsedGroups() {
+  try {
+    return new Set(JSON.parse(localStorage.getItem("metronome.collapsedGroups") || "[]"));
+  } catch {
+    return new Set();
+  }
+}
+
+function isGroupCollapsed(id) {
+  return state.collapsedGroups.has(id);
+}
+
+function setGroupCollapsed(id, collapsed) {
+  if (!id || isGroupCollapsed(id) === collapsed) return;
+  if (collapsed) state.collapsedGroups.add(id);
+  else state.collapsedGroups.delete(id);
+  localStorage.setItem("metronome.collapsedGroups", JSON.stringify([...state.collapsedGroups]));
 }
 
 function isEnabled(id) {
@@ -59,4 +79,4 @@ function modUi(id) {
   return state.moduleUi[id];
 }
 
-export { state, isEnabled, toggleModule, modState, modUi };
+export { state, isEnabled, toggleModule, modState, modUi, isGroupCollapsed, setGroupCollapsed };

@@ -10,6 +10,31 @@ import { viewBorg } from "./modules/borg.js";
 // Each module owns its rail glyph: a product mark where one exists, an inline
 // stroke glyph otherwise, so the sidebar never repeats a generic cube.
 
+const CATEGORY_ORDER = ["storage", "network", "containers", "system", "monitoring"];
+const CATEGORY_LABELS = {
+  storage: "Storage",
+  network: "Network",
+  containers: "Containers",
+  system: "System",
+  monitoring: "Monitoring",
+};
+
+function moduleCategory(mod) {
+  const key = String((mod && mod.category) || "").trim().toLowerCase();
+  return key || "other";
+}
+
+function categoryLabel(category) {
+  const key = String(category || "").trim().toLowerCase();
+  if (!key) return "Other";
+  return CATEGORY_LABELS[key] || key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function categoryRank(category) {
+  const index = CATEGORY_ORDER.indexOf(String(category || "").trim().toLowerCase());
+  return index === -1 ? CATEGORY_ORDER.length : index;
+}
+
 // withHost replaces one host in a discovery snapshot, preserving the rest.
 function withHost(prev, host) {
   if (!prev || !Array.isArray(prev.hosts) || !host) return prev;
@@ -156,4 +181,4 @@ function moduleSecretPanels() {
     .join("");
 }
 
-export { MODULE_UI, moduleView, moduleGlyph, modulePageActions, moduleSecretPanels };
+export { MODULE_UI, moduleView, moduleGlyph, modulePageActions, moduleSecretPanels, moduleCategory, categoryLabel, categoryRank };
