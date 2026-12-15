@@ -16,6 +16,7 @@ import (
 
 	"metronome/internal/actions"
 	"metronome/internal/apperr"
+	"metronome/internal/backup"
 	"metronome/internal/collector"
 	"metronome/internal/configdoc"
 	"metronome/internal/fleet"
@@ -83,6 +84,18 @@ func New(opts Options) *Server {
 	}
 	s.routes()
 	return s
+}
+
+// backup returns the export/import service over the server's instance state.
+func (s *Server) backup() *backup.Ops {
+	return &backup.Ops{
+		Store:      s.opts.Store,
+		Vault:      s.opts.Vault,
+		Registry:   s.opts.Registry,
+		Passphrase: s.opts.Passphrase,
+		Token:      s.opts.Token,
+		Version:    s.opts.Version,
+	}
 }
 
 // actions returns the module action runner over the server's shared state.
