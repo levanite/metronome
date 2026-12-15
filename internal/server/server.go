@@ -19,6 +19,7 @@ import (
 	"metronome/internal/fleet"
 	"metronome/internal/modules"
 	"metronome/internal/operations"
+	"metronome/internal/stacks"
 	"metronome/internal/store"
 	"metronome/internal/vault"
 	"metronome/web"
@@ -41,7 +42,8 @@ type Server struct {
 	mux           *http.ServeMux
 	maintenance   atomic.Bool
 	maintenanceMu sync.Mutex
-	stackMu       sync.Mutex
+	stacksOnce    sync.Once
+	stacksSvc     *stacks.Ops
 	hostLocks     keyedLocks
 	ops           *operations.Manager
 }
@@ -84,6 +86,14 @@ func New(opts Options) *Server {
 // fleet returns the host/key service over the server's store, vault, and modules.
 func (s *Server) fleet() *fleet.Ops {
 	return &fleet.Ops{Store: s.opts.Store, Vault: s.opts.Vault, Registry: s.opts.Registry}
+}
+
+// stacks returns the shared stacks service so its mutex serializes mutations.
+func (s *Server) stacks() *stacks.Ops {
+	s.stacksOnce.Do(func() {
+		s.stacksSvc = stacks.New(s.opts.Store, s.opts.Vault)
+	})
+	return s.stacksSvc
 }
 
 func (s *Server) routes() {
