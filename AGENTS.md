@@ -13,6 +13,10 @@ every time you make a change, run this: host-spawn /var/home/evan/Documents/Busi
 - Go 1.24+, standard library only. Do not add external Go modules.
 - Build and test: `./dev.sh` runs the server,
   `go build -o .metronome/metronome ./cmd/metronome`, `go test ./...`, `go vet ./...`.
+- Layering: `internal/server` parses input (`input*.go`), calls one service method,
+  and responds. Services (`fleet`, `stacks`, `actions`, `configdoc`, `backup`,
+  `hostauth`) own orchestration across store, vault, modules, and SSH; keep
+  `net/http` out of them. SSH transport stays in `internal/remote`.
 - Modules declare required tools in `Requires`. The registry hides a module when
   a tool is missing; do not add separate tool checks elsewhere.
 - Preserve the security invariants: private keys and host passwords are
