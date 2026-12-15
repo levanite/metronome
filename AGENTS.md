@@ -6,6 +6,8 @@ covers conventions and work that is **planned but not built**.
 > **Keep this file honest.** Everything under "Not built yet" is a plan, not
 > code. When an item ships, document it in `docs/` and delete it from here.
 
+every time you make a change, run this: host-spawn /var/home/evan/Documents/Business/Source/Metronome/scripts/docker-up.sh
+
 ## Conventions
 
 - Go 1.24+, standard library only. Do not add external Go modules.
