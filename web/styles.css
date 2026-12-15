@@ -1102,16 +1102,6 @@ input[type="file"] { padding: 6px 8px; }
 .resource-row { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; }
 .resource-row > .btn { flex: 0 0 auto; }
 .image-ref, .container-ref { overflow-wrap: anywhere; word-break: break-word; }
-.container-modal-head { display: flex; align-items: center; gap: 10px; }
-.container-manager {
-  display: grid;
-  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
-  gap: 12px;
-  align-items: start;
-}
-.container-manager-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.container-manager-detail { min-width: 0; }
-.container-manager-detail > .card { margin: 0; }
 .container-logs {
   display: flex;
   flex-direction: column;
@@ -1141,7 +1131,7 @@ input[type="file"] { padding: 6px 8px; }
   max-height: 46vh;
   overflow: auto;
 }
-.container-manager-detail .log-view { max-height: 40vh; }
+
 .inline-op {
   display: flex;
   flex-direction: column;
@@ -1244,7 +1234,6 @@ input[type="file"] { padding: 6px 8px; }
 /* Responsive --------------------------------------------------------------- */
 @media (max-width: 1100px) {
   .split-list, .split-side { grid-template-columns: 1fr; grid-template-rows: auto; }
-  .container-manager { grid-template-columns: 1fr; }
   .config-grid { grid-template-columns: 1fr; }
   .split-aside { position: static; }
   .split-aside > .card { position: static; overflow: visible; }

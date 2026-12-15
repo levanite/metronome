@@ -167,16 +167,8 @@ document.addEventListener("click", async (event) => {
   const containerEl = event.target.closest("[data-container-host]");
   if (containerEl) {
     const ui = modUi("stacks");
-    const hostId = containerEl.getAttribute("data-container-host") || "";
-    const containerId = containerEl.getAttribute("data-container-id") || "";
-    if (containerEl.getAttribute("data-container-scope") === "modal") {
-      if (!ui.containerModal) return;
-      ui.containerModal.hostId = hostId;
-      ui.containerModal.containerId = containerId;
-    } else {
-      ui.containerHost = hostId;
-      ui.containerId = containerId;
-    }
+    ui.containerHost = containerEl.getAttribute("data-container-host") || "";
+    ui.containerId = containerEl.getAttribute("data-container-id") || "";
     renderPage();
     return;
   }
@@ -503,13 +495,11 @@ document.addEventListener("click", async (event) => {
       } else if (action === "container-deployment-containers") {
         const deployment = state.containers.deployments.find((d) => d.id === id);
         if (!deployment) return;
-        modUi("stacks").containerModal = { deploymentId: deployment.id, hostId: "", containerId: "" };
+        const ui = modUi("stacks");
+        ui.tab = "containers";
+        ui.containerHost = "";
+        ui.containerId = "";
         renderPage();
-      } else if (action === "container-manager-refresh") {
-        await withSpinner(button, async () => {
-          const run = await runModuleAction("stacks", "discover");
-          if (!run) toast(modState("stacks").error || "Rescan failed", "error");
-        });
       } else if (action === "container-logs-refresh") {
         restartContainerStream();
       } else if (action === "container-deployment-edit") {
@@ -595,7 +585,6 @@ document.addEventListener("click", async (event) => {
         const containerId = button.dataset.id || "";
         const name = button.dataset.name || containerId;
         if (!hostId || !containerId || !["start", "stop", "restart", "delete"].includes(op)) return;
-        const inManager = Boolean(modUi("stacks").containerModal) && Boolean(button.closest("#modal-root"));
         if (op === "delete") {
           const host = state.hosts.find((h) => h.id === hostId);
           const got = await confirmModal({
@@ -605,10 +594,7 @@ document.addEventListener("click", async (event) => {
             confirmLabel: "Delete container",
             requireText: name,
           });
-          if (!got) {
-            if (inManager) renderPage();
-            return;
-          }
+          if (!got) return;
         }
         await withSpinner(button, async () => {
           try {
@@ -616,9 +602,10 @@ document.addEventListener("click", async (event) => {
               method: "POST",
               body: { hostId, id: containerId, name, action: op },
             });
-            if (op === "delete" && inManager) {
-              modUi("stacks").containerModal.hostId = "";
-              modUi("stacks").containerModal.containerId = "";
+            if (op === "delete") {
+              const ui = modUi("stacks");
+              ui.containerHost = "";
+              ui.containerId = "";
             }
             toast({ start: "Container started", stop: "Container stopped", restart: "Container restarted", delete: "Container deleted" }[op] || "Container updated");
             await runModuleAction("stacks", "discover");
