@@ -6,6 +6,7 @@ package operations
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"maps"
 	"sync"
 	"time"
 )
@@ -35,10 +36,11 @@ type Step struct {
 
 // Snapshot is the JSON-visible state of an operation.
 type Snapshot struct {
-	ID         string     `json:"id"`
-	ModuleID   string     `json:"moduleId"`
-	ActionID   string     `json:"actionId"`
-	Status     Status     `json:"status"`
+	ID         string            `json:"id"`
+	ModuleID   string            `json:"moduleId"`
+	ActionID   string            `json:"actionId"`
+	Target     map[string]string `json:"target,omitempty"`
+	Status     Status            `json:"status"`
 	StartedAt  time.Time  `json:"startedAt"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 	Progress   Progress   `json:"progress"`
@@ -75,11 +77,18 @@ func New() *Manager {
 // Start runs fn in the background and returns a handle for its state. fn is not
 // tied to a request context, so disconnecting a client does not stop it.
 func (m *Manager) Start(moduleID, actionID string, fn func(report func(Progress)) (any, error)) *Handle {
+	return m.StartWithTarget(moduleID, actionID, nil, fn)
+}
+
+// StartWithTarget is Start with non-secret identifiers for the affected item,
+// so the UI can place progress next to it.
+func (m *Manager) StartWithTarget(moduleID, actionID string, target map[string]string, fn func(report func(Progress)) (any, error)) *Handle {
 	o := &operation{
 		Snapshot: Snapshot{
 			ID:        newID(),
 			ModuleID:  moduleID,
 			ActionID:  actionID,
+			Target:    maps.Clone(target),
 			Status:    Running,
 			StartedAt: time.Now().UTC(),
 			Progress:  Progress{Message: "Starting"},

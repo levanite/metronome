@@ -818,10 +818,10 @@ func StackContainerLogs(ctx *Context, hostID, id string, tail int) (string, erro
 	return logs, nil
 }
 
-// StackContainerLogStream follows one container's log stream, calling emit for
-// each decoded chunk until clientCtx is canceled or the daemon closes the
-// stream.
-func StackContainerLogStream(clientCtx context.Context, ctx *Context, hostID, id string, tail int, emit func(string) error) error {
+// StackContainerLogStream follows one container's log stream, calling ready
+// once the daemon connection is open and emit for each decoded chunk until
+// clientCtx is canceled or the daemon closes the stream.
+func StackContainerLogStream(clientCtx context.Context, ctx *Context, hostID, id string, tail int, ready func(), emit func(string) error) error {
 	id, err := cleanContainerID(id)
 	if err != nil {
 		return err
@@ -853,6 +853,9 @@ func StackContainerLogStream(clientCtx context.Context, ctx *Context, hostID, id
 	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotModified {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		return apperr.New(400, "%v", daemonErrorMessage(data, resp.Status))
+	}
+	if ready != nil {
+		ready()
 	}
 	decoder := dockerLogDecoder{}
 	buf := make([]byte, 32<<10)

@@ -90,7 +90,7 @@ function upsertOperation(op) {
 }
 
 function applyOperationProgress(op) {
-  // Keep the latest snapshot for inline progress without re-rendering the page.
+  // Keep the latest snapshot for item/header progress without re-rendering the page.
   modState(op.moduleId).loading = true;
   upsertOperation(op);
   renderOperations();

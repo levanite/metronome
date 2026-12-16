@@ -81,12 +81,15 @@ deployment.
   target shows **Drifted** with a **Fix** button next to **Stop**.
 - **Containers** lists every container on each host. Selecting one opens a
   management panel with its state, image, Compose project, and start, stop,
-  restart, and delete actions. Deleting a container that belongs to a Compose
-  project is refused; delete it from its deployment instead.
+  restart, and delete actions. The container shows one spinner, in its detail
+  panel when selected or in its row otherwise, while an action runs. Deleting a
+  container that belongs to a Compose project is refused; delete it from its
+  deployment instead.
 - **Images** lists what each host's daemon reports. Pull image asks for a host and
-  image reference and streams pull progress in the header. Prune unused removes
-  every image not used by a container on that host, and Delete removes one image.
-  The daemon refuses to delete an image in use.
+  image reference and streams pull progress next to the host. Prune unused
+  removes every image not used by a container on that host, and Delete removes one
+  image; each affected image row shows a spinner while it runs. The daemon
+  refuses to delete an image in use.
 - **Templates** lists Compose templates and shared env files. Clicking a row opens
   its editor modal; **Delete** sits in the action rail outside it. A template
   that is used by a deployment cannot be deleted; deleting an env file removes it
@@ -110,7 +113,7 @@ deployment offers **Save only** and **Save & redeploy**.
 **Force re-pull images** (`pullAlways`) pulls every image on every deploy, so a
 moved tag such as `latest` is fetched again. Without it, only images missing on
 the host are pulled. Images are pulled through the host daemon's API before
-Compose runs, and pull progress is shown in the operation status while it runs.
+Compose runs, and pull progress is shown on the deployment row while it runs.
 Image pulling does not count toward the deploy time limit.
 
 Removing a host or group from the targets stops and removes the Compose project
@@ -215,9 +218,10 @@ remove their secrets.
 
 Deploy and stop run as server-owned operations. Each host's compose step has a
 four-minute budget; image pulling runs first and is not counted against it. The
-page follows the operation, shows per-host and pull progress, and keeps the last
-scan visible; closing or reloading the page does not stop the run. Delete
-returns immediately; remote cleanup runs in the background.
+page follows the operation, shows per-host and pull progress on the deployment
+row through the follow-up scan, and keeps the last scan visible; closing or
+reloading the page does not stop the run. Delete returns immediately; remote
+cleanup runs in the background.
 
 ## Drift
 

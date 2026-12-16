@@ -3,11 +3,12 @@ import { el, toast } from "./dom.js";
 import { asArray, copyText, esc, short, fmtBytes } from "./util.js";
 import { api, apiBlob, apiForm } from "./api.js";
 import { loadAll, handleError, runModuleAction, applyConfigFiles } from "./actions.js";
-import { renderPage } from "./render.js";
+import { renderPage, renderOperations } from "./render.js";
 import { setBase, setMode } from "./theme.js";
 import { confirmModal, closeModal } from "./modal.js";
 import { kernelEntryValues } from "./modules/kernel.js";
-import { openTemplateEditor, openEnvEditor, openDeploymentEditor, openResourceCreate, openImagePull, envSecretRowHTML, resetContainerStream, startContainerStream, updateContainerList } from "./modules/stacks.js";
+import { openTemplateEditor, openEnvEditor, openDeploymentEditor, openResourceCreate, openImagePull, envSecretRowHTML, resetContainerStream, startContainerStream, updateContainerList, deploymentActivityKey, containerActivityKey, imageActivityKey, imagesActivityKey, resourceActivityKey, unusedImageActivityKeys } from "./modules/stacks.js";
+import { setLocalActivities, clearLocalActivities } from "./activity.js";
 import { openBorgEntryEditor, toggleBorgFields } from "./modules/borg.js";
 import { openHostEditor } from "./views/hosts.js";
 
@@ -24,6 +25,22 @@ async function withSpinner(button, task) {
     button.classList.remove("loading");
     if (button.isConnected) button.disabled = wasDisabled;
   }
+}
+
+async function withLocalActivities(keys, message, task) {
+  if (!keys.length) return task();
+  setLocalActivities(keys.map((key) => [key, { message }]));
+  renderOperations();
+  try {
+    return await task();
+  } finally {
+    clearLocalActivities(keys);
+    renderOperations();
+  }
+}
+
+async function withItemActivity(key, message, task) {
+  return withLocalActivities(key ? [key] : [], message, task);
 }
 
 function parseStackTarget(value) {
@@ -519,9 +536,11 @@ document.addEventListener("click", async (event) => {
         openDeploymentEditor(id);
       } else if (action === "container-deployment-redeploy") {
         if (!id) return;
-        const run = await runModuleAction("stacks", "deploy", { deploymentId: id });
-        deployToast(run);
-        await runModuleAction("stacks", "discover");
+        await withItemActivity(deploymentActivityKey(id), "Deploying...", async () => {
+          const run = await runModuleAction("stacks", "deploy", { deploymentId: id });
+          deployToast(run);
+          await runModuleAction("stacks", "discover");
+        });
       } else if (action === "container-deployment-delete") {
         const deployment = state.containers.deployments.find((d) => d.id === id);
         if (!deployment) return;
@@ -533,7 +552,7 @@ document.addEventListener("click", async (event) => {
           requireText: deployment.name,
         });
         if (!got) return;
-        await withSpinner(button, async () => {
+        await withItemActivity(deploymentActivityKey(id), "Deleting deployment...", async () => {
           try {
             await api(`/api/stacks/deployments/${encodeURIComponent(id)}`, { method: "DELETE" });
             toast("Deployment deleted");
@@ -558,7 +577,8 @@ document.addEventListener("click", async (event) => {
           requireText: label,
         });
         if (!got) return;
-        await withSpinner(button, async () => {
+        const imageKeys = unusedImageActivityKeys(hostId);
+        await withLocalActivities(imageKeys, "Pruning...", async () => {
           try {
             const res = await api("/api/stacks/resources/images/prune", { method: "POST", body: { hostId } });
             const count = Array.isArray(res && res.deleted) ? res.deleted.length : 0;
@@ -583,7 +603,7 @@ document.addEventListener("click", async (event) => {
           requireText: label,
         });
         if (!got) return;
-        await withSpinner(button, async () => {
+        await withItemActivity(imageActivityKey(hostId, image), "Deleting image...", async () => {
           try {
             await api("/api/stacks/resources/images/delete", { method: "POST", body: { hostId, image } });
             toast("Image deleted");
@@ -609,7 +629,8 @@ document.addEventListener("click", async (event) => {
           });
           if (!got) return;
         }
-        await withSpinner(button, async () => {
+        const busyLabel = { start: "Starting...", stop: "Stopping...", restart: "Restarting...", delete: "Deleting..." }[op] || "Working...";
+        await withItemActivity(containerActivityKey(hostId, containerId), busyLabel, async () => {
           try {
             await api("/api/stacks/resources/containers/action", {
               method: "POST",
@@ -642,7 +663,7 @@ document.addEventListener("click", async (event) => {
           requireText: name,
         });
         if (!got) return;
-        await withSpinner(button, async () => {
+        await withItemActivity(resourceActivityKey(kind, hostId, name), `Deleting ${kind}...`, async () => {
           try {
             await api(`/api/stacks/resources/${kind}s/delete`, {
               method: "POST",
@@ -881,13 +902,20 @@ document.addEventListener("submit", async (event) => {
         const deploymentId = isNew ? saved.id : id;
         closeModal();
         await loadAll();
+        const finish = async () => {
+          if (intent === "deploy") {
+            const run = await runModuleAction("stacks", "deploy", { deploymentId });
+            deployToast(run);
+          } else {
+            toast("Deployment saved");
+          }
+          await runModuleAction("stacks", "discover");
+        };
         if (intent === "deploy") {
-          const run = await runModuleAction("stacks", "deploy", { deploymentId });
-          deployToast(run);
+          await withItemActivity(deploymentActivityKey(deploymentId), "Deploying...", finish);
         } else {
-          toast("Deployment saved");
+          await finish();
         }
-        await runModuleAction("stacks", "discover");
         if (stopFailures.length) {
           toast(`Could not stop on ${stopFailures.map((r) => r.hostName || r.hostId).join(", ")}; check host access`, "error");
         }
@@ -910,14 +938,16 @@ document.addEventListener("submit", async (event) => {
         return;
       }
       closeModal();
-      const run = await runModuleAction("stacks", "pull-image", { hostId, image });
-      if (run) {
-        toast("Image pulled");
-      } else {
-        const ms = modState("stacks");
-        toast(ms.error || "Image pull failed", "error");
-      }
-      await runModuleAction("stacks", "discover");
+      await withItemActivity(imagesActivityKey(hostId), "Pulling image...", async () => {
+        const run = await runModuleAction("stacks", "pull-image", { hostId, image });
+        if (run) {
+          toast("Image pulled");
+        } else {
+          const ms = modState("stacks");
+          toast(ms.error || "Image pull failed", "error");
+        }
+        await runModuleAction("stacks", "discover");
+      });
     } else if (form.classList.contains("container-resource-form")) {
       event.preventDefault();
       const kind = form.dataset.kind || "network";
@@ -948,13 +978,21 @@ document.addEventListener("submit", async (event) => {
   } else if (form.classList.contains("row-action-form")) {
     event.preventDefault();
     const action = form.dataset.run || "deploy";
-    await runModuleAction("stacks", action, {
-      deploymentId: form.dataset.deploymentId,
-      hostId: form.dataset.hostId || "",
-    });
-    // A mutating run changes what discovery would report; refresh it instead of
-    // waiting for the next collector interval.
-    await runModuleAction("stacks", "discover");
+    const deploymentId = form.dataset.deploymentId;
+    const run = async () => {
+      await runModuleAction("stacks", action, {
+        deploymentId,
+        hostId: form.dataset.hostId || "",
+      });
+      // A mutating run changes what discovery would report; refresh it instead of
+      // waiting for the next collector interval.
+      await runModuleAction("stacks", "discover");
+    };
+    if (deploymentId && (action === "deploy" || action === "down")) {
+      await withItemActivity(deploymentActivityKey(deploymentId), action === "down" ? "Stopping..." : "Deploying...", run);
+    } else {
+      await run();
+    }
   } else if (form.classList.contains("borg-entry-form")) {
     event.preventDefault();
     const f = new FormData(form);
