@@ -1,6 +1,8 @@
 package actions
 
 import (
+	"strings"
+
 	"metronome/internal/collector"
 	"metronome/internal/modules"
 	"metronome/internal/operations"
@@ -38,6 +40,31 @@ func (r *Runner) Run(moduleID, actionID string, input map[string]any) (any, erro
 	return result, nil
 }
 
+// targetFields are action input keys that identify the affected item. They are
+// copied into the operation snapshot so the UI can show progress next to it.
+// Never add secret-bearing fields.
+var targetFields = []string{"deploymentId", "hostId", "image", "containerId", "repoId", "backupId", "group", "interface"}
+
+func operationTarget(input map[string]any) map[string]string {
+	if len(input) == 0 {
+		return nil
+	}
+	target := make(map[string]string)
+	for _, key := range targetFields {
+		value, ok := input[key].(string)
+		if !ok {
+			continue
+		}
+		if value = strings.TrimSpace(value); value != "" {
+			target[key] = value
+		}
+	}
+	if len(target) == 0 {
+		return nil
+	}
+	return target
+}
+
 // Start launches a server-owned operation so the run continues after the
 // request ends. Progress is bridged from module reports to the operation log.
 func (r *Runner) Start(moduleID, actionID string, input map[string]any) (*operations.Handle, error) {
@@ -45,7 +72,7 @@ func (r *Runner) Start(moduleID, actionID string, input map[string]any) (*operat
 		return nil, err
 	}
 	ctx := r.Context()
-	handle := r.Ops.Start(moduleID, actionID, func(report func(operations.Progress)) (any, error) {
+	handle := r.Ops.StartWithTarget(moduleID, actionID, operationTarget(input), func(report func(operations.Progress)) (any, error) {
 		ctx.Report = func(p modules.Progress) {
 			report(operations.Progress{Message: p.Message, Done: p.Done, Total: p.Total})
 		}

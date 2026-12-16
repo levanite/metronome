@@ -27,6 +27,9 @@ every time you make a change, run this: host-spawn /var/home/evan/Documents/Busi
 - The UI is plain ES modules with no bundler. CSP blocks inline styles, so
   dynamic styles use `data-*` attributes and `paintDynamic()`. Routing is
   hash-based.
+- Place loading and status indicators where the user is looking. A section's
+  loading state is centered in that section (for example, container log loading),
+  and each action shows one indicator.
 - The definitive config editor reads and writes the split declarative files
   (`hosts.json`, `keys.json`, `modules/*.json`) plus module attachments
   (`stacks/*/compose.yaml`, `stacks/env/*.env`) through `/api/config/files`.

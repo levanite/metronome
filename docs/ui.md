@@ -41,7 +41,10 @@ confirm opened from inside another modal stacks above it).
 - **Tabs** use `tabBar()`. A module's last-scan time and page actions live in
 the page header, not inside the view.
 - **Module errors** render through `errorSection()` as a "Last action" card at
-the top of the view. 
+the top of the view.
+- **Loading states** stay where the user is looking: a section's loading state is
+centered in that section (for example, container log loading), and each action
+shows one indicator. 
 - **Settings switches**: the whole module row is the click target, not only
 the toggle.
 
@@ -107,10 +110,12 @@ module schema, so adding a module with actions needs no frontend change.
 ## Long-running operations
 
 Module actions run as server-owned operations. The page starts the run and then
-follows it; the work continues if the tab is closed or reloaded. While a run is
-active the header refresh control spins and a short status line next to it shows
-the latest progress and elapsed time. Nothing is inserted into the page body, so
-the layout does not move while work runs.
+follows it; the work continues if the tab is closed or reloaded. A run shows one
+status: when it has an affected item (deployment, container, image, or resource)
+that item shows the spinner and latest message, and the header stays quiet.
+Runs without an item use the header refresh control and the short status line
+beside it. Item status lasts through the follow-up scan, so indicators do not
+switch or disappear early.
 
 `GET /api/operations` lists running work and a short finished history. On load
 the UI reattaches to anything still running, so a reload shows the real status
@@ -143,6 +148,8 @@ convergence engine.
 
 ## Implementation notes
 
+- Any component shows the shared spinner by carrying the `loading` class. The
+  spinner is generated in CSS, so new loading states add no spinner markup.
 - The CSP blocks inline `style`, so dynamic styles use `data-bg` / `data-w` and
   `paintDynamic()`.
 - Routing is hash-based; enabled modules are stored in `localStorage`.

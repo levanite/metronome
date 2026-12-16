@@ -4,7 +4,7 @@ import { viewModuleGeneric, probeTable } from "./views/module.js";
 import { viewWireGuard } from "./modules/wireguard.js";
 import { viewDisks } from "./modules/disks.js";
 import { viewKernel } from "./modules/kernel.js";
-import { viewStacks } from "./modules/stacks.js";
+import { viewStacks, deploymentActivityKey, imagesActivityKey } from "./modules/stacks.js";
 import { viewBorg } from "./modules/borg.js";
 
 // Each module owns its rail glyph: a product mark where one exists, an inline
@@ -115,6 +115,16 @@ const MODULE_UI = {
     autoAction: "discover",
     view: viewStacks,
     pageActions: () => pageInfo("stacks"),
+    operationItemKey(op) {
+      const target = op && op.target && typeof op.target === "object" ? op.target : {};
+      if ((op.actionId === "deploy" || op.actionId === "down") && target.deploymentId) {
+        return deploymentActivityKey(target.deploymentId);
+      }
+      if (op.actionId === "pull-image" && target.hostId) {
+        return imagesActivityKey(target.hostId);
+      }
+      return "";
+    },
     onStart: (actionId) => {
       if (actionId === "deploy" || actionId === "down") {
         modUi("stacks").runResult = null;

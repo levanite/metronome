@@ -3,6 +3,7 @@ import { asArray, esc, timeAgo, fmtBytes } from "../util.js";
 import { section, panel, panelEmpty, splitList, row, rowAction, tabBar, errorSection } from "../layout.js";
 import { openModal } from "../modal.js";
 import { api, apiStream } from "../api.js";
+import { activityKey, itemActivityHTML } from "../activity.js";
 
 const SYSTEM_NETWORKS = new Set(["bridge", "host", "none", "podman"]);
 const DEPLOYMENT_TABS = [
@@ -14,6 +15,39 @@ const DEPLOYMENT_TABS = [
   ["volumes", "Volumes"],
   ["settings", "Settings"],
 ];
+
+export function deploymentActivityKey(id) {
+  return activityKey("stacks", "deployment", id);
+}
+
+export function imagesActivityKey(hostId) {
+  return activityKey("stacks", "images", hostId);
+}
+
+export function containerActivityKey(hostId, id) {
+  return activityKey("stacks", "container", hostId, id);
+}
+
+export function imageActivityKey(hostId, ref) {
+  return activityKey("stacks", "image", hostId, ref);
+}
+
+export function resourceActivityKey(kind, hostId, name) {
+  return activityKey("stacks", "resource", kind, hostId, name);
+}
+
+function imageRef(img) {
+  const tags = asArray(img && img.repoTags);
+  return tags.length ? tags[0] : String((img && img.id) || "");
+}
+
+export function unusedImageActivityKeys(hostId) {
+  const ms = modState("stacks");
+  const host = asArray(ms.data && ms.data.resources).find((h) => h && h.hostId === hostId);
+  return asArray(host && host.images)
+    .filter((img) => !(Number(img && img.containers) > 0))
+    .map((img) => imageActivityKey(hostId, imageRef(img)));
+}
 
 export function viewStacks() {
   syncContainerStreams();
@@ -28,7 +62,7 @@ export function viewStacks() {
   else if (ui.tab === "volumes") body = resourceView("volume", ms);
   else if (ui.tab === "settings") body = settingsView(ms);
   else body = overviewView(ms);
-  return `${tabBar(DEPLOYMENT_TABS, ui.tab, "container-tab")}${ms.error ? errorSection(ms.error) : ""}${inlineOperationSlot()}${body}`;
+  return `${tabBar(DEPLOYMENT_TABS, ui.tab, "container-tab")}${ms.error ? errorSection(ms.error) : ""}${body}`;
 }
 
 /* ---------------- Overview ---------------- */
@@ -58,6 +92,7 @@ function scanErrorNotice(ms) {
 }
 
 function deploymentRow(dep, ms) {
+  const key = deploymentActivityKey(dep.id);
   const status = deploymentStatus(dep, ms);
   const hosts = hostMap();
   const chips = status.hosts.length
@@ -73,6 +108,7 @@ function deploymentRow(dep, ms) {
       <span class="strong">${esc(dep.name)}</span>
       <span class="tag mono">${esc(dep.templateName || dep.template || "template")}</span>
       <span class="pill ${status.tone}">${esc(status.overall)}</span>
+      ${itemActivityHTML(key)}
     </div>
     <div class="muted small">${envs.length ? `env: ${envs.map(esc).join(", ")}` : "no env files"}</div>
     <div class="deployment-hosts">${chips}</div>`;
@@ -82,7 +118,7 @@ function deploymentRow(dep, ms) {
     rowAction("Manage containers", `data-action="container-deployment-containers" data-id="${esc(dep.id)}"`),
     rowAction("Delete", `data-action="container-deployment-delete" data-id="${esc(dep.id)}"`, "danger"),
   ].join("");
-  return row(main, actions, { clickable: true, attrs: `data-action="container-deployment-edit" data-id="${esc(dep.id)}"` });
+  return row(main, actions, { clickable: true, attrs: `data-action="container-deployment-edit" data-id="${esc(dep.id)}"`, itemKey: key });
 }
 
 function unmanagedSection(ms) {
@@ -154,12 +190,14 @@ function resourceCard(kind, resources, key, addLabel) {
       const items = asArray(h[key]).filter((item) => kind !== "network" || !SYSTEM_NETWORKS.has(String(item.name).toLowerCase()));
       if (!items.length && !h.error) return "";
       const rows = items
-        .map(
-          (item) => row(
-            `<div class="mono small">${esc(item.name)}</div>${item.driver ? `<div class="muted small">${esc(item.driver)}</div>` : ""}`,
-            rowAction("Delete", `title="Delete ${esc(kind)}" data-action="container-resource-delete" data-kind="${esc(kind)}" data-host="${esc(h.hostId)}" data-name="${esc(item.name)}" data-id="${esc(item.id || "")}"`, "danger")
-          )
-        )
+        .map((item) => {
+          const itemKey = resourceActivityKey(kind, h.hostId, item.name);
+          return row(
+            `<div class="row-head"><div class="mono small">${esc(item.name)}</div>${itemActivityHTML(itemKey)}</div>${item.driver ? `<div class="muted small">${esc(item.driver)}</div>` : ""}`,
+            rowAction("Delete", `title="Delete ${esc(kind)}" data-action="container-resource-delete" data-kind="${esc(kind)}" data-host="${esc(h.hostId)}" data-name="${esc(item.name)}" data-id="${esc(item.id || "")}"`, "danger"),
+            { itemKey }
+          );
+        })
         .join("");
       return `<div class="resource-host">
         <div class="strong small">${esc(h.hostName)}</div>
@@ -242,11 +280,13 @@ function containersView(ms) {
 
 function containerItemHTML(host, c, opts = {}) {
   const { selected = false } = opts;
+  const key = containerActivityKey(host.hostId, c.id);
   const st = String(c.state || "unknown").toLowerCase();
   const tone = st === "running" ? "up" : st === "paused" || st === "restarting" ? "unknown" : "down";
   const project = c.project ? `project ${c.project}${c.service ? `/${c.service}` : ""}` : "standalone";
-  return `<button class="pick-item ${selected ? "active" : ""}" type="button" data-container-host="${esc(host.hostId)}" data-container-id="${esc(c.id)}">
-    <div class="disk-host-row-top"><span class="strong">${esc(c.name)}</span><span class="pill ${tone}">${esc(st)}</span></div>
+  const activity = selected ? "" : itemActivityHTML(key);
+  return `<button class="pick-item ${selected ? "active" : ""}" type="button" data-item-key="${esc(key)}" data-container-host="${esc(host.hostId)}" data-container-id="${esc(c.id)}">
+    <div class="disk-host-row-top"><span class="strong">${esc(c.name)}</span><span class="item-top-meta">${activity}<span class="pill ${tone}">${esc(st)}</span></span></div>
     <div class="muted small mono container-ref">${esc(c.image || "")}</div>
     <div class="disk-host-row-meta small muted">${esc(c.status || st)} &middot; ${esc(project)}</div>
   </button>`;
@@ -259,6 +299,7 @@ function containerListItem(host, c) {
 }
 
 function containerDetailHTML(host, c) {
+  const key = containerActivityKey(host.hostId, c.id);
   const st = String(c.state || "unknown").toLowerCase();
   const tone = st === "running" ? "up" : st === "paused" || st === "restarting" ? "unknown" : "down";
   const running = st === "running" || st === "restarting";
@@ -283,13 +324,13 @@ function containerDetailHTML(host, c) {
         <div class="panel-title">${esc(c.name)}</div>
         <div class="muted small">${esc(host.hostName)}${c.status ? ` &middot; ${esc(c.status)}` : ""}</div>
       </div>
-      <span class="pill ${tone}">${esc(st)}</span>
+      <span class="item-top-meta">${itemActivityHTML(key)}<span class="pill ${tone}">${esc(st)}</span></span>
     </div>
     <div class="kv"><span>Container ID</span><span class="mono">${esc(c.id)}</span></div>
     <div class="kv"><span>Image</span><span class="mono">${esc(c.image || "unknown")}</span></div>
     <div class="kv"><span>Project</span><span>${projectDetail}</span></div>
     ${created ? `<div class="kv"><span>Created</span><span>${esc(created)}</span></div>` : ""}
-    ${actions}${note}${containerLogsHTML(host, c)}`, "container-detail");
+    ${actions}${note}${containerLogsHTML(host, c)}`, "container-detail", key);
 }
 
 function containerDetail(ms, resources) {
@@ -314,6 +355,9 @@ function logTailOptions(selected) {
 const MAX_CONTAINER_LOG_CHARS = 300000;
 
 function streamContentHTML(stream) {
+  if (stream.loading && !stream.text) {
+    return `<div class="log-loading loading">${stream.connected ? "Waiting for logs..." : "Connecting..."}</div>`;
+  }
   if (stream.error && !stream.text) return `<div class="warnbox">${esc(stream.error)}</div>`;
   if (!stream.text && stream.done) return `<p class="muted small">No output.</p>`;
   const pre = `<pre class="log-view" data-container-log-view>${esc(stream.text)}</pre>`;
@@ -337,7 +381,7 @@ function containerLogsHTML(host, c) {
   }
   return `<div class="container-logs">
     <div class="log-toolbar">
-      <div class="log-title"><span class="strong small">Logs</span><span class="muted small" data-container-log-status>${esc(status)}</span></div>
+      <div class="log-title"><span class="strong small">Logs</span><span class="muted small" data-container-log-status${stream.loading ? " hidden" : ""}>${esc(status)}</span></div>
       <div class="log-controls">
         <label class="log-tail">Tail<select data-container-log-tail>${logTailOptions(stream.tail)}</select></label>
         <button class="btn xs ghost" type="button" data-action="container-logs-refresh">${stream.streaming || stream.loading ? "Restart" : "Reconnect"}</button>
@@ -351,15 +395,31 @@ function findLogNode(selector) {
   return document.querySelector(`#modal-root ${selector}`) || document.querySelector(selector);
 }
 
-function setLogStatus(text) {
+function setLogStatus(text, loading = false) {
   const node = findLogNode("[data-container-log-status]");
-  if (node) node.textContent = text;
+  if (!node) return;
+  node.textContent = text;
+  node.hidden = loading;
+}
+
+function setLogOutput(stream) {
+  const output = findLogNode("[data-container-log-output]");
+  if (output) output.innerHTML = streamContentHTML(stream);
+}
+
+function ensureLogView() {
+  let pre = findLogNode("[data-container-log-view]");
+  if (pre) return pre;
+  const output = findLogNode("[data-container-log-output]");
+  if (!output) return null;
+  output.innerHTML = `<pre class="log-view" data-container-log-view></pre>`;
+  pre = findLogNode("[data-container-log-view]");
+  return pre;
 }
 
 function renderStreamEnd(stream, status) {
   setLogStatus(status);
-  const output = findLogNode("[data-container-log-output]");
-  if (output) output.innerHTML = streamContentHTML(stream);
+  setLogOutput(stream);
 }
 
 function stopContainerStream(stream = modUi("stacks").containerStream) {
@@ -379,6 +439,7 @@ export function resetContainerStream(stream = modUi("stacks").containerStream) {
   stopContainerStream(stream);
   stream.text = "";
   stream.loading = true;
+  stream.connected = false;
   stream.streaming = false;
   stream.done = false;
   stream.error = null;
@@ -407,18 +468,23 @@ export async function startContainerStream(stream) {
       signal: controller.signal,
       onEvent(event) {
         if (!current() || stream.controller !== controller) return;
-        if (event.streaming) {
-          stream.loading = false;
+        if (event.ready) {
+          stream.connected = true;
           stream.streaming = true;
-          setLogStatus("Live");
-          setTimeout(scrollBottom, 0);
+          if (stream.loading && !stream.text) setLogOutput(stream);
+          return;
+        }
+        if (event.streaming) {
+          stream.streaming = true;
           return;
         }
         if (typeof event.text === "string" && event.text) {
-          const pre = findLogNode("[data-container-log-view]");
-          const nearBottom = pre ? pre.scrollHeight - pre.scrollTop - pre.clientHeight < 48 : true;
+          const wasLoading = stream.loading;
           stream.loading = false;
           stream.streaming = true;
+          if (wasLoading) setLogStatus("Live");
+          const pre = ensureLogView();
+          const nearBottom = pre ? pre.scrollHeight - pre.scrollTop - pre.clientHeight < 48 : true;
           stream.text += event.text;
           if (stream.text.length > MAX_CONTAINER_LOG_CHARS) {
             stream.text = "[earlier output hidden]\n" + stream.text.slice(-MAX_CONTAINER_LOG_CHARS);
@@ -499,6 +565,7 @@ function syncContainerStreams() {
     tail: ui.containerLogTail || 200,
     text: "",
     loading: true,
+    connected: false,
     streaming: false,
     done: false,
     error: null,
@@ -518,12 +585,13 @@ function imagesView(ms) {
     .map((h) => {
       const images = asArray(h.images);
       const rows = images.map((img) => imageRow(h, img)).join("");
+      const hostKey = imagesActivityKey(h.hostId);
       const actions = `<div class="action-row">
         <button class="btn xs" type="button" data-action="container-image-pull" data-host="${esc(h.hostId)}">Pull image</button>
         <button class="btn xs ghost" type="button" data-action="container-image-prune" data-host="${esc(h.hostId)}">Prune unused</button>
       </div>`;
       return `<div class="resource-host">
-        <div class="target-head"><div class="strong small">${esc(h.hostName)}</div>${actions}</div>
+        <div class="target-head"><div class="row-head"><div class="strong small">${esc(h.hostName)}</div>${itemActivityHTML(hostKey)}</div>${actions}</div>
         ${rows || (!h.error ? `<p class="muted small">No images.</p>` : "")}
         ${h.error ? `<div class="stack-inline-warn">${esc(h.error)}</div>` : ""}
       </div>`;
@@ -540,11 +608,13 @@ function imageRow(host, img) {
   const size = Number(img.size) > 0 ? fmtBytes(img.size) : "";
   const created = Number(img.created) > 0 ? timeAgo(new Date(Number(img.created) * 1000).toISOString()) : "";
   const used = Number(img.containers) > 0 ? ` &middot; used by ${esc(img.containers)} container${Number(img.containers) === 1 ? "" : "s"}` : "";
-  const ref = tags.length ? tags[0] : img.id;
+  const ref = imageRef(img);
+  const key = imageActivityKey(host.hostId, ref);
   return row(
-    `<div class="mono small image-ref">${esc(label)}</div>
+    `<div class="row-head"><div class="mono small image-ref">${esc(label)}</div>${itemActivityHTML(key)}</div>
     <div class="muted small">${esc(shortId)}${size ? ` &middot; ${esc(size)}` : ""}${created ? ` &middot; ${esc(created)}` : ""}${used}</div>`,
-    rowAction("Delete", `title="Delete image" data-action="container-image-delete" data-host="${esc(host.hostId)}" data-image="${esc(ref)}" data-label="${esc(label)}"`, "danger")
+    rowAction("Delete", `title="Delete image" data-action="container-image-delete" data-host="${esc(host.hostId)}" data-image="${esc(ref)}" data-label="${esc(label)}"`, "danger"),
+    { itemKey: key }
   );
 }
 
@@ -565,7 +635,7 @@ export function openImagePull(hostId = "") {
   const body = `<form class="container-image-pull-form">
     <label>Host<select name="hostId" required>${options}</select></label>
     <label>Image<input name="image" required placeholder="nginx:latest" spellcheck="false"></label>
-    <p class="hint">The host's daemon pulls the image. Progress appears in the header while it runs.</p>
+    <p class="hint">The host's daemon pulls the image. Progress appears next to the host while it runs.</p>
     <div class="modal-actions">
       <button class="btn ghost" type="button" data-modal-close>Cancel</button>
       <button class="btn primary" type="submit">Pull image</button>
@@ -812,9 +882,6 @@ function runResult(ui) {
   </div>`;
 }
 
-function inlineOperationSlot() {
-  return `<div class="inline-op" data-op-inline="stacks" hidden></div>`;
-}
 
 function placeholder(name) {
   return "${" + name + "}";

@@ -8,6 +8,7 @@ import { viewSecrets } from "./views/secrets.js";
 import { viewSettings } from "./views/settings.js";
 import { MODULE_UI, moduleView, moduleGlyph, modulePageActions, moduleCategory, categoryLabel, categoryRank } from "./registry.js";
 import { closeModal } from "./modal.js";
+import { hasAnyActivity, setOperationActivities } from "./activity.js";
 
 let moduleLoader = null;
 export function setModuleLoader(fn) { moduleLoader = fn; }
@@ -192,48 +193,28 @@ function operationName(op) {
   return `${mod ? mod.name : op.moduleId} · ${action ? action.name : op.actionId}`;
 }
 
-// Loading state lives next to the refresh control: the button spins and a short
-// status line shows the server-owned operation. Nothing is inserted into the
-// page, so running work does not shift the layout.
-function inlineOperationHTML(op) {
-  const progress = op.progress || {};
-  const message = progress.message && progress.message !== "Starting" ? progress.message : operationName(op);
-  const count = progress.total ? `<span class="op-count">${Math.min(progress.done || 0, progress.total)}/${progress.total}</span>` : "";
-  const elapsed = `<span class="op-elapsed" data-op-started="${esc(op.startedAt || "")}">${esc(durationSince(op.startedAt))}</span>`;
-  const seen = new Set();
-  const steps = [];
-  for (const step of asArray(op.steps)) {
-    const text = step && step.message ? step.message : "";
-    if (!text || text === message || seen.has(text)) continue;
-    seen.add(text);
-    steps.push(text);
-  }
-  const recent = steps.slice(-4).reverse();
-  const history = recent.length
-    ? `<ul class="inline-op-steps">${recent.map((text) => `<li>${esc(text)}</li>`).join("")}</ul>`
-    : "";
-  return `<div class="inline-op-row">
-    <span class="inline-op-spinner" aria-hidden="true"></span>
-    <div class="grow">
-      <div class="inline-op-head"><span class="strong small">${esc(operationName(op))}</span>${count}${elapsed}</div>
-      <div class="inline-op-msg">${esc(message)}</div>
-      ${history}
-    </div>
-  </div>`;
-}
-
-function renderInlineOperations(running) {
-  document.querySelectorAll("[data-op-inline]").forEach((node) => {
-    const moduleId = node.getAttribute("data-op-inline");
-    const ops = running.filter((op) => op.moduleId === moduleId);
-    if (!ops.length) {
-      node.hidden = true;
-      node.innerHTML = "";
-      return;
+// Operations tied to an item show progress on that item. Everything else uses
+// the refresh control and the short status line beside it, so one run never
+// shows duplicate statuses.
+function operationActivities(running) {
+  const entries = new Map();
+  const header = [];
+  for (const op of running) {
+    const ui = MODULE_UI[op.moduleId];
+    const key = ui && ui.operationItemKey ? ui.operationItemKey(op) : "";
+    if (!key) {
+      header.push(op);
+      continue;
     }
-    node.hidden = false;
-    node.innerHTML = ops.map(inlineOperationHTML).join("");
-  });
+    const progress = op.progress || {};
+    const message = progress.message && progress.message !== "Starting" ? progress.message : operationName(op);
+    entries.set(key, {
+      message,
+      done: progress.done || 0,
+      total: progress.total || 0,
+    });
+  }
+  return { entries, header };
 }
 
 function renderOperations() {
@@ -242,19 +223,21 @@ function renderOperations() {
   const running = asArray(state.operations)
     .filter((op) => op.status === "running")
     .sort((a, b) => new Date(b.startedAt || 0) - new Date(a.startedAt || 0));
-  if (button) button.classList.toggle("spinning", running.length > 0);
-  renderInlineOperations(running);
+  const { entries, header } = operationActivities(running);
+  setOperationActivities(entries);
+  const showHeader = !hasAnyActivity();
+  if (button) button.classList.toggle("spinning", showHeader && header.length > 0);
   if (!status) return;
-  if (!running.length) {
+  if (!showHeader || !header.length) {
     status.hidden = true;
     status.innerHTML = "";
     return;
   }
-  const op = running[0];
+  const op = header[0];
   const progress = op.progress || {};
   const message = progress.message && progress.message !== "Starting" ? progress.message : operationName(op);
   const count = progress.total ? ` <span class="op-count">${Math.min(progress.done || 0, progress.total)}/${progress.total}</span>` : "";
-  const extra = running.length > 1 ? ` <span class="op-count">+${running.length - 1}</span>` : "";
+  const extra = header.length > 1 ? ` <span class="op-count">+${header.length - 1}</span>` : "";
   status.hidden = false;
   status.innerHTML = `<span class="op-status-text">${esc(message)}</span>${count}${extra} <span class="op-elapsed" data-op-started="${esc(op.startedAt || "")}">${esc(durationSince(op.startedAt))}</span>`;
 }

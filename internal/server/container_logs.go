@@ -29,8 +29,9 @@ func (s *Server) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 // streamContainerLogs follows a container's logs and writes one JSON object per
-// line. The first line is a streaming marker, then decoded text chunks,
-// heartbeats while idle, and a final done or error line.
+// line. The first line is a streaming marker, then a ready line once the daemon
+// connection is open, decoded text chunks, heartbeats while idle, and a final
+// done or error line.
 func (s *Server) streamContainerLogs(w http.ResponseWriter, r *http.Request, in stacks.ContainerLogsInput) {
 	rc := http.NewResponseController(w)
 	wrote := false
@@ -59,9 +60,15 @@ func (s *Server) streamContainerLogs(w http.ResponseWriter, r *http.Request, in 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	chunks := make(chan string, 16)
+	ready := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- s.stacks().StreamContainerLogs(ctx, in, func(chunk string) error {
+		done <- s.stacks().StreamContainerLogs(ctx, in, func() {
+			select {
+			case ready <- struct{}{}:
+			default:
+			}
+		}, func(chunk string) error {
 			if chunk == "" {
 				return nil
 			}
@@ -78,6 +85,10 @@ func (s *Server) streamContainerLogs(w http.ResponseWriter, r *http.Request, in 
 	defer ticker.Stop()
 	for {
 		select {
+		case <-ready:
+			if err := writeLine(map[string]any{"ready": true}); err != nil {
+				return
+			}
 		case chunk := <-chunks:
 			if err := writeLine(map[string]any{"text": chunk}); err != nil {
 				return

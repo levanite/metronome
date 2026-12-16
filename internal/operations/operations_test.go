@@ -43,6 +43,19 @@ func TestStartRunsAndReportsProgress(t *testing.T) {
 	}
 }
 
+func TestStartWithTargetKeepsMetadata(t *testing.T) {
+	m := New()
+	target := map[string]string{"deploymentId": "app"}
+	h := m.StartWithTarget("stacks", "deploy", target, func(func(Progress)) (any, error) {
+		return nil, nil
+	})
+	target["deploymentId"] = "changed"
+	op, ok := m.Get(h.ID())
+	if !ok || op.Target["deploymentId"] != "app" {
+		t.Fatalf("target metadata = %+v, %v", op.Target, ok)
+	}
+}
+
 func TestWaitReturnsActionErrorAndSnapshot(t *testing.T) {
 	m := New()
 	h := m.Start("demo", "fail", func(func(Progress)) (any, error) {

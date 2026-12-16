@@ -1,12 +1,13 @@
 import { esc } from "./util.js";
 
 function row(main, actions = "", opts = {}) {
-  const { clickable = false, attrs = "", cls = "" } = opts;
+  const { clickable = false, attrs = "", cls = "", itemKey = "" } = opts;
   const content = clickable
     ? `<button type="button" class="row-main" ${attrs}>${main}</button>`
     : `<div class="row-main">${main}</div>`;
   const rail = actions ? `<div class="row-actions">${actions}</div>` : "";
-  return `<div class="row${cls ? ` ${cls}` : ""}">${content}${rail}</div>`;
+  const key = itemKey ? ` data-item-key="${esc(itemKey)}"` : "";
+  return `<div class="row${cls ? ` ${cls}` : ""}"${key}>${content}${rail}</div>`;
 }
 
 // Flush, full-height segment for a row's action rail.
@@ -38,8 +39,9 @@ function section(title, body, opts = {}) {
   return `<div class="card section ${cls}">${head}${body}</div>`;
 }
 
-function panel(body, cls = "") {
-  return `<div class="card panel ${cls}">${body}</div>`;
+function panel(body, cls = "", itemKey = "") {
+  const key = itemKey ? ` data-item-key="${esc(itemKey)}"` : "";
+  return `<div class="card panel ${cls}"${key}>${body}</div>`;
 }
 
 function panelEmpty(title, note = "") {
