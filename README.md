@@ -12,7 +12,10 @@ hosts over SSH, with an embedded web UI.
 > Status: early. Hosts, secrets, health checks, and the modules for WireGuard,
 > storage, kernel parameters, containers, and Borg backups work. Planned work is
 > tracked in `AGENTS.md`.
-> Very AI-Slop vibe coded status. Works & stable but no extensive testing.
+
+This project was made with vibe coding over a few weeks, but it is fairly polished,
+and in a relitively good state. Don't trust it not to crash and burn with all your
+data in it, but the chance of such event happening is slim.
 
 ## Requirements
 
