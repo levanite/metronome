@@ -24,10 +24,10 @@ offline into a static binary.
 
 ## Run
 
+### Docker (Recommended)
+
 ```sh
-./dev.sh                                # http://127.0.0.1:8080
-go build -o .metronome/metronome ./cmd/metronome
-./scripts/docker-up.sh                  # container; token in .metronome/instance.env
+./scripts/docker-up.sh                  # container; token in .metronome/instance.env. Feel free to customize.
 ```
 
 The main settings are `METRONOME_PORT`, `METRONOME_BIND`, `METRONOME_DB`,
