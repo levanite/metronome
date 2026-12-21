@@ -112,8 +112,11 @@ function deploymentRow(dep, ms) {
     </div>
     <div class="muted small">${envs.length ? `env: ${envs.map(esc).join(", ")}` : "no env files"}</div>
     <div class="deployment-hosts">${chips}</div>`;
+  const stopped = status.overall === "stopped" || (Boolean(dep.stopped) && status.overall !== "running");
   const actions = [
-    runForm("down", dep.id, "Stop", "", ms.loading || !canRun),
+    stopped
+      ? runForm("deploy", dep.id, "Start", "", ms.loading || !canRun)
+      : runForm("down", dep.id, "Stop", "", ms.loading || !canRun),
     drifted ? rowAction("Fix", `data-action="container-deployment-redeploy" data-id="${esc(dep.id)}" ${ms.loading ? "disabled" : ""} title="Re-deploy to fix missing hosts"`, "primary") : "",
     rowAction("Manage containers", `data-action="container-deployment-containers" data-id="${esc(dep.id)}"`),
     rowAction("Delete", `data-action="container-deployment-delete" data-id="${esc(dep.id)}"`, "danger"),
@@ -146,18 +149,23 @@ function projectState(scan, projectId) {
 
 function deploymentStatus(dep, ms) {
   const discovery = new Map(asArray(ms.data && ms.data.hosts).map((h) => [h.hostId, h]));
+  const manuallyStopped = Boolean(dep.stopped);
   const states = asArray(dep.hostIds).map((hostId) => {
     const found = projectState(discovery.get(hostId), dep.id);
     if (found.state === "unscanned") return { hostId, state: found.state, label: "not scanned", tone: "unknown" };
     if (found.state === "unreachable") return { hostId, state: found.state, label: "error", detail: found.detail, tone: "down" };
     if (found.state === "no-socket") return { hostId, state: found.state, label: found.detail, detail: found.detail, tone: "down" };
-    if (found.state === "missing") return { hostId, state: found.state, label: "not deployed", detail: "Compose project is missing", tone: "unknown" };
+    if (found.state === "missing") {
+      if (manuallyStopped) return { hostId, state: "stopped", label: "stopped", detail: "Manually stopped", tone: "unknown" };
+      return { hostId, state: found.state, label: "not deployed", detail: "Compose project is missing", tone: "unknown" };
+    }
     const running = /running/i.test(found.project.status || "");
     return { hostId, state: found.state, label: running ? "running" : "stopped", detail: found.project.status, tone: running ? "up" : "unknown" };
   });
   // A project missing on any reachable target is drift, even if the others run.
-  // Skip it while a deploy or scan is in flight so the row does not flicker.
-  if (!ms.loading && states.some((s) => s.state === "missing")) return { overall: "Drifted", tone: "down", hosts: states };
+  // A deployment the user explicitly stopped is not drift; neither is a run in
+  // flight or scan in flight so the row does not flicker.
+  if (!ms.loading && !manuallyStopped && states.some((s) => s.state === "missing")) return { overall: "Drifted", tone: "down", hosts: states };
   let overall = "not deployed";
   let tone = "unknown";
   if (states.some((s) => s.tone === "up")) {
@@ -303,7 +311,7 @@ function containerDetailHTML(host, c) {
   const st = String(c.state || "unknown").toLowerCase();
   const tone = st === "running" ? "up" : st === "paused" || st === "restarting" ? "unknown" : "down";
   const running = st === "running" || st === "restarting";
-  const stopped = st === "exited" || st === "created" || st === "dead";
+  const stopped = st === "exited" || st === "created" || st === "dead" || st === "stopped";
   const project = c.project || "";
   const projectDetail = project
     ? `<span class="tag">${esc(project)}${c.service ? ` / ${esc(c.service)}` : ""}</span>`

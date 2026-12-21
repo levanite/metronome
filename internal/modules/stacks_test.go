@@ -2,12 +2,65 @@ package modules
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"metronome/internal/store"
 	"metronome/internal/vault"
 )
+
+func TestDeploymentStopSetsStoppedBit(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := vault.New(st, "test-passphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := st.CreateHost(store.Host{Name: "edge", Address: "127.0.0.1", Port: 1, Username: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = SaveStacksWithFiles(st, func(cfg *StacksConfig) error {
+		*cfg = StacksConfig{
+			Templates: map[string]Template{"app": {Name: "App"}},
+			Deployments: map[string]Deployment{"app": {
+				Name:     "App",
+				Template: "app",
+				Targets:  []StackTarget{{Type: "host", ID: host.ID}},
+			}},
+		}
+		return nil
+	}, map[string]string{StackComposePath("app"): "services:\n  web:\n    image: nginx\n"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := &Context{Store: st, Vault: v}
+
+	if _, err := downStack(ctx, map[string]any{"deploymentId": "app"}); err != nil {
+		t.Fatalf("down: %v", err)
+	}
+	cfg, err := LoadStacks(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Deployments["app"].Stopped {
+		t.Fatal("stop action did not set the stopped bit")
+	}
+
+	if _, err := deployStack(ctx, map[string]any{"deploymentId": "app"}); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	cfg, err = LoadStacks(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Deployments["app"].Stopped {
+		t.Fatal("deploy action did not clear the stopped bit")
+	}
+}
 
 func TestSlugify(t *testing.T) {
 	cases := map[string]string{

@@ -75,9 +75,9 @@ deployment.
 
 - **Overview** shows deployments with per-host status and any Compose projects on
   the hosts that no deployment manages. Clicking a deployment opens its edit
-  modal; **Stop**, **Fix**, **Manage containers**, and **Delete** sit in the
-  action rail outside it. **Deploy new** saves the deployment and deploys it in
-  one step. A deployment whose Compose project is missing from a reachable
+  modal; **Stop** or **Start**, **Fix**, **Manage containers**, and **Delete** sit in
+  the action rail outside it. **Deploy new** saves the deployment and deploys it
+  in one step. A deployment whose Compose project is missing from a reachable
   target shows **Drifted** with a **Fix** button next to **Stop**.
 - **Containers** lists every container on each host. Selecting one opens a
   management panel with its state, image, Compose project, and start, stop,
@@ -203,8 +203,11 @@ tags, bind-mount paths, ports) should not add `env_file:`, and templates that us
 `environment: - NAME=${NAME}` do not need it either.
 
 **Stop** runs `docker-compose --project-name <deployment> down
---remove-orphans`. It does not read the Compose file, so it still works when env
-values or bind mounts are incomplete. Volumes are kept.
+--remove-orphans` and records the deployment as manually stopped in its config,
+so it shows **Start** instead of **Stop** and is not reported as drift. It does
+not read the Compose file, so it still works when env values or bind mounts are
+incomplete. Volumes are kept. **Start** runs the normal deploy and clears the
+stopped bit.
 
 **Delete** asks for confirmation and removes the definition immediately. It then
 stops the deployment on its former targets in the background, with a 90-second
@@ -233,8 +236,11 @@ are unreachable are shown as not checked, not as drift.
 
 A drifted deployment shows **Drifted** in its row with a **Fix** button next to
 **Stop**. That runs the normal deploy, so Compose leaves unchanged containers in
-place. Drift follows the periodic discovery; after a deploy the page refreshes
-discovery instead of waiting for the next interval.
+place. A deployment stopped with **Stop** carries a stopped bit in config, so a
+missing project is shown as **stopped** rather than drift and offers **Start**
+(which redeploys and clears the bit) instead of **Fix**. Drift follows the
+periodic discovery; after a deploy the page refreshes discovery instead of
+waiting for the next interval.
 
 ## Secrets
 

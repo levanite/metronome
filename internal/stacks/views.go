@@ -67,6 +67,7 @@ type DeploymentView struct {
 	Targets      []modules.StackTarget     `json:"targets"`
 	HostIDs      []string                  `json:"hostIds"`
 	PullAlways   bool                      `json:"pullAlways"`
+	Stopped      bool                      `json:"stopped"`
 	RemovedHosts []string                  `json:"removedHosts,omitempty"`
 	StopResults  []modules.StackHostResult `json:"stopResults,omitempty"`
 }
@@ -197,6 +198,7 @@ func (o *Ops) deploymentView(cfg modules.StacksConfig, id string) DeploymentView
 		Targets:      targets,
 		HostIDs:      hostIDs,
 		PullAlways:   dep.PullAlways,
+		Stopped:      dep.Stopped,
 	}
 }
 

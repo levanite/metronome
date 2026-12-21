@@ -95,6 +95,8 @@ type Deployment struct {
 	EnvFiles   []string      `json:"envFiles,omitempty"`
 	Targets    []StackTarget `json:"targets,omitempty"`
 	PullAlways bool          `json:"pullAlways,omitempty"`
+	// Stopped records an explicit Stop so a missing project is not reported as drift.
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // StacksConfig is the module config shape stored in modules/stacks.json.
@@ -1283,6 +1285,9 @@ func deployStack(ctx *Context, input map[string]any) (any, error) {
 	images := deployImageRefs(project, compose, files)
 	ctx.report(fmt.Sprintf("Deploying %s to %d host(s)", dep.Name, len(hosts)), 0, len(hosts))
 	var completed atomic.Int64
+	if err := setDeploymentStopped(ctx.Store, deploymentID, false); err != nil {
+		return nil, err
+	}
 	results := scanHosts(hosts, 4, func(h store.Host) (res StackHostResult) {
 		res = StackHostResult{
 			HostID:   h.ID,
@@ -1396,6 +1401,9 @@ func downStack(ctx *Context, input map[string]any) (any, error) {
 	}
 	ctx.report(fmt.Sprintf("Stopping %s on %d host(s)", dep.Name, len(hosts)), 0, len(hosts))
 	results := stopProjectOnHosts(ctx, deploymentID, hosts, time.Now().Add(stackDeployTimeout), nil)
+	if err := setDeploymentStopped(ctx.Store, deploymentID, true); err != nil {
+		return nil, err
+	}
 	ctx.report("Stopped "+dep.Name, len(results), len(results))
 	_ = ctx.Store.Audit("stack.down", dep.Name, deploymentID, "system")
 	return map[string]any{
@@ -1404,6 +1412,19 @@ func downStack(ctx *Context, input map[string]any) (any, error) {
 		"project":    deploymentID,
 		"hosts":      results,
 	}, nil
+}
+
+// setDeploymentStopped records whether the user explicitly stopped a deployment.
+func setDeploymentStopped(st *store.Store, deploymentID string, stopped bool) error {
+	return SaveStacksWithFiles(st, func(cfg *StacksConfig) error {
+		dep, ok := cfg.Deployments[deploymentID]
+		if !ok {
+			return apperr.New(404, "deployment not found")
+		}
+		dep.Stopped = stopped
+		cfg.Deployments[deploymentID] = dep
+		return nil
+	}, nil, nil)
 }
 
 // StopProjectOnHosts stops a Compose project on specific host ids, whether or
