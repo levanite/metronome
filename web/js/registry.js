@@ -139,6 +139,11 @@ const MODULE_UI = {
         // Keep the discovery snapshot and record the run for the selected stack.
         modUi("stacks").runResult = { ...(result && typeof result === "object" ? result : {}), action: actionId };
         const project = result && typeof result === "object" ? result.project || result.deployment : "";
+        const deployments = state.containers && state.containers.deployments;
+        if (project && Array.isArray(deployments)) {
+          const dep = deployments.find((d) => d && d.id === project);
+          if (dep) dep.stopped = actionId === "down";
+        }
         let next = prev;
         if (project && Array.isArray(result.hosts)) {
           for (const host of result.hosts) {
